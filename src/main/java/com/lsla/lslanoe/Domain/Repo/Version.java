@@ -30,8 +30,9 @@ import java.util.Objects;
        未初始化的版本不得参与还原 .
 */
 /* 职责和边界 :
-    在Repo的协助下 , 将Version整体还原到指定路径下 .
-    被Repo调用 , 删除自身, 即删除历史 .
+    作为Version的懒加载组件 , 维护Version自身(必须由Repo创建 , Version可以维护自己,包括删除) .
+
+    配合Repo所有的chunk文件 , 利用Version 自身的数据 , 将 repo的历史形态 还原到 指定路径下 .
 
     边界 :
     1. 只使用内存中已加载的元信息完成还原 , 还原过程中不回查数据库 .
@@ -50,14 +51,14 @@ public class Version {
     private boolean initialized;
 
     /* 职责实现 :
-        构造一个版本对象 . 可用于"已分配 id 但尚未初始化"的场合 , 也可用于"从数据库加载"后的场合 .
+        构造一个空壳版本对象 . 用于"已分配 id 但尚未初始化"的场合 .
     */
     /* 接口释意 :
         输入所属 repoId , 本版本 versionId , 产生时间 .
     */
     /* 接口职责 :
-        建立版本的身份信息 . 文件夹结构与文件版本信息在加载或备份填充后才有 ,
-        因此它们不是构造参数 , 而是后续填充进来的 .
+        建立版本的身份信息 . 文件夹结构与文件版本信息在此尚不存在 ,
+        它们在备份填充或从数据库加载时才有 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
@@ -66,79 +67,43 @@ public class Version {
     }
 
     /* 职责实现 :
-        暴露本版本所属的 Repo 的 id .
+        构造一个已持有元信息的版本对象 . 用于从数据库加载的场合 .
     */
     /* 接口释意 :
-        无输入 , 输出 repoId .
+        输入所属 repoId , 本版本 versionId , 产生时间 , 文件夹结构信息 , 文件版本信息列表 .
     */
     /* 接口职责 :
-        供 Repository 持久化本版本时定位归属 .
+        使本版本一经构造即持有还原所需的全部元信息 , 自此处于已初始化状态 ,
+        可以直接参与还原 . 元信息的组装收在本类内部 , 使调用方只需提供数据而无须触碰本类的内部状态 .
     */
+    public Version(Long repoId, Long versionId, Instant generateTime,
+            FolderVersionStructionInfo folderStructionInfo, List<FileVersionInfo> fileVersionInfos) {
+        this(repoId, versionId, generateTime);
+        this.folderStructionInfo = folderStructionInfo;
+        this.fileVersionInfos = List.copyOf(fileVersionInfos);
+        this.initialized = true;
+    }
+
     public Long getRepoId() {
         return repoId;
     }
 
-    /* 职责实现 :
-        暴露本版本的 id .
-    */
-    /* 接口释意 :
-        无输入 , 输出 versionId .
-    */
-    /* 接口职责 :
-        供 Repository 持久化与查改本版本 .
-    */
     public Long getVersionId() {
         return versionId;
     }
 
-    /* 职责实现 :
-        暴露本版本的产生时间 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 generateTime .
-    */
-    /* 接口职责 :
-        供第一域展示版本信息 .
-    */
     public Instant getGenerateTime() {
         return generateTime;
     }
 
-    /* 职责实现 :
-        暴露本版本的文件夹结构信息 .
-    */
-    /* 接口释意 :
-        无输入 , 输出文件夹结构信息 .
-    */
-    /* 接口职责 :
-        供 Repository 持久化本版本的目录结构 .
-    */
     public FolderVersionStructionInfo getFolderStructionInfo() {
         return folderStructionInfo;
     }
 
-    /* 职责实现 :
-        暴露本版本的全部文件版本信息 .
-    */
-    /* 接口释意 :
-        无输入 , 输出文件版本信息列表的只读视图 .
-    */
-    /* 接口职责 :
-        供 Repository 持久化本版本的每个文件的 metaData 与 chunk 顺序表 .
-    */
     public List<FileVersionInfo> getFileVersionInfos() {
         return Collections.unmodifiableList(fileVersionInfos);
     }
 
-    /* 职责实现 :
-        暴露本版本是否已初始化 .
-    */
-    /* 接口释意 :
-        无输入 , 输出是否已初始化 .
-    */
-    /* 接口职责 :
-        供 Repo 判断能否对本版本执行还原 .
-    */
     public boolean isInitialized() {
         return initialized;
     }

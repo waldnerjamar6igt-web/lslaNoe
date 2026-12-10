@@ -24,9 +24,11 @@ import java.util.List;
     3. 将Repo的数据删除 , 将实例的生命周期 结束 .
 
     边界 :
-    1. 本组件只做编排 , 不实现任何备份或还原的实质动作 , 那属于 Repo 与其子组件 .
-    2. 本组件不持有 chunk 机制的任何部件 , chunk 相关组件只属于 Repo .
-    3. 本组件不实现定期自动备份 , 那属于 autoBackUper .
+    1. 本组件只负责 Repo 的**生命周期** : 创建 , 实例化 , 提供引用 , 销毁 .
+    2. 本组件**不转发**备份与还原动作 . 使用者从本组件取得 Repo 的引用之后 ,
+       直接调用该 Repo 的 backUp / restoreVersionTo 即可 , 无需经由本组件 .
+    3. 本组件不持有 chunk 机制的任何部件 , chunk 相关组件只属于 Repo .
+    4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
 */
 public class RepoManageEngine {
 
@@ -107,43 +109,22 @@ public class RepoManageEngine {
         return repo.getRepoId();
     }
 
-    /* 职责实现 :
-        对指定 repo 执行一次备份 , 产生一个新的历史版本 .
-    */
-    /* 接口释意 :
+    public void removeRepo(Long repoId) {
+        /* 职责实现 :
+            销毁指定 repo 的实例 , 结束其生命周期 .
+        */
+        /* 接口释意 :
             输入 repoId .
-    */
-    /* 接口职责 :
-            严格按原话顺序 : generateVersion(repoId) -> repo.backUp(version) -> saveVersion(version) .
-            备份过程只经由 Repo 进行 , 本组件不接触 chunk 机制的任何一个部件 .
-    */
-    public Version backUpRepo(Long repoId) {
-        Repo repo = repos.get(repoId);
+        */
+        /* 接口职责 :
+            调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
+            删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
+        */
+        Repo repo = repos.remove(repoId);
         if (repo == null) {
-            throw new IllegalStateException("repo 不存在: " + repoId);
+            return;
         }
-        Version version = repository.generateVersion(repoId);
-        repo.backUp(version);
-        repository.saveVersion(version);
-        return version;
-    }
-
-    /* 职责实现 :
-        将指定 repo 的指定历史版本还原到指定位置 .
-    */
-    /* 接口释意 :
-            输入 repoId , versionId 与还原输出位置 .
-    */
-    /* 接口职责 :
-            经由该 repo 触发还原 . Version 的还原只能经由其所有者 Repo 间接调用 ,
-            本组件不得直接触碰 Version 的还原接口 .
-    */
-    public void restoreVersionTo(Long repoId, Long versionId, Path targetPath) {
-        Repo repo = repos.get(repoId);
-        if (repo == null) {
-            throw new IllegalStateException("repo 不存在: " + repoId);
-        }
-        repo.restoreVersionTo(versionId, targetPath);
+        repo.removeSelf();
     }
 
 

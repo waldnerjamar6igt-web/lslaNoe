@@ -84,7 +84,9 @@ public interface Repository {
     */
     /* 接口职责 :
         取出该 version 的文件夹结构 , 每个文件的 metaData 与 chunk 顺序表 ,
-        填充进 Version 实例并返回 , 使其在内存中具备还原能力 .
+        构造出已持有这些元信息的 Version 实例并返回 , 使其在内存中具备还原能力 .
+        元信息的组装由 Version 自身完成 , 本组件只负责读出数据 .
+        失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
     */
     Version loadVersion(Long repoId, Long versionId);
 

@@ -26,7 +26,9 @@ import java.util.Objects;
        同一个 Repo 的所有版本共用这一个 chunk 仓库 .
     5. chunkSupport : 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
        其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo .
-    6. loadedVersion : 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
+    6. repository : 持久化抽象层 . 本 Repo 借它读写自身及自身历史Version在数据库中的数据 ,
+       使 lazyLoad 能够自行从数据库中实例化指定版本 .
+    7. loadedVersion : 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
 */
 /* 拥有的状态 :
     isAbnormal : 如果为 true , 则表明 Repo的要备份的目标路径失效了 (无法找到或者无法访问) , 如果为 false 则表明目标路径可以访问 , 可以正常备份 .
@@ -35,7 +37,8 @@ import java.util.Objects;
     只用于保证"一个操作结束后一定卸载" .
 */
 /* 职责和边界 :
-    对于目标路径进行备份操作 , 并且维护产生的历史Version .
+    对于目标路径进行备份操作 , 备份产生并且维护Version . 维护自身(不可新创建自身但可以删除) .
+    实例化Repo可以读写 自身及自身的历史Version在数据库中的数据 . 
 
     实现Version的lazyLoad , 在需要的情况下 从 持久化数据中 懒加在指定或者全部Version 到自身 .
     调用Version的还原职责 , 可以将Version 整体(包括其文件结构 , 文件 , 文件的metaData) 还原到指定路径下 .
@@ -49,6 +52,8 @@ import java.util.Objects;
     1. Version 的还原只能经由本 Repo 间接调用 , 不存在绕过本 Repo 直接还原某个 Version 的路径 .
     2. 本 Repo 只管理自己的 chunk 仓库 , 无法察觉其他 Repo 的 chunk 仓库 , 也不做跨 Repo 的全局去重 .
     3. 本 Repo 不分配 repoId 与 versionId , 那由 Repository 负责 .
+    4. 本 Repo 的创建与销毁经由 RepoManageEngine 进行 , 该引擎只管理本 Repo 的生命周期 ,
+       不转发备份与还原动作 . 使用者取得本 Repo 的引用后 , 直接调用 backUp / restoreVersionTo 即可 .
 */
 
 
@@ -67,90 +72,50 @@ public class Repo {
     private final RepoType repoType;
     private final Path chunkRepoPath;
     private final RepoChunkSupport chunkSupport;
+    private final com.lsla.lslanoe.Domain.Repository.Repository repository;
 
     boolean isAbnormal ;
 
     private Version loadedVersion;
 
     /* 职责实现 :
-        构造一个 Repo 投影 , 指定其身份 , 目标路径 , chunk 仓库路径与 chunk 支撑 .
+        构造一个 Repo 投影 , 指定其身份 , 目标路径 , chunk 仓库路径 , chunk 支撑与持久化抽象层 .
     */
     /* 接口释意 :
-        输入 repoId , 目标本体路径 , chunk 仓库路径 , chunk 支撑门面 .
+        输入 repoId , 目标本体路径 , chunk 仓库路径 , chunk 支撑门面 , 持久化抽象层 .
     */
     /* 接口职责 :
         把本 Repo 的身份与目标固定下来 . 目标形态由目标路径的实际形态推得 ,
         因为一个路径要么是目录要么是文件 , 不存在第三种情形 .
+        持久化抽象层的注入使本 Repo 能够自行读写自身及历史Version在数据库中的数据 ,
+        从而实现 lazyLoad .
     */
-    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, RepoChunkSupport chunkSupport) {
+    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, RepoChunkSupport chunkSupport,
+            com.lsla.lslanoe.Domain.Repository.Repository repository) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.chunkSupport = Objects.requireNonNull(chunkSupport, "chunkSupport");
+        this.repository = Objects.requireNonNull(repository, "repository");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
     }
 
-    /* 职责实现 :
-        暴露本 Repo 的 id .
-    */
-    /* 接口释意 :
-        无输入 , 输出 repoId .
-    */
-    /* 接口职责 :
-        供 Repository 定位本 Repo 的持久化记录 .
-    */
     public Long getRepoId() {
         return repoId;
     }
 
-    /* 职责实现 :
-        暴露本 Repo 的备份目标本体路径 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 targetPath .
-    */
-    /* 接口职责 :
-        供展示与路径状态检查使用 .
-    */
     public Path getTargetPath() {
         return targetPath;
     }
 
-    /* 职责实现 :
-        暴露本 Repo 的目标形态 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 repoType .
-    */
-    /* 接口职责 :
-        供还原流程决定输出结构 .
-    */
     public RepoType getRepoType() {
         return repoType;
     }
 
-    /* 职责实现 :
-        暴露本 Repo 的 chunk 仓库路径 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 chunkRepoPath .
-    */
-    /* 接口职责 :
-        本 Repo 是该 chunk 仓库的所有者 , 该路径由本 Repo 掌握并注入给需要它的版本 .
-    */
     public Path getChunkRepoPath() {
         return chunkRepoPath;
     }
 
-    /* 职责实现 :
-        暴露本 Repo 当前的路径可达状态 .
-    */
-    /* 接口释意 :
-        无输入 , 输出是否处于异常状态 .
-    */
-    /* 接口职责 :
-        作为备份请求的前置闸门 . 异常状态下不得执行备份 .
-    */
     public boolean isAbnormal() {
         return isAbnormal;
     }
@@ -300,7 +265,19 @@ public class Repo {
             还原只依赖内存中的这一份 .
         */
 
-        throw new UnsupportedOperationException("懒加载实现待补 , 需由 Repository 提供");
+        /* 失败场景 :
+            1. 该Repo已经有 加载成功的 Version .
+            2. 不存在对应VersionId的 Version 在数据库中 , 无法实例化 .
+         */
+
+        if (loadedVersion != null) {
+            throw new IllegalStateException("本 Repo 已持有加载中的 Version: " + loadedVersion.getVersionId());
+        }
+        loadedVersion = repository.loadVersion(repoId, versionId);
+        if (loadedVersion == null) {
+            throw new IllegalStateException("版本不存在: repo " + repoId + " / version " + versionId);
+        }
+        return loadedVersion;
     }
 
 
@@ -314,8 +291,11 @@ public class Repo {
             造成很严重的泄漏问题 .
         */
         /* 接口职责 :
-            将Repo当前持有的Version实例全部 持久化 卸载 销毁 .
+            将Repo当前持有的Version实例全部 持久化 卸载 销毁 . 确保Repo最终在操作完成后最终处于无Version懒加载状态
         */
+        /* 失败场景 :
+            无 , 如果没有Version 处于 加载状态 , 那么算作是幂等 , 不算做是失败 .
+         */
 
         loadedVersion = null;
     }

@@ -319,11 +319,11 @@ Repo.restoreVersionTo(versionId, targetPath)
 ### 5.9 组件归属关系
 
 ```
-RepoManageEngine                （编排层，本单元不实现其方法）
-    │  调用
+RepoManageEngine                （只管 Repo 的生命周期：创建 / 提供引用 / 销毁）
+    │  创建与销毁时调用
     ▼
 Repository ──────────┐          （DB 抽象层，全局单例：repo/version 元信息 + id 分配）
-    │ 分配 id / 存元信息 │
+    │ 分配 id / 存元信息 │      Repo 持有它，用于 lazyLoad 与自身数据读写
     ▼                   ▼
 Repo ──────────────► repoImplChildComponent 包     （Repo 的实现子组件包）
   │                    │
@@ -359,6 +359,8 @@ Repo ──────────────► repoImplChildComponent 包   
 ## 6. 备份流程（G1）
 
 ### 6.1 调用链
+
+**外部的调用方式**（用户本轮明确）：从 `RepoManageEngine` 取得 `Repo` 引用 → 直接调用 `repo.backUp(version)` / `repo.restoreVersionTo(versionId, path)`。**备份与还原不经过 `RepoManageEngine` 转发** —— 该引擎只负责 Repo 的生命周期。
 
 ```
 Repository.generateVersion(repoId)      → 已分配 versionId、未初始化的 Version
