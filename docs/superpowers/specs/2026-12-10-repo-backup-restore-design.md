@@ -264,23 +264,24 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 > **与 `Repository` 的分工**：`Repository` 管 repo / version 的元信息与 id 分配；`ChunkCacheInDB` 管这两张 chunk 引用表。两者操作不同的表，职责不重叠，共同使用同一个 `DataSource`。
 
-### 5.5 `FileVersionInfo`（文件版本信息）
+### 5.5 `File`（单个文件的内存投影）
 
 - **原话依据**："combine the fileMetaDatas and chunkOdrLists together as FileVersionInfos . FileVersionInfo have other infos : 1. sfcFileId : auto create 2. intnlFileId : NULL keep just now . 3. versionId : = folder versionId" / "fileVersionInfos alse restore thie file's relative path of the folder , so can we put the file in the right place ."
-- **职责**：承载单个文件在某个版本中的：相对路径、meta data、chunk 顺序表、文件身份。
-- **边界**：值对象；不含行为（除 `asFileIntnlFile()`）。
-- **持有数据**：`relativePath`、`size`、`lastModifiedTime`、`chunkHashes: List<String>`、`sfcFileId`、`intnlFileId`、`versionId`。
-- **接口**：`asFileIntnlFile()` —— 原话 "let intnlFileId = sfcFileId"：当该文件还没有投票确定身份时，暂以自增分配的 `sfcFileId` 作为 `intnlFileId`。
+- **定位**：Repo 的特定 Version 下，众多文件中的**单个**文件在内存中的实例投影。是 `Version` 的子组件，被 `Version` 调用以实现整体的版本还原。
+- **持有数据**：`relativePath`、`size`、`lastModifiedTime`、`chunkHashList: List<String>`、`chunkRefs`、`sfcFileId`、`intnlFileId`、`versionId`。
+  - **`chunkRefs`** —— 该文件所引用的 chunk 的**引用信息**（哈希）。刻意不持有 chunk 的字节内容：单靠 `File` 无法独自维护 chunk，因为 chunk 存放在 Repo 的 chunk 仓库中，由 chunk 仓库负责落盘与清理。
+- **拥有的状态**：`intnlFileId` 是否已确定（由 `asFileIntnlFile()` 确立，或由投票机制回填）。
+- **边界**：不触碰 chunk 仓库、不读写 chunk 字节；不读写数据库；不认识 `Repo`；不做扫描、切分、投票、id 分配。
+- **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`hasIntnlFileId()`。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
 
-### 5.6 `FolderVersionStructionInfo`（目录结构信息）
+### 5.6 `FolderStructure`（文件夹结构的内存投影）
 
 - **原话依据**："let folderStruction infos as folderVersionStructionInfos" / "function reStoreFolderStruction(folderVersionStructionInfo,targetFilePath) reBuild folderStruction below targetFilePath . Using version folder struction info , restore every folder's meta data and the whole folder's struction ."
-- **职责**：承载版本的目录树（每个目录节点的 meta data 与相对路径）。
-- **边界**：值对象；不含文件系统操作（重建由 Version 侧调用）。
-- **持有数据**：目录节点列表（`relativePath` + `lastModifiedTime`），保持树序。
-- **接口**：无副作用的只读访问。
+- **定位**：与 `File` 同理，是 `Version` 的子组件，被 `Version` 调用以实现整体的版本还原。
+- **持有数据**：`relativePath`、`lastModifiedTime`、`children`（直属子文件夹）、`files`（直属文件）。保持逐层的直属子节点，而非拍平成一维列表 —— 因为原话要求"tree's struction and order are the folder's struction and order"。
+- **边界**：不触碰文件系统（不建目录、不写文件，实际重建由 `Version` 执行）；不读写数据库；不认识 `Repo`；不涉及 chunk。
 
 ### 5.7 `IntnlFileIdVoter`（内部文件身份投票器）
 
@@ -336,8 +337,8 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
   │
   └─► Version                          （懒加载；其子对象，同包）
-        ├─ FolderVersionStructionInfo  （目录树）
-        └─ FileVersionInfo             （文件信息 + chunk 顺序表）
+        ├─ FolderStructure             （文件夹结构投影）
+        └─ File                        （单个文件的投影，含 chunk 引用）
 ```
 
 **`repoImplChildComponent` 包的定位**（用户本轮明确："chunker相关的内容本质上是为了实现repo的功能的子组件 , 只应该被Repo调用 , 所以应该放在 repoImplChildCoponent 下面"）：
@@ -369,14 +370,14 @@ repo.backUp()
     ├─ 0. 产生 Version：repository.generateVersion(repoId) → 已分配 versionId、未初始化的 Version
     ├─ 1. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
     ├─ 2. 判定 repoType：targetPath 是目录 → DIRECTORY，是普通文件 → FILE
-    ├─ 3. 扫描目标树 → FolderVersionStructionInfo + List<FileMetaData>
+    ├─ 3. 扫描目标树 → FolderStructure + List<FileMetaData>
     │        （符号链接直接跳过：不跟随、不入清单）
     ├─ 4. 逐文件 Chunker.cutIntoChunks → chunkHashes
     ├─ 5. 逐文件 IntnlFileIdVoter.voteOut(cacheInRAM, chunkHashes) → intnlFileId
     │        （沿用已有身份，或分配新的 sfcFileId）
     ├─ 6. 逐 chunk ChunkRepo.store(chunkHash, bytes)（已存在则跳过）
-    ├─ 7. 组装 FileVersionInfo（relativePath + meta data + chunkHashes + sfcFileId + intnlFileId + versionId）
-    ├─ 8. 填充 Version（目录树 + 文件版本信息列表）→ markInitialized
+    ├─ 7. 组装 File（relativePath + meta data + chunkHashList + sfcFileId + intnlFileId + versionId）
+    ├─ 8. 填充 Version（FolderStructure + List<File>）→ markInitialized
     ├─ 9. ChunkCacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
     │        ChunkCacheInDB.writeInFileChunk(chunkHash, intnlFileId) 逐条（表2）
     ├─ 10. ChunkCacheInRAM.update()（与表2 对齐）
@@ -414,7 +415,7 @@ Repo.restoreVersionTo(versionId, targetPath)
     ├─ 3. version.restoreTo(实际输出根, chunkRepoPath)
     │       ├─ 3a. 重建目录结构与目录 meta data（reStoreFolderStruction）
     │       ├─ 3b. 逐文件 reBuildFile：按 chunkHashes 从 ChunkRepo 取 chunk → 依序拼接 → 写文件
-    │       │       └─ 文件相对路径取自 FileVersionInfo.relativePath（原话："so can we put the file in the right place"）
+    │       │       └─ 文件相对路径取自 File.getRelativePath（原话："so can we put the file in the right place"）
     │       └─ 3c. 冲突处理：**本单元只做 REPLACE**（PRD R7 的 SKIP / RENAME 记入待办）
     └─ 4. unLoadVersion()                  → 卸载销毁 Version 实例
 ```
@@ -460,8 +461,8 @@ src/main/java/com/lsla/lslanoe/
 │   │   ├── Repo.java                    （扩展持有数据 + 实现 backUp / restoreVersionTo / LazyLoadVersion / unLoadVersion）
 │   │   ├── Version.java                 （扩展持有数据 + 实现 restoreTo / removeSelf）
 │   │   ├── Enum/RepoStatusChange.java   （可选：补三态）
-│   │   ├── FileVersionInfo.java         （新）
-│   │   ├── FolderVersionStructionInfo.java（新）
+│   │   ├── File.java                    （新：单个文件的内存投影）
+│   │   ├── FolderStructure.java         （新：文件夹结构的内存投影）
 │   │   └── repoImplChildComponent/      （Repo 的实现子组件包）
 │   │       ├── RepoChunkSupport.java    （新：public 门面，唯一对外入口）
 │   │       ├── Chunker.java             （新：package-private）

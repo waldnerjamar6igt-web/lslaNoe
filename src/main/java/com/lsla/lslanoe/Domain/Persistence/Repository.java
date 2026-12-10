@@ -93,6 +93,7 @@ public interface Repository {
     /* 接口职责 :
         取出该 version 的文件夹结构 , 每个文件的 metaData 与 chunk 顺序表 ,
         构造出已持有这些元信息的 Version 实例并返回 , 使其在内存中具备还原能力 .
+        元信息以 FolderStructure 与 File 的形式承载 , 二者都是 Version 的子组件 .
         元信息的组装由 Version 自身完成 , 本组件只负责读出数据 .
         失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
         本方法由 Repo 在懒加载版本时调用 .

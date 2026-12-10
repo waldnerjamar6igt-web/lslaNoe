@@ -17,8 +17,8 @@ import java.util.Objects;
     1. repoId : 本版本所属的 Repo 的 id . 版本语义上是 Repo 的一部分 , 故需要持有归属 .
     2. versionId : 本版本的 id . 由 Repository 分配 .
     3. generateTime : 本版本的产生时间 . 第一域查看版本具体信息要显示该字段 .
-    4. folderStructionInfo : 本版本的文件夹结构信息 . 还原时据此重建目录结构与各目录的 metaData .
-    5. fileVersionInfos : 本版本内每个文件的版本信息 . 还原时据此重建每个文件 .
+    4. folderStructure : 本版本的文件夹结构 . 还原时据此重建目录结构与各目录的 metaData .
+    5. files : 本版本内每个文件的内存投影 . 还原时据此重建每个文件 .
 
     关于 lazyLoad : 元信息的**权威副本在数据库** . Version 实例在未加载时是空壳(只有 id 与归属) ,
     经 lazyLoad 之后 , 内存中才持有上述文件夹结构与文件版本信息 , 且还原只依赖内存中的这份数据 .
@@ -48,8 +48,8 @@ public class Version {
     private final Long versionId;
     private final Instant generateTime;
 
-    private FolderVersionStructionInfo folderStructionInfo;
-    private List<FileVersionInfo> fileVersionInfos = List.of();
+    private FolderStructure folderStructure;
+    private List<File> files = List.of();
     private boolean initialized;
 
     /* 职责实现 :
@@ -79,10 +79,10 @@ public class Version {
         可以直接参与还原 . 元信息的组装收在本类内部 , 使调用方只需提供数据而无须触碰本类的内部状态 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime,
-            FolderVersionStructionInfo folderStructionInfo, List<FileVersionInfo> fileVersionInfos) {
+            FolderStructure folderStructure, List<File> files) {
         this(repoId, versionId, generateTime);
-        this.folderStructionInfo = folderStructionInfo;
-        this.fileVersionInfos = List.copyOf(fileVersionInfos);
+        this.folderStructure = folderStructure;
+        this.files = List.copyOf(files);
         this.initialized = true;
     }
 
@@ -98,12 +98,12 @@ public class Version {
         return generateTime;
     }
 
-    public FolderVersionStructionInfo getFolderStructionInfo() {
-        return folderStructionInfo;
+    public FolderStructure getFolderStructure() {
+        return folderStructure;
     }
 
-    public List<FileVersionInfo> getFileVersionInfos() {
-        return Collections.unmodifiableList(fileVersionInfos);
+    public List<File> getFiles() {
+        return Collections.unmodifiableList(files);
     }
 
     public boolean isInitialized() {
@@ -132,9 +132,9 @@ public class Version {
     /* 接口职责 :
         由 Repo.backUp() 在扫描与切分完成后调用 , 使本版本具备还原能力 .
     */
-    void fill(FolderVersionStructionInfo folderStructionInfo, List<FileVersionInfo> fileVersionInfos) {
-        this.folderStructionInfo = folderStructionInfo;
-        this.fileVersionInfos = List.copyOf(fileVersionInfos);
+    void fill(FolderStructure folderStructure, List<File> files) {
+        this.folderStructure = folderStructure;
+        this.files = List.copyOf(files);
         this.initialized = true;
     }
 
@@ -157,9 +157,9 @@ public class Version {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
         }
         java.nio.file.Files.createDirectories(Targetpath);
-        reStoreFolderStruction(folderStructionInfo, Targetpath);
-        for (FileVersionInfo fileVersionInfo : fileVersionInfos) {
-            reBuildFile(fileVersionInfo, chunkRepoPath, Targetpath);
+        reStoreFolderStruction(folderStructure, Targetpath);
+        for (File file : files) {
+            reBuildFile(file, chunkRepoPath, Targetpath);
         }
     }
 
@@ -174,18 +174,18 @@ public class Version {
     /* 接口职责 :
         在输出根目录下逐层重建各个文件夹 , 并恢复各文件夹的最后修改时间 .
     */
-    private void reStoreFolderStruction(FolderVersionStructionInfo info, Path targetFilePath) throws java.io.IOException {
+    private void reStoreFolderStruction(FolderStructure info, Path targetFilePath) throws java.io.IOException {
         if (info == null) {
             return;
         }
-        Path dir = targetFilePath.resolve(info.relativePath());
+        Path dir = targetFilePath.resolve(info.getRelativePath());
         java.nio.file.Files.createDirectories(dir);
-        for (Path child : info.children()) {
+        for (Path child : info.getChildren()) {
             java.nio.file.Files.createDirectories(targetFilePath.resolve(child));
         }
-        if (info.lastModifiedTime() != null) {
+        if (info.getLastModifiedTime() != null) {
             java.nio.file.Files.setLastModifiedTime(dir,
-                    java.nio.file.attribute.FileTime.from(info.lastModifiedTime()));
+                    java.nio.file.attribute.FileTime.from(info.getLastModifiedTime()));
         }
     }
 
@@ -200,12 +200,12 @@ public class Version {
         依文件版本信息中的 chunk 顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
         写入输出根目录下该文件版本信息所记录的相对路径处 .
     */
-    private void reBuildFile(FileVersionInfo fileVersionInfo, Path chunkRepoPath, Path rootPath)
+    private void reBuildFile(File file, Path chunkRepoPath, Path rootPath)
             throws java.io.IOException {
-        Path target = rootPath.resolve(fileVersionInfo.relativePath());
+        Path target = rootPath.resolve(file.getRelativePath());
         java.nio.file.Files.createDirectories(target.getParent());
         try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(target)) {
-            for (String chunkHash : fileVersionInfo.chunkHashes()) {
+            for (String chunkHash : file.getChunkHashList()) {
                 out.write(java.nio.file.Files.readAllBytes(
                         chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
             }
@@ -223,8 +223,8 @@ public class Version {
         本版本在数据库中的记录与 chunk 引用关系的清理由 Repository 与 chunk 支撑门面另行完成 .
     */
     void removeSelf() {
-        this.folderStructionInfo = null;
-        this.fileVersionInfos = List.of();
+        this.folderStructure = null;
+        this.files = List.of();
         this.initialized = false;
     }
 

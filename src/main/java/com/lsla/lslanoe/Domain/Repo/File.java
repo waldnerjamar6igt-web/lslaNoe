@@ -1,0 +1,171 @@
+package com.lsla.lslanoe.Domain.Repo;
+
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
+
+/* 组件释意 :
+    File 是 Repo 的某个特定 Version 下的众多文件中的**单个**文件在内存中的实例投影 .
+    它是 Version 的子组件 : 一个 Version 由一棵 FolderStructure 与若干个 File 共同构成 ,
+    二者合起来构成"一个历史版本的全貌" , 使该 Version 具备还原的能力 .
+    它不是不可变值对象 , 而是一个有自身状态与行为的对象 .
+*/
+/* 持有的数据 :
+    1. relativePath : 该文件相对于备份目标根的相对路径 .
+       原话 : "fileVersionInfos alse restore thie file's relative path of the folder ,
+       so can we put the file in the right place" . 还原时据此把文件放回正确的位置 .
+    2. size : 该文件在备份时刻的字节数 .
+    3. lastModifiedTime : 该文件在备份时刻的最后修改时间 .
+    4. chunkHashList : 该文件被切分后的 chunk 哈希顺序表 .
+       原话 : "chunkOdrList : a list . chunkHash in it , it's order just the file chunk order .
+       for restore the file" . 还原时依此顺序把 chunk 拼回原文件 .
+    5. chunkRefs : 该文件所引用的 chunk . 它持有的是 chunk 的**引用信息**(哈希) ,
+       而非 chunk 的字节内容 —— 单靠本类无法独自维护 chunk , 因为 chunk 存放在 Repo 的 chunk 仓库中 ,
+       由 chunk 仓库负责其落盘与清理 . 因此本类只持有对 chunk 的引用 .
+    6. sfcFileId : 该文件的"表面身份" , 在文件首次进入备份时自动创建 .
+       原话 : "sfcFileId : auto create" .
+    7. intnlFileId : 该文件的"内部身份" , 用于识别它是不是某个已有文件的演进版本 .
+       首次备份时为 NULL , 由投票机制确定 .
+       原话 : "intnlFileId : NULL keep just now" .
+    8. versionId : 该文件所属的版本 id . 原话 : "versionId : = folder versionId" .
+*/
+/* 拥有的状态 :
+    1. intnlFileId 是否已确定 . 由 asFileIntnlFile() 确立 , 或由投票机制回填 .
+       它是本对象的一个状态变更 , 而非单纯的数据赋值 .
+*/
+/* 职责和边界 :
+    职责 :
+    1. 为 Version 的还原提供单个文件所需的全部信息 : 相对路径 , metaData , chunk 顺序表 , 文件身份 .
+    2. 承载"该文件是某个已有文件的演进版本 , 还是一个新文件"这一身份判定 .
+    边界 :
+    1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
+    2. 本类不触碰 chunk 仓库 , 不读写 chunk 的字节 . 它只持有对 chunk 的引用 ,
+       实际的内容读取由 Version 依 chunkHashList 自行完成 .
+    3. 本类不读写数据库 , 不认识 Repo .
+    4. 本类不做扫描 , 不做切分 , 不做投票 , 不分配 id .
+*/
+public class File {
+
+    private final Path relativePath;
+    private final long size;
+    private final Instant lastModifiedTime;
+    private final List<String> chunkHashList;
+    private final Long sfcFileId;
+    private final Long versionId;
+
+    private Long intnlFileId;
+
+    /* 职责实现 :
+        构造一个文件的内存投影 .
+    */
+    /* 接口释意 :
+        输入该文件的相对路径 , metaData , chunk 哈希顺序表 , 表面身份 id 与所属版本 id .
+    */
+    /* 接口职责 :
+        建立本文件的还原依据 . 内部身份此时尚未确定 , 待投票机制或 asFileIntnlFile() 确立 .
+    */
+    public File(Path relativePath, long size, Instant lastModifiedTime, List<String> chunkHashList,
+            Long sfcFileId, Long versionId) {
+        this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
+        this.size = size;
+        this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
+        this.chunkHashList = List.copyOf(chunkHashList);
+        this.sfcFileId = Objects.requireNonNull(sfcFileId, "sfcFileId");
+        this.versionId = Objects.requireNonNull(versionId, "versionId");
+    }
+
+    public Path getRelativePath() {
+        return relativePath;
+    }
+
+    public long getSize() {
+        return size;
+    }
+
+    public Instant getLastModifiedTime() {
+        return lastModifiedTime;
+    }
+
+    /* 职责实现 :
+        暴露本文件所引用的 chunk 哈希顺序表 .
+    */
+    /* 接口释意 :
+        无输入 , 输出 chunk 哈希顺序表的只读视图 .
+    */
+    /* 接口职责 :
+        供 Version 依此顺序把 chunk 拼回原文件 .
+    */
+    public List<String> getChunkHashList() {
+        return chunkHashList;
+    }
+
+    /* 职责实现 :
+        暴露本文件对 chunk 的引用 . 它是 chunkHashList 的另一种表述 ,
+        说明本文件所持有的 chunk 即这些哈希所指向的那些 chunk .
+    */
+    /* 接口释意 :
+        无输入 , 输出本文件引用的 chunk 哈希集合 .
+    */
+    /* 接口职责 :
+        供本文件的身份判定与 chunk 引用登记使用 .
+    */
+    public List<String> getChunkRefs() {
+        return chunkHashList;
+    }
+
+    public Long getSfcFileId() {
+        return sfcFileId;
+    }
+
+    public Long getIntnlFileId() {
+        return intnlFileId;
+    }
+
+    public Long getVersionId() {
+        return versionId;
+    }
+
+    /* 职责实现 :
+        状态变更 : 确立本文件的内部身份 .
+    */
+    /* 接口释意 :
+        输入内部文件身份 id .
+    */
+    /* 接口职责 :
+        由投票机制回填 . 该 id 表明本文件是某个已有内部文件身份的演进版本 ,
+        借此跨版本识别出"同一个文件的不同次备份" .
+    */
+    void setIntnlFileId(Long intnlFileId) {
+        this.intnlFileId = intnlFileId;
+    }
+
+    /* 职责实现 :
+        实现原话中的 asFileIntnlFile() : 让 intnlFileId 取 sfcFileId .
+    */
+    /* 接口释意 :
+        无输入 , 返回内部身份等于表面身份的本文件 .
+    */
+    /* 接口职责 :
+        为尚未拥有内部身份的文件确立初始身份 , 使其可以参与后续的 chunk 引用登记 .
+        适用于该文件首次进入备份 , 或为空文件(无 chunk 可供投票)的情形 .
+    */
+    public File asFileIntnlFile() {
+        this.intnlFileId = sfcFileId;
+        return this;
+    }
+
+    /* 职责实现 :
+        判断本文件是否已拥有内部身份 .
+    */
+    /* 接口释意 :
+        无输入 , 输出是否已确定 .
+    */
+    /* 接口职责 :
+        供 Version 在登记 chunk 引用之前确认本文件的身份已就绪 .
+    */
+    public boolean hasIntnlFileId() {
+        return intnlFileId != null;
+    }
+
+}
