@@ -322,9 +322,9 @@ Repo.restoreVersionTo(versionId, targetPath)
 RepoManageEngine                （只管 Repo 的生命周期：创建 / 提供引用 / 销毁）
     │  创建与销毁时调用
     ▼
-Repository ──────────┐          （DB 抽象层，全局单例：repo/version 元信息 + id 分配）
-    │ 分配 id / 存元信息 │      Repo 持有它，用于 lazyLoad 与自身数据读写
-    ▼                   ▼
+Repository ──────────┐          （DB 抽象层：被 RepoManageEngine 与 Repo 共同依赖的下级组件）
+    │ 分配 id / 存元信息 │      RepoManageEngine 用它创建与加载 repo ;
+    ▼                   ▼      Repo 用它产生 version , 维护 version , 维护自身
 Repo ──────────────► repoImplChildComponent 包     （Repo 的实现子组件包）
   │                    │
   │                    ├─ ChunkRepo             per-Repo：备份库/<repoId>/chunks/
@@ -360,11 +360,13 @@ Repo ──────────────► repoImplChildComponent 包   
 
 ### 6.1 调用链
 
-**外部的调用方式**（用户本轮明确）：从 `RepoManageEngine` 取得 `Repo` 引用 → 直接调用 `repo.backUp(version)` / `repo.restoreVersionTo(versionId, path)`。**备份与还原不经过 `RepoManageEngine` 转发** —— 该引擎只负责 Repo 的生命周期。
+**外部的调用方式**（用户本轮明确）：从 `RepoManageEngine` 取得 `Repo` 引用 → 直接调用 `repo.backUp()` / `repo.restoreVersionTo(versionId, path)`。**备份与还原不经过 `RepoManageEngine` 转发** —— 该引擎只负责 Repo 的生命周期。
+
+**`Version` 的整个生命周期由 `Repo` 负责，外部不接触 Version**（用户本轮明确）：`backUp()` 无参数，Version 由 Repo 自行产生。
 
 ```
-Repository.generateVersion(repoId)      → 已分配 versionId、未初始化的 Version
-Repo.backUp(version)
+repo.backUp()
+    ├─ 0. 产生 Version：repository.generateVersion(repoId) → 已分配 versionId、未初始化的 Version
     ├─ 1. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
     ├─ 2. 判定 repoType：targetPath 是目录 → DIRECTORY，是普通文件 → FILE
     ├─ 3. 扫描目标树 → FolderVersionStructionInfo + List<FileMetaData>
@@ -377,8 +379,8 @@ Repo.backUp(version)
     ├─ 8. 填充 Version（目录树 + 文件版本信息列表）→ markInitialized
     ├─ 9. ChunkCacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
     │        ChunkCacheInDB.writeInFileChunk(chunkHash, intnlFileId) 逐条（表2）
-    └─ 10. ChunkCacheInRAM.update()（与表2 对齐）
-Repository.saveVersion(version)
+    ├─ 10. ChunkCacheInRAM.update()（与表2 对齐）
+    └─ 11. 持久化：repository.saveVersion(version)
 ```
 
 ### 6.2 关键细节

@@ -1,6 +1,7 @@
 package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
+import com.lsla.lslanoe.Domain.Persistence.Repository;
 import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.RepoChunkSupport;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -26,7 +27,7 @@ import java.util.Objects;
        同一个 Repo 的所有版本共用这一个 chunk 仓库 .
     5. chunkSupport : 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
        其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo .
-    6. repository : 持久化抽象层 . 本 Repo 借它读写自身及自身历史Version在数据库中的数据 ,
+    6. repository : 持久化抽象层 . 本 Repo 借它产生 version , 维护 version , 以及读写自身在数据库中的数据 ,
        使 lazyLoad 能够自行从数据库中实例化指定版本 .
     7. loadedVersion : 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
 */
@@ -49,7 +50,9 @@ import java.util.Objects;
     维护自身路径可达是否发生异常 , 并且提供检查后恢复异常的措施 .
 
     边界 :
-    1. Version 的还原只能经由本 Repo 间接调用 , 不存在绕过本 Repo 直接还原某个 Version 的路径 .
+    1. **Version 的整个生命周期由本 Repo 负责** . 外部不接触 Version :
+       备份时由本 Repo 自行产生并填充 Version , 还原时由本 Repo 自行懒加载与卸载 .
+       Version 的还原接口不开放给外部 , 不存在绕过本 Repo 直接还原某个 Version 的路径 .
     2. 本 Repo 只管理自己的 chunk 仓库 , 无法察觉其他 Repo 的 chunk 仓库 , 也不做跨 Repo 的全局去重 .
     3. 本 Repo 不分配 repoId 与 versionId , 那由 Repository 负责 .
     4. 本 Repo 的创建与销毁经由 RepoManageEngine 进行 , 该引擎只管理本 Repo 的生命周期 ,
@@ -72,7 +75,7 @@ public class Repo {
     private final RepoType repoType;
     private final Path chunkRepoPath;
     private final RepoChunkSupport chunkSupport;
-    private final com.lsla.lslanoe.Domain.Repository.Repository repository;
+    private final Repository repository;
 
     boolean isAbnormal ;
 
@@ -91,7 +94,7 @@ public class Repo {
         从而实现 lazyLoad .
     */
     public Repo(Long repoId, Path targetPath, Path chunkRepoPath, RepoChunkSupport chunkSupport,
-            com.lsla.lslanoe.Domain.Repository.Repository repository) {
+            Repository repository) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
@@ -120,7 +123,7 @@ public class Repo {
         return isAbnormal;
     }
 
-    public void backUp(Version version) {
+    public void backUp() {
         /* 前置合法性 :
             当Repo处于 isAbnormal状态下 , 不可以进行此操作
 
@@ -136,30 +139,35 @@ public class Repo {
             实现Repo组件承诺的备份操作 .
         */
         /* 接口释意 :
-            由于Repo 和 Version 分离 , Version实际上持有 部分 历史文件的数据 . 所以备份操作需要对Version进行写 .
+            无输入 . Version 由本 Repo 自行产生 , 不向外部暴露 .
         */
         /* 接口职责 :
-            利用Version扫描目标路径的整体(文件结构 和 文件metaData)并且记录入Version .
-            在该接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version .
+            先向 Repository 申请一个已分配 id 但未初始化的 Version ;
+            再由本 Repo 扫描目标路径的整体(文件结构 和 文件metaData)并记录入该 Version ;
+            同时在本接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version ;
+            最后把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
+            Version 的整个生命周期由本 Repo 负责 , 外部无需也无需接触 Version .
         */
-        doBackUp(version);
+        doBackUp();
     }
 
     /* 职责实现 :
-        备份的实质动作 : 扫描目标路径 -> 逐文件切块并投票定身份 -> 写入本 Repo 的 chunk 仓库 ->
-        登记 chunk 引用关系 -> 填充 Version .
+        备份的实质动作 : 产生 Version -> 扫描目标路径 -> 逐文件切块并投票定身份 ->
+        写入本 Repo 的 chunk 仓库 -> 登记 chunk 引用关系 -> 填充 Version -> 持久化 Version .
     */
     /* 接口释意 :
-        输入由 Repository 分配好 id 但尚未初始化的 Version .
+        无输入 .
     */
     /* 接口职责 :
-        第一步扫描目标路径 , 得到文件夹结构与每个文件的 metaData ;
-        第二步逐文件切块 , 由 chunk 支撑门面投票定出内部文件身份 , 写入 chunk 仓库并登记引用 ;
-        第三步组装每个文件的版本信息 ( 相对路径 , metaData , chunk 顺序表 , 两个身份 id , 版本 id ) ;
-        第四步把文件夹结构与文件版本信息填充进 Version , 使其具备还原能力 .
-        本方法只读自身 targetPath , 只写本 Repo 的 chunk 仓库 , 不触碰数据库 .
+        第一步向 Repository 申请一个已分配 id 但尚未初始化的 Version ;
+        第二步扫描目标路径 , 得到文件夹结构与每个文件的 metaData ;
+        第三步逐文件切块 , 由 chunk 支撑门面投票定出内部文件身份 , 写入 chunk 仓库并登记引用 ;
+        第四步组装每个文件的版本信息 ( 相对路径 , metaData , chunk 顺序表 , 两个身份 id , 版本 id ) ;
+        第五步把文件夹结构与文件版本信息填充进 Version , 使其具备还原能力 ;
+        第六步把该 Version 交由 Repository 持久化 , 使其成为本 Repo 的一个历史版本 .
+        本方法只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
     */
-    private void doBackUp(Version version) {
+    private void doBackUp() {
         throw new UnsupportedOperationException("备份流程实现待补");
     }
 

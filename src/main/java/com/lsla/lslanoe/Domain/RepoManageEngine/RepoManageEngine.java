@@ -1,8 +1,7 @@
 package com.lsla.lslanoe.Domain.RepoManageEngine;
 
+import com.lsla.lslanoe.Domain.Persistence.Repository;
 import com.lsla.lslanoe.Domain.Repo.Repo;
-import com.lsla.lslanoe.Domain.Repo.Version;
-import com.lsla.lslanoe.Domain.Repository.Repository;
 import java.nio.file.Path;
 import java.util.List;
 

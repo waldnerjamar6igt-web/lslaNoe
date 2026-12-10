@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repository;
+package com.lsla.lslanoe.Domain.Persistence;
 
 import com.lsla.lslanoe.Domain.Repo.Repo;
 import com.lsla.lslanoe.Domain.Repo.Version;
@@ -15,6 +15,11 @@ import java.util.List;
     对于 autoBackUper 提供储存 每个repo的自动备份间隔时间 和 刷新一致性 .
     设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 .
     由repo和version运行时对象 管理 其目标路径文件和历史版本文件 ." .
+
+    它不是一个独立的业务部件 , 而是 **RepoManageEngine 与 Repo 共同依赖的下级组件** :
+        一方面 , RepoManageEngine 借它创建 repo ( 分配 repoId 与存储结构 ) 与销毁 repo ;
+        另一方面 , Repo 借它产生 version , 维护 version , 以及维护自身 .
+    因此它不独立对使用者暴露 , 只被上述二者依赖 .
 */
 /* 持有的数据 :
     本组件自身不持有业务数据 , 只持有数据库连接等基础设施 . 业务数据在数据库中 .
@@ -47,6 +52,7 @@ public interface Repository {
     /* 接口职责 :
         为新 repo 分配 repoId , 在备份库中建立以其命名的专属文件夹 ,
         构造出持有该 id 与目标路径的 Repo 并返回 .
+        本方法由 RepoManageEngine 在创建 repo 时调用 .
         原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
         将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
         将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .
@@ -62,6 +68,7 @@ public interface Repository {
     /* 接口职责 :
         为新 version 分配 versionId , 传出**已经分配Id但还未初始化**的 Version 对象 ,
         其数据本体目录为 备份库/<repoId>/<versionId>/ .
+        本方法由 Repo 在产生版本时调用 .
     */
     Version generateVersion(Long repoId);
 
@@ -73,6 +80,7 @@ public interface Repository {
     */
     /* 接口职责 :
         每个返回的 repo 都是系统所管理的某一个 repo 的独立投影 , 而不是全部 repo 的汇总 .
+        本方法由 RepoManageEngine 在软件启动时调用 .
     */
     List<Repo> loadRepos();
 
@@ -87,6 +95,7 @@ public interface Repository {
         构造出已持有这些元信息的 Version 实例并返回 , 使其在内存中具备还原能力 .
         元信息的组装由 Version 自身完成 , 本组件只负责读出数据 .
         失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
+        本方法由 Repo 在懒加载版本时调用 .
     */
     Version loadVersion(Long repoId, Long versionId);
 
@@ -94,11 +103,12 @@ public interface Repository {
         实现Repository承诺的 提供repo和version的刷新一致性接口 .
     */
     /* 接口释意 :
-        输入已被 Repo.backUp() 初始化并填充的 version .
+        输入已被 Repo 备份填充的 version .
     */
     /* 接口职责 :
         把该 version 的文件夹结构 , 文件 metaData 与 chunk 顺序表持久化到数据库 ,
         使运行时状态与数据库状态保持一致 .
+        本方法由 Repo 在备份完成后调用 .
     */
     void saveVersion(Version version);
 
