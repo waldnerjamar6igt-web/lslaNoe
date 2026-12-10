@@ -81,6 +81,8 @@ final class ChunkRepo {
     */
     /* 接口职责 :
         删除本 chunk 仓库中不在存活集合内的全部 chunk 文件 . 幂等 : 重复执行不产生额外影响 .
+        本 chunk 仓库中只存放 chunk , 目录内每一个文件都是一个以 chunkHash 命名的 chunk ,
+        因此可直接以文件名与存活集合求差集 , 无须再按后缀甄别 .
     */
     void removeHeadlessChunks(Set<String> liveChunkHashes) throws IOException {
         throw new UnsupportedOperationException("无引用 chunk 清理实现待补");

@@ -14,13 +14,11 @@ package com.lsla.lslanoe.Domain.Repo;
     无 .
 */
 /* 职责和边界 :
-    1. 只负责 chunk 文件的命名规则 : <chunkHash>.chunk .
+    1. 只负责 chunk 文件的命名规则 : 文件名直接就是 chunkHash , 不加任何后缀 .
+       chunkHash 是 SHA-256 摘要 , 本身已经自说明 , 无须再附加后缀 .
     2. 边界 : 不做任何文件系统操作 , 不判断 chunk 是否存在 , 不涉及 chunk 的内容 .
 */
 public final class ChunkNaming {
-
-    /* chunk 文件的后缀 . 原话 : "each eachFile named as chunkHash.chunk" . */
-    public static final String CHUNK_FILE_SUFFIX = ".chunk";
 
     private ChunkNaming() {
     }
@@ -36,7 +34,7 @@ public final class ChunkNaming {
         供 chunk 仓库写文件与 Version 读文件共用 , 保证两侧对同一 chunk 的寻址完全一致 .
     */
     public static String chunkFileName(String chunkHash) {
-        return chunkHash + CHUNK_FILE_SUFFIX;
+        return chunkHash;
     }
 
 }

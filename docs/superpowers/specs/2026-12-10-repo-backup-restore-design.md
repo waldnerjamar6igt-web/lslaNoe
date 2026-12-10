@@ -178,7 +178,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 ### 5.2 `ChunkRepo`（chunk 仓库）
 
 - **原话依据**："let chunkRepo , a object contain the chunk in file system , and maint it ." / "chunkRepo.removeHeadlessChunk(chunkHashList) : check the chunkHash list . cause chunkRepo's each chunk named chunkHash.chunk . it's easy to find and search.which chunk in chunkRepo don't hit the chunkHashList get cleaned"
-- **职责**：持有本 Repo 的 chunk 仓库目录；写入 chunk（按 `chunkHash.chunk` 命名，已存在则不重写）；读取 chunk；清理无引用 chunk。
+- **职责**：持有本 Repo 的 chunk 仓库目录；写入 chunk（文件名直接就是 chunkHash，已存在则不重写）；读取 chunk；清理无引用 chunk。
 - **边界**：只管 chunk 文件本身；不知道 version、不知道文件身份、不知道 DB。
 - **持有数据**：仓库根路径 `备份库/<repoId>/chunks/`。
 - **接口**：`store(chunkHash, bytes)`、`read(chunkHash) → bytes`、`removeHeadlessChunks(Set<String> liveHashes)`。
@@ -260,7 +260,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 >
 > **为什么级联删表2 是安全的**：表1 已宣告"没有任何版本需要 h"，那么"h 属于哪个内部文件身份"这件事已无意义（对应的物理 chunk 文件也将被清理）。该 chunk 若在将来被需要，届时按新身份重新投票即可。
 >
-> **物理文件的删除时机**：表层面的清理（表1 / 表2 / RAM）在删除 version 时**即时**完成；磁盘上 `备份库/<repoId>/chunks/<hash>.chunk` 的物理删除由 `ChunkRepo.removeHeadlessChunks` 执行 —— 它读表1 的存活集合，与 chunk 目录求差集，删除差集。物理清理是幂等的批量操作，与原话 "#### Auto remove headless chunk" 的独立章节对应。
+> **物理文件的删除时机**：表层面的清理（表1 / 表2 / RAM）在删除 version 时**即时**完成；磁盘上 `备份库/<repoId>/chunks/<hash>` 的物理删除由 `ChunkRepo.removeHeadlessChunks` 执行 —— 它读表1 的存活集合，与 chunk 目录求差集，删除差集。chunk 仓库目录内每一个文件都是一个 chunk（文件名即 chunkHash），故可直接求差集，无须按后缀甄别。物理清理是幂等的批量操作，与原话 "#### Auto remove headless chunk" 的独立章节对应。
 
 > **与 `Repository` 的分工**：`Repository` 管 repo / version 的元信息与 id 分配；`ChunkCacheInDB` 管这两张 chunk 引用表。两者操作不同的表，职责不重叠，共同使用同一个 `DataSource`。
 
@@ -350,7 +350,7 @@ Repo ──────────────► repoImplChildComponent 包   
 1. **子包内的 public 面压到最小**：五个组件全部 package-private，只有一个 public 门面类对外（供 `Repo` 使用）。包外能看见的入口只有一个。
 2. **不持有引用**：除 `Repo` 外，任何组件都不持有子包组件的引用 —— `Repository` 不持有、`RepoManageEngine` 不持有、`Version` 不持有。
 
-**`Version` 不依赖 chunk 子包**：`Version.restoreTo(targetPath, chunkRepoPath)` 拿到的是 chunk 仓库路径与 hash 顺序表，自行按 `<chunkRepoPath>/<hash>.chunk` 拼接文件即可，无需 `ChunkRepo` 这个类。这样 `Version` 不因 chunk 机制而依赖子包，边界更干净。代价是 ".chunk" 后缀约定在 `ChunkRepo` 与 `Version` 两处出现，以一个共享常量收口。
+**`Version` 不依赖 chunk 子包**：`Version.restoreTo(targetPath, chunkRepoPath)` 拿到的是 chunk 仓库路径与 hash 顺序表，自行按 `<chunkRepoPath>/<hash>` 拼接文件即可，无需 `ChunkRepo` 这个类。这样 `Version` 不因 chunk 机制而依赖子包，边界更干净。
 
 **Repo 的五个子组件全部是 per-Repo 实例**：`ChunkRepo` / `ChunkCacheInRAM` / `ChunkCacheInDB` / `Chunker` / `IntnlFileIdVoter`。这是 §3.1 约束 ① "不做全局 chunk 去重" 的直接推论 —— 任一做成全局单例，都会让 repo A 的 chunkHash 命中 repo B 的 intnlFileId，投票就跨 repo 串味了。
 
