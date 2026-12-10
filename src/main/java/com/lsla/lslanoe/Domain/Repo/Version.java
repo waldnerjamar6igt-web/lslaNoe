@@ -166,21 +166,21 @@ public class Version {
         本接口不开放给外部 , 必须经由其所有者 Repo 间接调用 ,
         以保证 chunk 仓库路径始终由所有者掌握 .
     */
-    void restoreTo(Path Targetpath, Path chunkRepoPath) throws java.io.IOException {
-        Objects.requireNonNull(Targetpath, "Targetpath");
+    void restoreTo(Path targetPath, Path chunkRepoPath) throws java.io.IOException {
+        Objects.requireNonNull(targetPath, "targetPath");
         Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         if (!initialized) {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
         }
-        java.nio.file.Files.createDirectories(Targetpath);
+        java.nio.file.Files.createDirectories(targetPath);
         if (folderStructure != null) {
-            folderStructure.outPutFolderStructureTo(Targetpath);
+            folderStructure.outPutFolderStructureTo(targetPath);
         }
         for (File file : files) {
-            file.outPutFileToFolder(Targetpath, chunkRepoPath);
+            file.outPutFileToFolder(targetPath, chunkRepoPath);
         }
         if (folderStructure != null) {
-            folderStructure.outPutFolderMetaData(Targetpath);
+            folderStructure.outPutFolderMetaData(targetPath);
         }
     }
 
