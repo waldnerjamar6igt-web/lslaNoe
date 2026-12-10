@@ -142,32 +142,13 @@ public class Repo {
             无输入 . Version 由本 Repo 自行产生 , 不向外部暴露 .
         */
         /* 接口职责 :
-            先向 Repository 申请一个已分配 id 但未初始化的 Version ;
-            再由本 Repo 扫描目标路径的整体(文件结构 和 文件metaData)并记录入该 Version ;
-            同时在本接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version ;
-            最后把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
+            第一步向 Repository 申请一个已分配 id 但尚未初始化的 Version ;
+            第二步扫描目标路径的整体(文件结构 和 文件metaData)并记录入该 Version ;
+            第三步在本接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version ;
+            第四步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
             Version 的整个生命周期由本 Repo 负责 , 外部无需也无需接触 Version .
+            本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
-        doBackUp();
-    }
-
-    /* 职责实现 :
-        备份的实质动作 : 产生 Version -> 扫描目标路径 -> 逐文件切块并投票定身份 ->
-        写入本 Repo 的 chunk 仓库 -> 登记 chunk 引用关系 -> 填充 Version -> 持久化 Version .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        第一步向 Repository 申请一个已分配 id 但尚未初始化的 Version ;
-        第二步扫描目标路径 , 得到文件夹结构与每个文件的 metaData ;
-        第三步逐文件切块 , 由 chunk 支撑门面投票定出内部文件身份 , 写入 chunk 仓库并登记引用 ;
-        第四步组装每个文件的版本信息 ( 相对路径 , metaData , chunk 顺序表 , 两个身份 id , 版本 id ) ;
-        第五步把文件夹结构与文件版本信息填充进 Version , 使其具备还原能力 ;
-        第六步把该 Version 交由 Repository 持久化 , 使其成为本 Repo 的一个历史版本 .
-        本方法只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
-    */
-    private void doBackUp() {
         throw new UnsupportedOperationException("备份流程实现待补");
     }
 
