@@ -32,9 +32,11 @@ import java.util.Set;
     1. 为 Version 的还原提供文件夹结构与各文件夹的原文件属性 ,
        使 Version 能够重建出与备份时刻一致的目录形态 .
     2. 承载目录的层次与顺序 , 供 Version 按层次重建目录 .
+    3. 把自身的目录结构输出到指定的路径下 . 这是它参与"整体 Version 还原"的方式 ,
+       由 Version 先调用本类的输出接口 , 再逐个调用各 File 的输出接口 , 从而完成整个版本的还原 .
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
-    2. 本类不触碰文件系统 , 不创建目录 , 不写文件 . 实际的重建动作由 Version 执行 .
+    2. 本类的输出动作限于目录本身 . 它不写文件 , 也不触碰 chunk .
     3. 本类不读写数据库 , 不认识 Repo .
     4. 本类不认识 chunk , 不涉及 chunk 的引用与存储 .
     5. 本类不含文件 . 文件由 Version 与 File 承载 , 二者在还原时按相对路径对齐 .
@@ -119,6 +121,69 @@ public class FolderStructure {
     */
     public List<FolderStructure> getChildren() {
         return children;
+    }
+
+    /* 职责实现 :
+        把本目录结构输出到指定的路径下 .
+    */
+    /* 接口释意 :
+        输入该版本文件夹结构的输出根目录 .
+    */
+    /* 接口职责 :
+        逐层建立各个文件夹 , 并恢复各文件夹在备份时刻的原文件属性 .
+        目录属性在此一次性恢复完毕 —— 因为本接口只建立目录 , 之后写入文件时若目录为只读会妨碍写入 ,
+        故属性的恢复交由 outPutFolderMetaData 在全部文件写入之后执行 .
+    */
+    public void outPutFolderStructureTo(Path path) throws java.io.IOException {
+        Objects.requireNonNull(path, "path");
+        outPutStructureTo(path);
+    }
+
+    /* 职责实现 :
+        逐层建立各个文件夹 , 不恢复其属性 .
+    */
+    /* 接口释意 :
+        输入该版本文件夹结构的输出根目录 .
+    */
+    /* 接口职责 :
+        递归建立本文件夹及其各级子文件夹 .
+    */
+    private void outPutStructureTo(Path path) throws java.io.IOException {
+        Path dir = path.resolve(relativePath);
+        java.nio.file.Files.createDirectories(dir);
+        for (FolderStructure child : children) {
+            child.outPutStructureTo(path);
+        }
+    }
+
+    /* 职责实现 :
+        恢复本目录结构中各文件夹的原文件属性 .
+    */
+    /* 接口释意 :
+        输入该版本文件夹结构的输出根目录 .
+    */
+    /* 接口职责 :
+        在全部文件写入完毕之后 , 由深至浅地恢复各目录的属性 ,
+        使只读目录不会妨碍其下文件的写入 , 而最终结果与原目录一致 .
+        递归顺序为先子后己 , 即由深至浅 .
+    */
+    public void outPutFolderMetaData(Path path) throws java.io.IOException {
+        Objects.requireNonNull(path, "path");
+        for (FolderStructure child : children) {
+            child.outPutFolderMetaData(path);
+        }
+        Path dir = path.resolve(relativePath);
+        if (lastModifiedTime != null) {
+            java.nio.file.Files.setLastModifiedTime(dir,
+                    java.nio.file.attribute.FileTime.from(lastModifiedTime));
+        }
+        if (!permissions.isEmpty()) {
+            try {
+                java.nio.file.Files.setPosixFilePermissions(dir, permissions);
+            } catch (java.io.IOException | UnsupportedOperationException e) {
+                /* 权限恢复失败不影响还原的其余部分 . */
+            }
+        }
     }
 
 }

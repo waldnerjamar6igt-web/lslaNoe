@@ -285,7 +285,11 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **字段**：`size`、`lastModifiedTime`、`permissions`（POSIX 权限位）、`owner`、`group`。
 - **不采集的字段**：创建时间（Linux ext4 不记录，读出不可靠）、最后访问时间（读取文件本身即改变它）、隐藏标记（Linux 上可由文件名推得）。
 - **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
-- **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`。
+- **接口**：
+  - `asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`
+  - **`outPutFileToPath(Path path, byte[] content)`** —— 把自身内容输出到指定路径。**不依赖 Version 的文件夹结构**，只管输出到可达路径下。
+  - **`outPutFileToFolder(Path folderPath, byte[] content)`** —— 把自身内容输出到指定目录结构下的它自己的位置。**前置条件**：该版本的文件夹结构必须已被输出且能被找到，否则报错。因为落位完全依赖 `relativePath`，整体结构不存在则无处安放。
+  - 内容字节由调用方（`Version`）从 chunk 仓库读出后传入 —— chunk 仓库由 `Repo` 掌握，`File` 不直接触碰。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
 
@@ -295,7 +299,10 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **定位**：与 `File` 同理，是 `Version` 的子组件，被 `Version` 调用以实现整体的版本还原。
 - **持有数据**：`relativePath`、`metaData: FileMetaData`（该目录自身的原文件属性）、`children: List<FolderStructure>`（直属子文件夹的**实例投影**）。
   - 保持逐层的子节点**对象**而非拍平成一维路径列表 —— 因为原话要求"every Node is a symbol of each folder , **node have the folder's meta data**"，每个节点必须持有自己的 metaData。
-- **边界**：不触碰文件系统（不建目录、不写文件，实际重建由 `Version` 执行）；不读写数据库；不认识 `Repo`；不涉及 chunk；不含文件（文件由 `Version` 与 `File` 承载，还原时按相对路径对齐）。
+- **接口**：
+  - **`outPutFolderStructureTo(Path path)`** —— 逐层建立各个文件夹。只建结构，不恢复属性（属性恢复见下一条）。
+  - **`outPutFolderMetaData(Path path)`** —— 在全部文件写入完毕之后，由深至浅恢复各目录属性。只读目录会妨碍其下文件写入，故属性必须延后恢复。
+- **边界**：输出动作限于目录本身，不写文件、不触碰 chunk；不读写数据库；不认识 `Repo`；不含文件（文件由 `Version` 与 `File` 承载，还原时按相对路径对齐）。
 
 ### 5.7 `IntnlFileIdVoter`（内部文件身份投票器）
 

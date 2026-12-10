@@ -157,8 +157,11 @@ public class Version {
         输入还原输出目录 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
-        依据内存中的文件夹结构重建目录 , 依据内存中的 chunk 顺序表把各 chunk 依序拼回原文件 ,
-        并按各文件版本信息中记录的相对路径把文件放回正确的位置 .
+        整体还原的编排 : 第一步输出本版本的文件夹结构 ;
+        第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的文件夹结构中定位 ;
+        第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
+        文件内容的字节由本类从 chunk 仓库读出后交给各 File 输出 ,
+        因为 chunk 仓库由 Repo 掌握 .
         本接口不开放给外部 , 必须经由其所有者 Repo 间接调用 ,
         以保证 chunk 仓库路径始终由所有者掌握 .
     */
@@ -169,109 +172,35 @@ public class Version {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
         }
         java.nio.file.Files.createDirectories(Targetpath);
-        reStoreFolderStruction(folderStructure, Targetpath);
+        if (folderStructure != null) {
+            folderStructure.outPutFolderStructureTo(Targetpath);
+        }
         for (File file : files) {
-            reBuildFile(file, chunkRepoPath, Targetpath);
+            byte[] content = readFileContent(file, chunkRepoPath);
+            file.outPutFileToFolder(Targetpath, content);
         }
-        reStoreFolderMetaData(folderStructure, Targetpath);
-    }
-
-    /* 职责实现 :
-        重建文件夹结构 . 原话 : "function reStoreFolderStruction(folderVersionStructionInfo,targetFilePath)
-        reBuild folderStruction below targetFilePath . Using version folder struction info ,
-        restore every folder's meta data and the whole folder's struction ." .
-    */
-    /* 接口释意 :
-        输入文件夹结构信息与还原输出根目录 .
-    */
-    /* 接口职责 :
-        在输出根目录下逐层重建各个文件夹 .
-        此处只建结构 , 不恢复目录自身的属性 —— 目录属性留到全部文件写入完毕后再恢复 ,
-        否则只读目录会导致后续文件无法写入 .
-    */
-    private void reStoreFolderStruction(FolderStructure info, Path targetFilePath) throws java.io.IOException {
-        if (info == null) {
-            return;
-        }
-        Path dir = targetFilePath.resolve(info.getRelativePath());
-        java.nio.file.Files.createDirectories(dir);
-        for (FolderStructure child : info.getChildren()) {
-            reStoreFolderStruction(child, targetFilePath);
+        if (folderStructure != null) {
+            folderStructure.outPutFolderMetaData(Targetpath);
         }
     }
 
     /* 职责实现 :
-        恢复各文件夹的原文件属性 .
+        读出某个文件的完整内容 .
     */
     /* 接口释意 :
-        输入文件夹结构与还原输出根目录 .
+        输入文件 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
-        在全部文件写入完毕之后 , 由深至浅地恢复各目录的属性 ,
-        使只读目录不会妨碍其下文件的写入 , 而最终结果与原目录一致 .
-        递归顺序为先子后己 , 即由深至浅 .
+        依该文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
+        交予该文件输出 .
     */
-    private void reStoreFolderMetaData(FolderStructure info, Path targetFilePath) throws java.io.IOException {
-        if (info == null) {
-            return;
+    private byte[] readFileContent(File file, Path chunkRepoPath) throws java.io.IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        for (String chunkHash : file.getChunkHashList()) {
+            buffer.write(java.nio.file.Files.readAllBytes(
+                    chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
         }
-        for (FolderStructure child : info.getChildren()) {
-            reStoreFolderMetaData(child, targetFilePath);
-        }
-        reStoreMetaData(info.getLastModifiedTime(), info.getPermissions(),
-                targetFilePath.resolve(info.getRelativePath()));
-    }
-
-    /* 职责实现 :
-        重建单个文件 . 原话 : "function reBuildFile(fileVersionInfo , chunkRepoPath , rootPath)
-        reBuild the file by chunk and chunkOdrList , and put it in right place of folder struction ." .
-    */
-    /* 接口释意 :
-        输入文件版本信息 , chunk 仓库路径 , 还原输出根目录 .
-    */
-    /* 接口职责 :
-        第一步依该文件记录的 chunk 顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
-        写入输出根目录下该文件所记录的相对路径处 ;
-        第二步恢复该文件在备份时刻的原文件属性 , 使还原结果在属性上与原文件一致 .
-    */
-    private void reBuildFile(File file, Path chunkRepoPath, Path rootPath)
-            throws java.io.IOException {
-        Path target = rootPath.resolve(file.getRelativePath());
-        java.nio.file.Files.createDirectories(target.getParent());
-        try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(target)) {
-            for (String chunkHash : file.getChunkHashList()) {
-                out.write(java.nio.file.Files.readAllBytes(
-                        chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
-            }
-        }
-        reStoreMetaData(file.getLastModifiedTime(), file.getPermissions(), target);
-    }
-
-    /* 职责实现 :
-        恢复单个对象的原文件属性 .
-    */
-    /* 接口释意 :
-        输入该对象在备份时刻的最后修改时间与权限位 , 以及它在还原输出中的实际路径 .
-    */
-    /* 接口职责 :
-        恢复最后修改时间与 POSIX 权限位 .
-        权限位在不支持 POSIX 权限的系统上为空集 , 此时跳过 ;
-        权限恢复失败时不影响还原的其余部分 .
-    */
-    private void reStoreMetaData(Instant lastModifiedTime,
-            java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions, Path target)
-            throws java.io.IOException {
-        if (lastModifiedTime != null) {
-            java.nio.file.Files.setLastModifiedTime(target,
-                    java.nio.file.attribute.FileTime.from(lastModifiedTime));
-        }
-        if (permissions != null && !permissions.isEmpty()) {
-            try {
-                java.nio.file.Files.setPosixFilePermissions(target, permissions);
-            } catch (java.io.IOException | UnsupportedOperationException e) {
-                /* 权限恢复失败不影响还原的其余部分 . */
-            }
-        }
+        return buffer.toByteArray();
     }
 
     /* 职责实现 :

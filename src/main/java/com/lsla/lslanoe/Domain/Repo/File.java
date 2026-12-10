@@ -34,11 +34,14 @@ import java.util.Set;
 /* 职责和边界 :
     职责 :
     1. 为 Version 的还原提供单个文件所需的全部信息 : 原文件属性 , 相对路径 , chunk 顺序表 , 文件身份 .
+    2. 把自身的内容输出到指定的路径下 . 这是它参与"整体 Version 还原"的方式 ,
+       由 Version 依次调用本类的输出接口来完成整个版本的还原 .
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
     2. 本类不触碰 chunk 仓库 , 不读写 chunk 的字节 . 它只持有对 chunk 的引用 ,
        实际的内容读取由 Version 依 chunk 哈希顺序表自行完成 .
-    3. 本类不触碰文件系统 . 属性由采集方读入 , 属性的恢复由 Version 完成 .
+    3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
+       outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
     4. 本类不读写数据库 , 不认识 Repo .
     5. 本类不做扫描 , 不做切分 , 不做投票 , 不分配 id .
 */
@@ -222,6 +225,80 @@ public class File {
     */
     public boolean isInitFinished() {
         return isInitFinished;
+    }
+
+    /* 职责实现 :
+        把本文件输出到指定的路径下 .
+    */
+    /* 接口释意 :
+        输入目标路径 , 该路径应当是可达的 .
+    */
+    /* 接口职责 :
+        把本文件的内容依 chunk 哈希顺序表拼接后写出到目标路径 ,
+        并恢复本文件在备份时刻的原文件属性 .
+        本接口**不依赖 Version 的文件夹结构** , 只管输出到给定的可达路径下 .
+        文件内容的字节由调用方通过 chunk 仓库读出后交予本接口 ,
+        因为 chunk 仓库由 Repo 掌握 , 本类不直接触碰它 .
+    */
+    public void outPutFileToPath(Path path, byte[] content) throws java.io.IOException {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(content, "content");
+        java.nio.file.Path parent = path.getParent();
+        if (parent != null) {
+            java.nio.file.Files.createDirectories(parent);
+        }
+        java.nio.file.Files.write(path, content);
+        reStoreMetaData(path);
+    }
+
+    /* 职责实现 :
+        把本文件输出到指定目录结构下的它自己的位置 .
+    */
+    /* 接口释意 :
+        输入该版本文件夹结构的输出根目录 .
+    */
+    /* 接口职责 :
+        依本文件记录的相对路径 , 在给定的文件夹结构下定位到它自己的位置并输出 .
+        **前置条件** : 该版本的文件夹结构必须已经被输出 , 且能够被找到 —— 否则报错 .
+        因为本文件的落位完全依赖 relativePath , 若整体文件结构尚不存在 , 则无处安放 .
+        文件内容的字节由调用方通过 chunk 仓库读出后交予本接口 ,
+        因为 chunk 仓库由 Repo 掌握 , 本类不直接触碰它 .
+    */
+    public void outPutFileToFolder(Path folderPath, byte[] content) throws java.io.IOException {
+        Objects.requireNonNull(folderPath, "folderPath");
+        Objects.requireNonNull(content, "content");
+        Path target = folderPath.resolve(relativePath);
+        Path parent = target.getParent();
+        if (parent == null || !java.nio.file.Files.isDirectory(parent)) {
+            throw new IllegalStateException(
+                    "文件夹结构尚未输出 , 无法安放文件: " + relativePath + " , 期望其所在目录: " + parent);
+        }
+        outPutFileToPath(target, content);
+    }
+
+    /* 职责实现 :
+        恢复本文件在备份时刻的原文件属性 .
+    */
+    /* 接口释意 :
+        输入本文件在还原输出中的实际路径 .
+    */
+    /* 接口职责 :
+        恢复最后修改时间与 POSIX 权限位 .
+        权限位在不支持 POSIX 权限的系统上为空集 , 此时跳过 ;
+        权限恢复失败时不影响还原的其余部分 .
+    */
+    private void reStoreMetaData(Path target) throws java.io.IOException {
+        if (lastModifiedTime != null) {
+            java.nio.file.Files.setLastModifiedTime(target,
+                    java.nio.file.attribute.FileTime.from(lastModifiedTime));
+        }
+        if (!permissions.isEmpty()) {
+            try {
+                java.nio.file.Files.setPosixFilePermissions(target, permissions);
+            } catch (java.io.IOException | UnsupportedOperationException e) {
+                /* 权限恢复失败不影响还原的其余部分 . */
+            }
+        }
     }
 
 }
