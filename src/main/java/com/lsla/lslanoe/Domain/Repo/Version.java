@@ -1,5 +1,11 @@
 package com.lsla.lslanoe.Domain.Repo;
 
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInDB;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInRAM;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.Chunker;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.IntnlFileIdVoter;
+
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Collections;
@@ -150,6 +156,39 @@ public class Version {
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
         this.initialized = true;
+    }
+
+    /* 职责实现 :
+        完成本版本的备份初始化 . 这是 Version 在未初始化状态下唯一可做的事 .
+    */
+    /* 接口释意 :
+        输入备份目标根路径 , 以及本 Repo 的 chunk 协作对象 : 切分器 , chunk 仓库 ,
+        引用关系表组件 , 内存缓存与身份判定器 .
+    */
+    /* 接口职责 :
+        本接口把"一个版本的备份"这件事在版本层编排完整 , 分四步 :
+        第一步 , 扫描目标树 , 产出文件夹结构与本版本下的全部 File .
+                此时的 File 均**未初始化** : 它们已持有相对路径与文件身份 ,
+                但没有 chunk 哈希顺序表 , 也没有内部身份 .
+        第二步 , **多线程**地调用各 File 的 init() , 使每个文件各自完成
+                "切分 -> 投票 -> 维护 chunk 仓库与引用" .
+                文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
+                而并行之所以安全 , 是因为各 File 在此期间**只读**内存缓存 , 不刷新它 .
+                投票所依据的始终是上一次备份留下的身份快照 , 结果不受线程调度影响 .
+        第三步 , 全部 File 的 init() 结束之后 , **由本层统一刷新缓存** :
+                收齐各文件的 chunk 哈希顺序表与内部身份 ,
+                为本次备份中新出现的 chunk 补上确定的身份 ,
+                把 chunk 与版本的引用登记进表1 , 并使内存缓存与表2 对齐 .
+                这一步必须等到全部文件都完成之后 : 若在某个文件 init() 内就刷新 ,
+                则一个文件刚登记的身份会立刻影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        第四步 , 标记本版本初始化完成 , 使其具备还原能力 .
+        本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
+    */
+    void initBackUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
+            ChunkCacheInDB chunkCacheInDB, ChunkCacheInRAM chunkCacheInRAM,
+            IntnlFileIdVoter voter)
+            throws java.io.IOException, java.sql.SQLException {
+        throw new UnsupportedOperationException("版本备份初始化实现待补");
     }
 
     /* 职责实现 :

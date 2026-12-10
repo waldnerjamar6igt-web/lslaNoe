@@ -158,13 +158,21 @@ public class Repo {
         */
         /* 接口职责 :
             第一步向 Repository 申请一个已分配 id 但尚未初始化的 Version ;
-            第二步扫描目标路径的整体(文件结构 和 文件metaData)并记录入该 Version ;
-            第三步在本接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version ;
-            第四步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
+            第二步令该 Version 完成其备份初始化 : 由 Version 内部扫描目标树 ,
+            多线程地令各 File 各自完成切分与投票 , 并在全部文件完成后统一刷新 chunk 缓存 ;
+            第三步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
             Version 的整个生命周期由本 Repo 负责 , 外部无需也无需接触 Version .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
-        throw new UnsupportedOperationException("备份流程实现待补");
+        Version version = repository.generateVersion(repoId);
+        try {
+            version.initBackUp(targetPath, chunkSupport.chunker(), chunkSupport.chunkRepo(),
+                    chunkSupport.chunkCacheInDB(), chunkSupport.chunkCacheInRAM(),
+                    chunkSupport.voter());
+        } catch (java.io.IOException | java.sql.SQLException e) {
+            throw new IllegalStateException("备份失败: repo " + repoId, e);
+        }
+        repository.saveVersion(version);
     }
 
     public RepoStatusChange maintainSelfStatus(){

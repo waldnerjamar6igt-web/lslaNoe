@@ -28,7 +28,7 @@ import java.util.Set;
        本方法只负责执行"给定集合的补集"这一机械动作 .
     5. 边界 : 不涉及文件身份 , 不涉及投票 , 不涉及数据库 .
 */
-final class ChunkRepo {
+public final class ChunkRepo {
 
     /* 本 chunk 仓库的根目录 . */
     private final Path repoPath;
@@ -42,7 +42,7 @@ final class ChunkRepo {
     /* 接口职责 :
         把"本 chunk 仓库归属于哪个 Repo"这件事固定下来 , 使本组件的所有操作天然限定在该 Repo 的作用域内 .
     */
-    ChunkRepo(Path repoPath) {
+    public ChunkRepo(Path repoPath) {
         this.repoPath = repoPath;
     }
 
@@ -55,7 +55,7 @@ final class ChunkRepo {
     /* 接口职责 :
         承载跨版本共享的 chunk 存储 . 已存在即跳过 , 使得同一份内容在多次备份中只占一份磁盘空间 .
     */
-    void store(String chunkHash, byte[] content) throws IOException {
+    public void store(String chunkHash, byte[] content) throws IOException {
         throw new UnsupportedOperationException("chunk 写入实现待补");
     }
 
@@ -68,7 +68,7 @@ final class ChunkRepo {
     /* 接口职责 :
         为还原提供 chunk 字节 . 还原方据此把 chunk 依序拼回原文件 .
     */
-    byte[] read(String chunkHash) throws IOException {
+    public byte[] read(String chunkHash) throws IOException {
         throw new UnsupportedOperationException("chunk 读取实现待补");
     }
 
@@ -85,7 +85,7 @@ final class ChunkRepo {
         本 chunk 仓库中只存放 chunk , 目录内每一个文件都是一个以 chunkHash 命名的 chunk ,
         因此可直接以文件名与存活集合求差集 , 无须再按后缀甄别 .
     */
-    void removeHeadlessChunks(Set<String> liveChunkHashes) throws IOException {
+    public void removeHeadlessChunks(Set<String> liveChunkHashes) throws IOException {
         throw new UnsupportedOperationException("无引用 chunk 清理实现待补");
     }
 

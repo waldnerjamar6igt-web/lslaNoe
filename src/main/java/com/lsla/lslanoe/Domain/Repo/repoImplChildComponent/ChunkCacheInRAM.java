@@ -31,13 +31,39 @@ import java.util.Set;
     4. 边界 : 不判断 chunk 是否还有版本需要 , 那是表1 的职责 .
     5. 边界 : 不分配 id , 不触碰文件系统 , 不直接访问数据库 .
 */
-final class ChunkCacheInRAM {
+public final class ChunkCacheInRAM {
 
     /* chunk 哈希 -> 使用该 chunk 的内部文件身份集合 . */
     private final Map<String, Set<Long>> chunkToIntnlFileIds = new HashMap<>();
 
     /* 内部文件身份 -> 该文件所用 chunk 哈希集合 . 反向索引 , 用于按身份清理 . */
     private final Map<Long, Set<String>> intnlFileIdToChunkHashes = new HashMap<>();
+
+    /* 本次备份中已被认领 , 但身份尚未确定的 chunk 哈希 .
+       这些 chunk 已在本次备份中被写入 chunk 仓库 , 但其归属身份要等投票结束才能确定 ,
+       故在确定之前不进入身份映射 , 也不参与投票 .
+       它同时承担"认领凭据"的职责 : 并发切分时 , 同一 chunk 被多个文件遇到 ,
+       只有认领到它的那个文件负责写盘 , 其余文件直接丢弃该块 .
+       原话 : "在chunkHash没有命中缓存的时候 , 那么就先将chunkHash写入(允许intnlFileId暂时为NULL) ,
+       然后将 chunk文件 加入 repo的chunk仓库 中" . */
+    private final Set<String> pendingChunkHashes = new HashSet<>();
+
+    /* 职责实现 :
+        认领一个此前未被认领的 chunk .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希 , 输出本次备份中是否由本调用方认领 .
+    */
+    /* 接口职责 :
+        并发切分时 , 多个文件可能同时遇到同一个此前不存在的 chunk .
+        本方法以原子方式判定该 chunk 是否已被本次备份认领 :
+        未被认领则认领并返回 true , 由调用方负责写盘 ;
+        已被认领则返回 false , 调用方应丢弃该块字节 , 视作去重 .
+        认领的 chunk 不进入身份映射 , 因为其身份尚未确定 .
+    */
+    public boolean claimPending(String chunkHash) {
+        throw new UnsupportedOperationException("内存缓存认领实现待补");
+    }
 
     /* 职责实现 :
         登记一条"某个 chunk 被某个内部文件身份使用"的引用关系 .
@@ -48,7 +74,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         维护两张索引的一致性 , 使投票器能够据此统计命中 .
     */
-    void record(String chunkHash, Long intnlFileId) {
+    public void record(String chunkHash, Long intnlFileId) {
         throw new UnsupportedOperationException("内存缓存写入实现待补");
     }
 
@@ -61,7 +87,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         为投票器提供命中依据 . 集合为空表示该 chunk 在本 Repo 内尚无已知归属 .
     */
-    Set<Long> lookup(String chunkHash) {
+    public Set<Long> lookup(String chunkHash) {
         throw new UnsupportedOperationException("内存缓存查询实现待补");
     }
 
@@ -74,7 +100,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         支持按身份清理 , 在该身份对应的版本被删除时移除其全部引用 .
     */
-    Set<String> chunkHashesOf(Long intnlFileId) {
+    public Set<String> chunkHashesOf(Long intnlFileId) {
         throw new UnsupportedOperationException("内存缓存反查实现待补");
     }
 
@@ -87,7 +113,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         使内存镜像与表2 保持一致 , 避免已删除的 chunk 继续参与投票 .
     */
-    void removeChunk(String chunkHash) {
+    public void removeChunk(String chunkHash) {
         throw new UnsupportedOperationException("内存缓存移除实现待补");
     }
 
@@ -100,7 +126,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         在该身份所属的版本被删除时 , 清除其在内存中的痕迹 .
     */
-    void removeIntnlFile(Long intnlFileId) {
+    public void removeIntnlFile(Long intnlFileId) {
         throw new UnsupportedOperationException("内存缓存移除实现待补");
     }
 
@@ -113,7 +139,7 @@ final class ChunkCacheInRAM {
     /* 接口职责 :
         使内存镜像与表2 严格一致 . 表2 是权威 , 本方法以它为准全量重建 .
     */
-    void refreshFrom(Map<String, Set<Long>> chunkToIntnlFileIds) {
+    public void refreshFrom(Map<String, Set<Long>> chunkToIntnlFileIds) {
         throw new UnsupportedOperationException("内存缓存对齐实现待补");
     }
 

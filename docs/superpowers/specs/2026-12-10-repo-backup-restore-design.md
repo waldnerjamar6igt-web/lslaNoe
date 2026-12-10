@@ -399,30 +399,53 @@ Repo ──────────────► repoImplChildComponent 包   
 
 ```
 repo.backUp()
-    ├─ 0. 产生 Version：repository.generateVersion(repoId) → 已分配 versionId、未初始化的 Version
-    ├─ 1. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
-    ├─ 2. 判定 repoType：targetPath 是目录 → DIRECTORY，是普通文件 → FILE
-    ├─ 3. 扫描目标树 → FolderStructure + List<FileMetaData>
-    │        （符号链接直接跳过：不跟随、不入清单）
-    ├─ 4. 逐文件 Chunker 流式切分 → chunkHashes（切一块即写一块）
-    ├─ 5. 逐文件 IntnlFileIdVoter.voteOut(cacheInRAM, chunkHashes) → intnlFileId
-    │        （沿用已有身份，或分配新的 sfcFileId）
-    ├─ 6. 逐 chunk ChunkRepo.store(chunkHash, bytes)（已存在则跳过）
-    │        （与步骤 4 合并在同一次流式遍历中完成）
-    ├─ 7. 组装 File（relativePath + meta data + chunkHashList + sfcFileId + intnlFileId + versionId）
-    ├─ 8. 填充 Version（FolderStructure + List<File>）→ markInitialized
-    ├─ 9. ChunkCacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
-    │        ChunkCacheInDB.writeInFileChunk(chunkHash, intnlFileId) 逐条（表2）
-    ├─ 10. ChunkCacheInRAM.update()（与表2 对齐）
-    └─ 11. 持久化：repository.saveVersion(version)
+    ├─ 0. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
+    ├─ 1. 产生 Version：repository.generateVersion(repoId) → 已分配 versionId、未初始化的 Version
+    │        此时的 Version 只能做 initBackUp ，因为它尚未初始化
+    ├─ 2. version.initBackUp(targetPath, chunker, chunkRepo, cacheInDB, cacheInRAM, voter)
+    │     │
+    │     ├─ 2.1 Version 扫描目标树 → FolderStructure + List<File>
+    │     │        每个 File 已持有 relativePath 与 fileId ，但**尚未初始化**：
+    │     │        无 chunk 哈希顺序表 ，无内部身份
+    │     │        （符号链接直接跳过：不跟随、不入清单）
+    │     │
+    │     ├─ 2.2 **多线程**调用各 File.init()  ← 文件间并行，文件内串行
+    │     │     │
+    │     │     └─ File.init(sourcePath)
+    │     │          ├─ a. CDC 串行切分，每切出一块：
+    │     │          │     ├─ sha256 → chunkHash
+    │     │          │     ├─ 查内存缓存（**只读**）
+    │     │          │     │    ├─ 命中已有身份 → 该身份记一票
+    │     │          │     │    │                  → **丢弃块字节**（去重），但 chunkHash 仍入顺序表
+    │     │          │     │    └─ 未命中 → claimPending 认领
+    │     │          │     │                  → writePendingFileChunk（身份暂为 NULL）
+    │     │          │     │                  → chunkRepo.store（写入本 Repo 的 chunk 仓库）
+    │     │          │     └─ chunkHash 入 chunkHashOrderList
+    │     │          ├─ b. 投票判定：最高票 / chunk 总数 > 50% → 沿用该身份
+    │     │          │      否则 → 内部身份 = 本文件的 fileId
+    │     │          └─ c. 置为初始化完成
+    │     │
+    │     ├─ 2.3 全部 File.init() 结束 —— **此刻才由 Version 层统一动缓存**
+    │     │     ├─ 收齐 ∀file: chunkHashOrderList 与 intnlFileId
+    │     │     ├─ cacheInDB.refreshIdentities(各 file 的 chunkHashList, intnlFileId)
+    │     │     │     把先前写入的 NULL 身份补成实际身份
+    │     │     ├─ cacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
+    │     │     └─ cacheInRAM 与表2 对齐
+    │     │
+    │     └─ 2.4 全部线程 join → 标记 Version 初始化完成
+    │
+    └─ 3. 持久化：repository.saveVersion(version)
 ```
 
 ### 6.2 关键细节
 
 - **step 1 的异常**：用户原话"repo.backUp()已经在执行途中发现路径不可达 直接抛出运行时异常 , 然后 异常处理器接收异常"。本单元实现抛出，异常处理器不在本单元范围。
-- **step 6 的去重**：chunk 已存在则不重写 —— 这是 `过程描述.md` "solve the chunk repetitive issue" 的落地点。跨 version 生效，因为 chunkRepo 是 per-Repo 且跨 version 共享。
-- **step 5 的投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支。
-- **step 9 的去重**：原话"let DB itself solve same data pblm" —— 插入用 `INSERT OR IGNORE`，唯一约束即复合主键 `(repo_id, chunk_hash, version_id)` 与 `(repo_id, chunk_hash, intnl_file_id)`。
+- **step 2.2 与 2.3 的分工（缓存刷新时机）**：各 `File.init()` 期间**只读内存缓存，不刷新它**。这是并发备份能够正确投票的前提 —— 若各文件在 `init()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故缓存刷新被推迟到全部文件完成后，由 `Version` 统一完成。
+- **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 `claimPending` 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
+- **投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支，内部身份取自身的 `fileId`。
+- **命中即丢弃**：命中内存缓存的 chunk 说明它在之前的备份中已写入 chunk 仓库，无需重写；但其 chunkHash **仍须写入 chunkHashOrderList**，否则还原时无法复原该块。
+- **fileId 的生成**：`FileIdGenerator` 依"当前秒级时间戳（高 32 位）+ 相对路径哈希（低 31 位）"编码成 Long。路径部分必须取相对路径而非仅文件名 —— 同一仓库内不同目录下可存在同名文件。进程内另有一层去重，确保 id 绝不重复（重复 id 会让两个不同文件共用身份，投票将误判它们是同一文件的演进）。
+- **表2 的去重**：原话"let DB itself solve same data pblm" —— 插入用 `INSERT OR IGNORE`，唯一约束即复合主键 `(repo_id, chunk_hash, version_id)` 与 `(repo_id, chunk_hash, intnl_file_id)`。
 - **step 10 的方向**：RAM 缓存是**表2**的内存镜像，表2 是权威。原话 "make cacheInRAM's chunkHash - intnlFileId same as cacheInDB's" 字面上是"两者相同"，实现上以表2 为准全量对齐。
 
 ### 6.3 备份产物

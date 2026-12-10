@@ -39,7 +39,7 @@ import java.util.List;
        若全部驻留 , 一个大文件会占满内存 . 交出即用 , 用完即弃 .
 */
 
-final class Chunker {
+public final class Chunker {
 
     /* 默认最小块大小 : 64KB . 内容定义切分中 , 单块不得小于此值 . */
     static final int DEFAULT_MIN_CHUNK_SIZE = 64 * 1024;
@@ -72,7 +72,7 @@ final class Chunker {
         确立本组件后续所有切分行为的切点判定方式与块长区间 .
         检测器由外部注入 , 使切点算法与切分流程解耦 , 二者可各自独立演进 .
     */
-    Chunker(ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
+    public Chunker(ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
             int targetChunkSize) {
         this.boundaryDetector = boundaryDetector;
         this.minChunkSize = minChunkSize;
@@ -90,7 +90,7 @@ final class Chunker {
         产出该文件在本次备份中的 chunk 哈希顺序表与各 chunk 的原始内容 , 供调用方登记引用与写入 chunk 仓库 .
         切分只读一遍文件 , 每一块切出后即交予调用方 .
     */
-    ChunkedFile cutIntoChunks(Path filePath) throws IOException {
+    public ChunkedFile cutIntoChunks(Path filePath) throws IOException {
         throw new UnsupportedOperationException("切分实现待补");
     }
 
@@ -107,7 +107,7 @@ final class Chunker {
         文件只读一遍 , 内存占用与单块大小同阶 , 与文件总长无关 .
         回调抛出的异常应向上传递 , 由调用方决定是否中断本次切分 .
     */
-    List<String> forEachChunk(Path filePath, ChunkConsumer consumer) throws IOException {
+    public List<String> forEachChunk(Path filePath, ChunkConsumer consumer) throws IOException {
         throw new UnsupportedOperationException("流式切分实现待补");
     }
 
@@ -138,7 +138,7 @@ final class Chunker {
             供切分器在每切出一块时调用 . 典型用途是立即写入 chunk 仓库 ,
             使块内容不被长时间驻留 .
         */
-        void accept(String chunkHash, byte[] content) throws IOException;
+        public void accept(String chunkHash, byte[] content) throws IOException;
     }
 
     /* 组件释意 :

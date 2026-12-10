@@ -1,8 +1,16 @@
 package com.lsla.lslanoe.Domain.Repo;
 
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInDB;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInRAM;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.Chunker;
+import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.IntnlFileIdVoter;
+
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -11,6 +19,10 @@ import java.util.Set;
     File 是 Repo 的某个特定 Version 下的众多文件中的**单个**文件在内存中的实例投影 .
     它是 Version 的子组件 : 一个 Version 由一棵 FolderStructure 与若干个 File 共同构成 ,
     二者合起来构成"一个历史版本的全貌" , 使该 Version 具备还原的能力 .
+    它同时是**备份动作的执行单元** : Version 扫描出文件后 , 每个 File 各自完成
+    "扫描自身元数据 -> 切分 -> 投票定身份 -> 维护 chunk 仓库与引用"这一整套动作 .
+    之所以把备份下沉到 File , 是因为切分与投票在本质上只能以单个文件为单位进行 ,
+    且切分过程必须逐块串行 , 无法在文件之间并行 .
 */
 /* 持有的数据 :
     一 , 该文件在备份时刻的原文件属性
@@ -24,26 +36,39 @@ import java.util.Set;
                "fileVersionInfos alse restore thie file's relative path of the folder , so can we put the file in the right place" .
 
     三 , 本软件赋予该文件的身份
-        即这个文件在本软件眼中的身份 : 表面身份 , 内部身份 , 以及所属版本的 id .
+        即这个文件在本软件眼中的身份 : 文件身份 , 内部身份 , 以及所属版本的 id .
         原话 : "sfcFileId : auto create" ; "intnlFileId : NULL keep just now" ; "versionId : = folder versionId" .
+
+    四 , 备份所需的协作对象
+        即切分器 , chunk 仓库 , 引用关系表组件 , 内存缓存 .
+        本类借它们完成切分 , 写块 , 登记引用与投票 .
 */
 /* 拥有的状态 :
-    初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 , 此后本对象不再接受身份的再次变更 .
-    它由 asFileIntnlFile() 或 setIntnlFileId() 确立 . 它是一个状态变更 , 而非单纯的数据赋值 .
+    一 , 初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 , 此后本对象不再接受身份的再次变更 .
+        它由 init() 确立 . 它是一个状态变更 , 而非单纯的数据赋值 .
+    二 , 本文件本次备份的 chunk 哈希顺序表 . 该表在 init() 逐块切分的过程中累积而成 ,
+        init() 结束前它处于不断增长的状态 .
+    三 , 投票过程中各候选身份所得的票数 . 它是 init() 内部的过程状态 , init() 结束后即失去意义 .
 */
 /* 职责和边界 :
     职责 :
     1. 为 Version 的还原提供单个文件所需的全部信息 : 原文件属性 , 相对路径 , chunk 顺序表 , 文件身份 .
-    2. 把自身的内容输出到指定的路径下 . 这是它参与"整体 Version 还原"的方式 ,
+    2. 完成自身的备份 : 扫描自身元数据 , 切分自身内容 , 投票得出内部身份 ,
+       维护本 Repo 的 chunk 仓库与 chunk 引用关系 .
+    3. 把自身的内容输出到指定的路径下 . 这是它参与"整体 Version 还原"的方式 ,
        由 Version 依次调用本类的输出接口来完成整个版本的还原 .
     边界 :
-    1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
+    1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用 .
     2. 本类持有对 chunk 的引用 , 输出时依 chunk 哈希顺序表从 chunk 仓库读出内容并写出 .
        chunk 仓库本身由 Repo 持有 , 本类只是被告知它在哪里 .
     3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
-    4. 本类不读写数据库 , 不认识 Repo .
-    5. 本类不做扫描 , 不做切分 , 不做投票 , 不分配 id .
+    4. 本类不认识 Repo . chunk 仓库与引用表组件均由 Version 注入 .
+    5. **本类在 init() 期间只读内存缓存 , 不刷新它** .
+       这是并发备份能够正确投票的前提 : 若各文件在 init() 内各自刷新缓存 ,
+       则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
+       故缓存的刷新被推迟到全部文件 init() 结束之后 , 由 Version 统一完成 .
+    6. 本类不分配版本 id . 版本 id 由 Repository 分配 , 经 Version 传入 .
 */
 public class File {
 
@@ -65,42 +90,67 @@ public class File {
     /* 该文件在备份时刻的属组组名 . 不支持属组的系统上为 null . */
     private final String group;
 
-    /* 该文件被切分后的 chunk 哈希顺序表 . 顺序即文件内 chunk 的先后顺序 . 还原时依此把 chunk 拼回原文件 . */
-    private final List<String> chunkHashList;
+    /* 该文件被切分后的 chunk 哈希顺序表 . 顺序即文件内 chunk 的先后顺序 . 还原时依此把 chunk 拼回原文件 .
+       它在 init() 的切分过程中逐块累积 , 故为可变结构 ; 对外只读 . */
+    private final List<String> chunkHashList = new ArrayList<>();
 
-    /* 该文件的表面身份 , 在文件首次进入备份时自动创建 . */
-    private final Long sfcFileId;
-
-    /* 该文件所属的版本 id . */
-    private final Long versionId;
+    /* 该文件的身份 . 由 FileIdGenerator 依"当前时刻 + 相对路径"生成 , 无需协调即可唯一 . */
+    private final Long fileId;
 
     /* 该文件的内部身份 . 用于识别它是不是某个已有文件的演进版本 . 首次备份时为 null , 由投票机制确定 . */
     private Long intnlFileId;
 
+    /* 该文件所属的版本 id . */
+    private final Long versionId;
+
     /* 本文件的初始化是否完成 . 完成后不再接受身份的再次变更 . */
     private boolean isInitFinished;
+
+    /* 切分器 . 用于把本文件切成 chunk . */
+    private final Chunker chunker;
+
+    /* 本 Repo 的 chunk 仓库 . 本文件切出的新 chunk 写入其中 . */
+    private final ChunkRepo chunkRepo;
+
+    /* chunk 引用关系表组件 . 本文件用它登记 chunk 与身份的引用 . */
+    private final ChunkCacheInDB chunkCacheInDB;
+
+    /* chunk 内存缓存 . 本文件在切分时只读它 , 用于投票 . */
+    private final ChunkCacheInRAM chunkCacheInRAM;
+
+    /* 内部身份判定器 . 本文件在切分完毕后 , 由它依据票数判定应沿用哪个身份 . */
+    private final IntnlFileIdVoter voter;
 
     /* 职责实现 :
         构造一个文件的内存投影 .
     */
     /* 接口释意 :
-        输入该文件的相对路径 , 原文件属性 , chunk 哈希顺序表 , 表面身份 id 与所属版本 id .
+        输入该文件的相对路径 , 原文件属性 , chunk 哈希顺序表 , 文件身份 id 与所属版本 id ,
+        以及备份所需的切分器 , chunk 仓库 , 引用表组件 , 内存缓存与身份判定器 .
     */
     /* 接口职责 :
-        建立本文件的还原依据 . 内部身份此时尚未确定 , 待投票机制或 asFileIntnlFile() 确立 .
+        建立本文件的还原依据 . 内部身份此时尚未确定 , 待 init() 中的投票机制确立 .
     */
     public File(Path relativePath, long size, Instant lastModifiedTime,
             Set<PosixFilePermission> permissions, String owner, String group,
-            List<String> chunkHashList, Long sfcFileId, Long versionId) {
+            List<String> chunkHashList, Long fileId, Long versionId,
+            Chunker chunker, ChunkRepo chunkRepo,
+            ChunkCacheInDB chunkCacheInDB, ChunkCacheInRAM chunkCacheInRAM,
+            IntnlFileIdVoter voter) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
         this.size = size;
         this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
         this.permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
         this.owner = owner;
         this.group = group;
-        this.chunkHashList = List.copyOf(chunkHashList);
-        this.sfcFileId = Objects.requireNonNull(sfcFileId, "sfcFileId");
+        this.chunkHashList.addAll(chunkHashList);
+        this.fileId = Objects.requireNonNull(fileId, "fileId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
+        this.chunker = chunker;
+        this.chunkRepo = chunkRepo;
+        this.chunkCacheInDB = chunkCacheInDB;
+        this.chunkCacheInRAM = chunkCacheInRAM;
+        this.voter = voter;
     }
 
     public Path getRelativePath() {
@@ -146,7 +196,7 @@ public class File {
         供 Version 依此顺序把 chunk 拼回原文件 .
     */
     public List<String> getChunkHashList() {
-        return chunkHashList;
+        return Collections.unmodifiableList(chunkHashList);
     }
 
     /* 职责实现 :
@@ -160,11 +210,11 @@ public class File {
         供 chunk 引用登记使用 .
     */
     public List<String> getChunkRefs() {
-        return chunkHashList;
+        return Collections.unmodifiableList(chunkHashList);
     }
 
-    public Long getSfcFileId() {
-        return sfcFileId;
+    public Long getFileId() {
+        return fileId;
     }
 
     public Long getIntnlFileId() {
@@ -195,10 +245,10 @@ public class File {
     }
 
     /* 职责实现 :
-        实现原话中的 asFileIntnlFile() : 让 intnlFileId 取 sfcFileId , 并使初始化完成 .
+        实现原话中的 asFileIntnlFile() : 让 intnlFileId 取 fileId , 并使初始化完成 .
     */
     /* 接口释意 :
-        无输入 , 返回内部身份等于表面身份的本文件 .
+        无输入 , 返回内部身份等于文件身份的本文件 .
     */
     /* 接口职责 :
         为尚未拥有内部身份的文件确立初始身份 , 使其可以参与后续的 chunk 引用登记 .
@@ -209,7 +259,7 @@ public class File {
         if (isInitFinished) {
             return this;
         }
-        this.intnlFileId = sfcFileId;
+        this.intnlFileId = fileId;
         this.isInitFinished = true;
         return this;
     }
@@ -225,6 +275,36 @@ public class File {
     */
     public boolean isInitFinished() {
         return isInitFinished;
+    }
+
+    /* 职责实现 :
+        完成本文件的备份 . 即本文件的初始化动作 .
+    */
+    /* 接口释意 :
+        输入待备份文件的绝对路径 . 该路径是本文件相对路径在目标根下的还原位置 ,
+        即本文件自身的源文件位置 .
+    */
+    /* 接口职责 :
+        本接口几乎完成了本文件的全部初始化 , 包含三件事 :
+        一 , 切分与投票 : 以内容定义切分串行切分本文件 , 每切出一块即算出其 sha256 ;
+            若该哈希在内存缓存中命中某个已有身份 , 则为该身份记一票 ,
+            并**丢弃该块字节** —— 视作去重 , 该块已在 chunk 仓库中 , 无需重写 ;
+            但该哈希**仍须写入 chunk 哈希顺序表** , 否则还原时无法复原该块 .
+            若该哈希未命中 , 则先把 (该哈希 , 空身份) 登记进引用表 ,
+            再把该块字节写入本 Repo 的 chunk 仓库 .
+            切分完毕后依票数判定内部身份 : 最高票占 chunk 总数的比例**严格大于** 50 % 时
+            沿用该身份 , 否则判定为新文件 , 以本文件自身的 fileId 作为其内部身份 .
+        二 , chunk 仓库维护 : 新出现的 chunk 在此过程中被写入本 Repo 的 chunk 仓库 .
+            chunk 仓库的维护只增不减 , 故各文件并行写入互不干扰 .
+        三 , 身份识别 : 产出本文件的内部身份 , 并置为初始化完成 .
+        **本接口只读内存缓存 , 不刷新它** : 投票所依据的必须是上一次备份留下的身份 ,
+        若在此处刷新 , 一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        缓存的刷新由 Version 在全部文件 init() 结束之后统一完成 .
+        **本接口不写 chunk 与版本之间的引用** : 那属于版本层的事 ,
+        一个 chunk 属于哪个版本是整个版本共同的信息 , 由 Version 在收齐各文件结果后统一登记 .
+    */
+    void init(Path sourceFilePath) throws java.io.IOException, java.sql.SQLException {
+        throw new UnsupportedOperationException("文件备份初始化实现待补");
     }
 
     /* 职责实现 :

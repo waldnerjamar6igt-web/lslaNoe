@@ -2,6 +2,7 @@ package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -34,7 +35,7 @@ import java.util.Set;
     5. 边界 : 不分配 id , 不触碰文件系统 , 不认识 Version , 不认识 Repo .
     6. 边界 : 不负责物理 chunk 文件的删除 , 那是 ChunkRepo 的职责 . 本组件只维护"引用关系" .
 */
-final class ChunkCacheInDB {
+public final class ChunkCacheInDB {
 
     /* 数据库连接来源 . */
     private final DataSource dataSource;
@@ -51,7 +52,7 @@ final class ChunkCacheInDB {
     /* 接口职责 :
         把"本组件只服务于一个 Repo"这一约束固化在构造期 , 而非依赖调用方每次传参 .
     */
-    ChunkCacheInDB(DataSource dataSource, Long repoId) {
+    public ChunkCacheInDB(DataSource dataSource, Long repoId) {
         this.dataSource = dataSource;
         this.repoId = repoId;
     }
@@ -65,7 +66,7 @@ final class ChunkCacheInDB {
     /* 接口职责 :
         维护表1 . 该表是 chunk 存活的唯一权威来源 , 备份与删除版本时都必须先维护它 .
     */
-    void writeInVersionChunk(String chunkHash, Long versionId) throws SQLException {
+    public void writeInVersionChunk(String chunkHash, Long versionId) throws SQLException {
         throw new UnsupportedOperationException("表1 写入实现待补");
     }
 
@@ -78,8 +79,44 @@ final class ChunkCacheInDB {
     /* 接口职责 :
         维护表2 . 表2 是内存缓存 chunkCacheInRAM 的权威来源 .
     */
-    void writeInFileChunk(String chunkHash, Long intnlFileId) throws SQLException {
+    public void writeInFileChunk(String chunkHash, Long intnlFileId) throws SQLException {
         throw new UnsupportedOperationException("表2 写入实现待补");
+    }
+
+    /* 职责实现 :
+        登记一个尚未确定归属的 chunk , 其身份暂为空 .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希 .
+    */
+    /* 接口职责 :
+        在切分过程中 , 若某个 chunk 哈希在内存缓存中未命中 ,
+        则先以"身份暂为空"的形式把它登记进表2 , 随后再把该 chunk 文件写入本 Repo 的 chunk 仓库 .
+        先登记后写盘 , 是为了让登记动作成为"这个 chunk 已被本次备份认领"的凭据 ,
+        并发切分时 , 同一 chunk 被多个文件遇到 , 只有认领到它的那个文件负责写盘 , 其余文件直接丢弃 .
+        身份留空是因为此时投票尚未完成 , 该 chunk 究竟归属哪个身份要等全部 chunk 切完才能判定 .
+        空身份的行随后由 refreshIdentities 补上真正的身份 .
+    */
+    public void writePendingFileChunk(String chunkHash) throws SQLException {
+        throw new UnsupportedOperationException("表2 待定身份写入实现待补");
+    }
+
+    /* 职责实现 :
+        为一批已登记但身份待定的 chunk 补上真正的内部身份 .
+    */
+    /* 接口释意 :
+        输入该文件本次的 chunk 哈希顺序表 , 以及该文件最终得出的内部身份 id .
+    */
+    /* 接口职责 :
+        把该文件在切分过程中以"身份暂为空"登记进表2 的那些 chunk , 全部补上该文件的内部身份 ,
+        使表2 的每一行都指向一个确定的身份 .
+        补齐之后 , 内存缓存才可与表2 对齐 , 下一版本的投票才有依据 .
+        已被别的文件先行补上身份的那些 chunk , 其身份保持原样不动 ,
+        因为那说明该 chunk 已归属某个既有身份 , 本文件只是复用它 .
+        这正是去重能够跨版本成立的关键 : 同一 chunk 的身份一旦确定便不再改变 .
+    */
+    public void refreshIdentities(List<String> chunkHashList, Long intnlFileId) throws SQLException {
+        throw new UnsupportedOperationException("表2 身份补齐实现待补");
     }
 
     /* 职责实现 :
@@ -99,7 +136,7 @@ final class ChunkCacheInDB {
         被其他版本共享的 chunk 其表2 行保持不动 , 这是跨版本去重能够成立的前提 .
         物理 chunk 文件的删除不在本组件职责内 , 由 ChunkRepo 依据表1 的存活集合另行执行 .
     */
-    void removeVersion(Long versionId) throws SQLException {
+    public void removeVersion(Long versionId) throws SQLException {
         throw new UnsupportedOperationException("级联清理实现待补");
     }
 
@@ -112,7 +149,7 @@ final class ChunkCacheInDB {
     /* 接口职责 :
         为物理清理提供存活基准 . 只有不在此集合中的 chunk 才允许被删除 .
     */
-    Set<String> listLiveChunkHashes() throws SQLException {
+    public Set<String> listLiveChunkHashes() throws SQLException {
         throw new UnsupportedOperationException("存活集合查询实现待补");
     }
 
@@ -125,7 +162,7 @@ final class ChunkCacheInDB {
     /* 接口职责 :
         供内存缓存与投票环节对照 , 保证内存与表2 一致 .
     */
-    Set<Long> listIntnlFileIds(String chunkHash) throws SQLException {
+    public Set<Long> listIntnlFileIds(String chunkHash) throws SQLException {
         throw new UnsupportedOperationException("身份查询实现待补");
     }
 
@@ -135,7 +172,7 @@ final class ChunkCacheInDB {
     /* 接口释意 :
         无输入 , 输出本 Repo 全部"chunk 哈希 -> 内部文件身份集合"的引用对 .
     */
-    Map<String, Set<Long>> listAllFileRefs() throws SQLException {
+    public Map<String, Set<Long>> listAllFileRefs() throws SQLException {
         throw new UnsupportedOperationException("表2 全量查询实现待补");
     }
 

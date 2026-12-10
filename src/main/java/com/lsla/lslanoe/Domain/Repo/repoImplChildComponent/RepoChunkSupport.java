@@ -12,23 +12,28 @@ import java.util.Set;
 
 /* 组件释意 :
     Repo 的 chunk 支撑门面 .
-    它是 repoImplChildComponent 子包**对外的唯一入口** .
-    该子包内的 Chunker / ChunkRepo / ChunkCacheInRAM / ChunkCacheInDB / IntnlFileIdVoter 全部是
-    package-private , 包外无法引用 , 只有本门面把它们的必要能力组合起来暴露给 Repo .
-    这样做的目的 : 把"chunk 机制只服务于 Repo"这一约束的可见面压到最小 .
+    它是 repoImplChildComponent 子包内的组件集合持有者 :
+    切分器 / chunk 仓库 / 内存缓存 / 引用关系表组件 / 投票器 全部由它统一持有 ,
+    保证这些组件随 Repo 一同创建 , 一同拥有 , 一同消亡 , 且作用域严格限定在本 Repo .
+    **备份动作的执行单元已下沉到 File** : 切分与投票在本质上只能以单个文件为单位进行 ,
+    故 File 自己完成切分 , 自己投票 , 自己维护 chunk 仓库与引用 ;
+    本门面的职责因此退为 : 持有这些协作对象 , 并在 Repo 令 Version 初始化时把它们转交给 Version 与各 File .
     原话 : "chunker相关的内容本质上是为了 实现repo的功能的 子组件 , 只应该被Repo调用" .
 */
 /* 持有的数据 :
     实现 chunk 机制所需的全部子组件 : 切分器 , chunk 仓库 , 内存缓存 , 引用关系表组件 , 投票器 .
-    全部由本门面统一持有并统一对外提供方法 , 包外无从单独取得其中任何一个 .
+    全部由本门面统一持有 , 并以访问器逐个转交 .
 */
 /* 拥有的状态 :
     无 . 本门面自身不持有业务状态 , 其状态全部来自所持子组件 .
 */
 /* 职责和边界 :
-    1. 把"切分 -> 写 chunk -> 投票 -> 登记引用 -> 对齐缓存"这一串动作编排成对 Repo 有意义的几件事 .
-    2. 边界 : 只服务于 Repo . 不认识 Version , 不认识 RepoManageEngine , 不认识任何上层编排组件 .
-    3. 边界 : 不做文件系统的目录遍历 , 不做版本元信息的持久化 , 不分配 repoId / versionId .
+    1. 持有本 Repo 的全部 chunk 协作对象 , 保证它们的作用域不越出本 Repo .
+    2. 为删除版本与清理无引用 chunk 提供编排 .
+    3. 边界 : 只服务于 Repo . 不认识 Version , 不认识 RepoManageEngine , 不认识任何上层编排组件 .
+    4. 边界 : 不做文件系统的目录遍历 , 不做版本元信息的持久化 , 不分配 repoId / versionId .
+    5. 边界 : **不编排单文件的备份** . 该动作由 File.init() 自行完成 ,
+       理由是切分与投票在本质上只能以单个文件为单位 , 且单个文件内部的切分必然串行 .
 */
 public final class RepoChunkSupport {
 
@@ -66,28 +71,6 @@ public final class RepoChunkSupport {
         this.cacheInRAM = new ChunkCacheInRAM();
         this.cacheInDB = new ChunkCacheInDB(dataSource, repoId);
         this.voter = new IntnlFileIdVoter();
-    }
-
-    /* 职责实现 :
-        把一个文件切块 , 为其投票定出内部身份 , 写入本 Repo 的 chunk 仓库 , 并登记全部引用关系 .
-        这是 Repo.backUp() 中处理单个文件的完整动作 .
-    */
-    /* 接口释意 :
-        输入待备份文件的路径 , 本次版本的 id , 以及一个新身份的候选 id .
-    */
-    /* 接口职责 :
-        第一步以流式方式切分该文件 , 每切出一块即刻写入本 Repo 的 chunk 仓库 ,
-        已存在的 chunk 不重复写 ; 同时累积该文件的 chunk 哈希顺序表 ;
-        第二步用内存缓存投票得出内部文件身份 , 命中占比严格大于 50 % 则沿用已有身份 , 否则采用候选 id ;
-        第三步把 chunk 与版本的引用登记进表1 , 把 chunk 与身份的引用登记进表2 ;
-        第四步把新引用同步进内存缓存 .
-        切分与写盘之间不夹带投票 , 是因为 chunk 的落盘位置只由其内容哈希决定 ,
-        与它最终归属哪个身份无关 , 二者互不依赖 .
-        返回投票定出的内部文件身份与本次文件的 chunk 哈希顺序表 , 供调用方组装文件版本信息 .
-    */
-    public BackupFileResult backupFile(Path filePath, Long versionId, Long newIntnlFileIdCandidate)
-            throws IOException, SQLException {
-        throw new UnsupportedOperationException("单文件备份编排实现待补");
     }
 
     /* 职责实现 :
@@ -183,20 +166,70 @@ public final class RepoChunkSupport {
         throw new UnsupportedOperationException("身份分配编排实现待补");
     }
 
-    /* 组件释意 :
-        单个文件备份的结果 .
+    /* 职责实现 :
+        取得本门面所持的切分器 .
     */
-    /* 持有的数据 :
-        投票定出的内部文件身份 , 以及该文件本次的 chunk 哈希顺序表 .
+    /* 接口释意 :
+        无输入 , 输出切分器 .
     */
-    /* 拥有的状态 :
-        无 . 不可变值对象 .
+    /* 接口职责 :
+        供 Repo 在令 Version 完成备份初始化时 , 把切分器交给各 File .
+        备份动作的执行单元是 File 而非本门面 , 故本门面在此退为这些协作对象的持有者与转交者 .
     */
-    /* 职责和边界 :
-        1. 只承载单文件备份的产出 .
-        2. 边界 : 不承载 metaData , metaData 由调用方从文件系统读取 .
+    public Chunker chunker() {
+        return chunker;
+    }
+
+    /* 职责实现 :
+        取得本门面所持的 chunk 仓库 .
     */
-    public record BackupFileResult(Long intnlFileId, List<String> chunkHashes) {
+    /* 接口释意 :
+        无输入 , 输出 chunk 仓库 .
+    */
+    /* 接口职责 :
+        供 Repo 令各 File 把新切出的 chunk 写入本 Repo 的 chunk 仓库 .
+    */
+    public ChunkRepo chunkRepo() {
+        return chunkRepo;
+    }
+
+    /* 职责实现 :
+        取得本门面所持的引用关系表组件 .
+    */
+    /* 接口释意 :
+        无输入 , 输出引用关系表组件 .
+    */
+    /* 接口职责 :
+        供 Repo 令各 File 登记 chunk 与身份的引用 , 并由 Version 在收齐结果后补齐身份 .
+    */
+    public ChunkCacheInDB chunkCacheInDB() {
+        return cacheInDB;
+    }
+
+    /* 职责实现 :
+        取得本门面所持的内存缓存 .
+    */
+    /* 接口释意 :
+        无输入 , 输出内存缓存 .
+    */
+    /* 接口职责 :
+        供各 File 在切分时只读它用于投票 , 并由 Version 在全部文件完成后统一刷新它 .
+    */
+    public ChunkCacheInRAM chunkCacheInRAM() {
+        return cacheInRAM;
+    }
+
+    /* 职责实现 :
+        取得本门面所持的身份判定器 .
+    */
+    /* 接口释意 :
+        无输入 , 输出身份判定器 .
+    */
+    /* 接口职责 :
+        供各 File 在切分完毕后 , 依据票数判定应沿用哪个内部身份 .
+    */
+    public IntnlFileIdVoter voter() {
+        return voter;
     }
 
 }
