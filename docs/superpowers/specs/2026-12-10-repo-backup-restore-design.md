@@ -76,7 +76,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 |---|---|
 | 磁盘布局 | `备份库/<repoId>/chunks/` 与 `备份库/<repoId>/<versionId>/` **并列** |
 | 还原输出形态 | 按 PRD：**包一层原目录名**（目录型 Repo）；文件型 Repo 直接输出该文件 |
-| 切分参数 | **定长切分 4MB + SHA-256** |
+| 切分参数 | **内容定义切分 ( CDC ) + SHA-256**（切点由内容特征决定，非定长；详见 §5.1） |
 | 还原冲突策略 | **本单元只做 REPLACE**（PRD R7 的 SKIP / RENAME 记入待办） |
 | 符号链接 | **直接跳过**（不跟随、不入清单、不还原） |
 | chunk 子组件包 | **`Domain.Repo.repoImplChildComponent`**（Repo 的实现子组件） |
@@ -167,13 +167,23 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 以下 8 个组件的**职责边界**从 `过程描述.md` 原话反推得出；**字段与接口签名**是本设计的提议，待用户确认。
 
-### 5.1 `Chunker`（切分器）
+### 5.1 `Chunker`（切分器）与 `ChunkBoundaryDetector`（边界检测契约）
 
-- **原话依据**："CutIntoChunks(filePath,targetPath) return chunks & List<chunkHash> chunkOdrList . chunks : files . each eachFile named as chunkHash.chunk ."
-- **职责**：把一个文件按定长 4MB 切块，逐块算 SHA-256，产出 chunk 顺序表与 chunk 内容。
-- **边界**：不写 chunk 仓库（只产出内容与 hash 列表）；不涉及版本、文件身份、缓存。
-- **持有数据**：chunk 大小（默认 4MB）、hash 算法（固定 SHA-256）。
-- **接口**：`cutIntoChunks(Path filePath) → ChunkedFile`（`ChunkedFile` = `List<String> chunkHashes` + `List<byte[]> chunkContents`）。
+- **原话依据**："CutIntoChunks(filePath,targetPath) return chunks & List<chunkHash> chunkOdrList . chunks : files . each eachFile named as chunkHash.chunk ." / "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue"
+- **切分方式**：**内容定义切分 ( CDC )**。切点由文件内容自身的特征决定，而非按固定字节偏移。
+  - **为何必须用 CDC**：定长切分下，在文件开头插入几个字节会让其后所有块的边界整体错位，同一份内容在不同备份中切出完全不同的块，去重随即失效。CDC 只在"内容特征相似处"下刀，因此插入少量字节后其余部分仍切成同样的块。
+  - **两种哈希不可混淆**：**边界检测哈希**（Gear / Rabin 滚动哈希）回答"在哪里切"；**chunk 身份哈希**（SHA-256）回答"这块叫什么"，后者决定 chunk 的文件名与去重。二者是两回事。
+- **`Chunker` 职责**：读文件、切块、逐块算 SHA-256，产出 chunk 哈希顺序表与块内容。
+- **`Chunker` 边界**：不写 chunk 仓库（那是 `ChunkRepo`）；不涉及版本、文件身份、缓存；不自行实现滚动哈希；**不把全部块内容同时驻留内存**。
+- **`Chunker` 持有数据**：边界检测器（注入）、最小块大小、最大块大小、目标块大小。切分参数是**区间**而非单一值——这是 CDC 与定长切分的根本差别。
+- **`Chunker` 接口**：
+  - `cutIntoChunks(Path filePath) → ChunkedFile`（`ChunkedFile` = `List<String> chunkHashes` + `List<byte[]>`），仅适用于文件整体可驻留内存的场合。
+  - `forEachChunk(Path filePath, ChunkConsumer consumer) → List<String>`：流式切分，每切出一块即刻回调交付，内存占用与单块同阶、与文件总长无关。**大文件走此路径。**
+- **`ChunkBoundaryDetector` 职责**：判定字节流中何处应切下一块。
+- **`ChunkBoundaryDetector` 边界**：纯计算，不触碰文件系统与数据库；不负责计算 chunk 的内容哈希；不规定使用哪一种滚动哈希算法。
+- **`ChunkBoundaryDetector` 接口**：`reset()`（处理新文件前复位）、`nextBoundary(byte[] buffer, int from, int to) → int`（返回切点下标，未找到返回 -1）。实现须跨调用维护滚动窗口，并保证切点不落在距上一切点过近处、也不因迟迟无切点而使单块无限增长。
+- **默认参数**：最小块 64KB / 目标块 256KB / 最大块 1MB。
+- **内存约束**：CDC 块长远小于定长切分，块数可达数十倍。1GB 文件按 64KB 计约 1.6 万块，若全部驻留即占 1GB 内存。故流式交付是 CDC 下的必要条件，而非可选优化。
 
 ### 5.2 `ChunkRepo`（chunk 仓库）
 
@@ -354,7 +364,8 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    ├─ ChunkCacheInDB        per-Repo：两张引用表
   │                    │    ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
   │                    │    └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
-  │                    ├─ Chunker               per-Repo：切分 + SHA-256
+  │                    ├─ Chunker               per-Repo：CDC 切分 + SHA-256
+  │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
   │
   └─► Version                          （懒加载；其子对象，同包）
@@ -393,10 +404,11 @@ repo.backUp()
     ├─ 2. 判定 repoType：targetPath 是目录 → DIRECTORY，是普通文件 → FILE
     ├─ 3. 扫描目标树 → FolderStructure + List<FileMetaData>
     │        （符号链接直接跳过：不跟随、不入清单）
-    ├─ 4. 逐文件 Chunker.cutIntoChunks → chunkHashes
+    ├─ 4. 逐文件 Chunker 流式切分 → chunkHashes（切一块即写一块）
     ├─ 5. 逐文件 IntnlFileIdVoter.voteOut(cacheInRAM, chunkHashes) → intnlFileId
     │        （沿用已有身份，或分配新的 sfcFileId）
     ├─ 6. 逐 chunk ChunkRepo.store(chunkHash, bytes)（已存在则跳过）
+    │        （与步骤 4 合并在同一次流式遍历中完成）
     ├─ 7. 组装 File（relativePath + meta data + chunkHashList + sfcFileId + intnlFileId + versionId）
     ├─ 8. 填充 Version（FolderStructure + List<File>）→ markInitialized
     ├─ 9. ChunkCacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
@@ -487,6 +499,7 @@ src/main/java/com/lsla/lslanoe/
 │   │   └── repoImplChildComponent/      （Repo 的实现子组件包）
 │   │       ├── RepoChunkSupport.java    （新：public 门面，唯一对外入口）
 │   │       ├── Chunker.java             （新：package-private）
+│   │       ├── ChunkBoundaryDetector.java（新：public 契约，滚动哈希算法可替换）
 │   │       ├── ChunkRepo.java           （新：package-private）
 │   │       ├── ChunkCacheInRAM.java     （新：package-private）
 │   │       ├── ChunkCacheInDB.java      （新：package-private）
@@ -510,7 +523,7 @@ src/main/java/com/lsla/lslanoe/
 - **去重级**：对同一目录连续备份两次（内容不变），断言 chunk 数量不翻倍、第二次无新 chunk 写入。
 - **跨版本级**：修改目标路径后再次备份，断言未修改文件复用旧 chunk、修改文件产生新 chunk。
 - **隔离级**：两个不同 Repo 备份相同内容，断言各自 chunk 仓库独立（**不**跨 repo 去重，验证 §3.1 约束 ①）。
-- **边界级**：空目录、单空文件、小于 4MB 的大文件、大于 4MB 的文件、恰好 4MB 整的文件、符号链接（应被跳过，不入清单）、不可读文件。
+- **边界级**：空目录、单空文件、小于最小块尺寸的文件、大于最小块尺寸的文件、恰好命中块边界容量的文件、**在文件开头插入少量字节后其余块仍能命中既有 chunk**（CDC 去重有效性的核心验证）、符号链接（应被跳过，不入清单）、不可读文件。
 - **还原冲突级**：目标位置已有同名内容时，REPLACE 的结果。
 - **lazyLoad 级**：未加载的 Version 直接调 `restoreTo` 应失败；加载后还原结果正确。
 - **双表级**：备份后表1 有本 version 的全部 chunk 引用、表2 有对应的身份引用；删除 version 后，表1 中该 version 的行消失，凡因此失去全部引用的 chunk，其表2 行也被级联删除，而被其他 version 共享的 chunk 其表2 行保留。

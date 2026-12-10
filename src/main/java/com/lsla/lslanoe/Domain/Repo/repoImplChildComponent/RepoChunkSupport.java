@@ -1,5 +1,7 @@
 package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
 
+import com.lsla.lslanoe.Domain.Repo.ChunkBoundaryDetector;
+
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -24,7 +26,7 @@ import java.util.Set;
     无 . 本门面自身不持有业务状态 , 其状态全部来自所持子组件 .
 */
 /* 职责和边界 :
-    1. 把"切分 -> 投票 -> 写 chunk -> 登记引用 -> 对齐缓存"这一串动作编排成对 Repo 有意义的几件事 .
+    1. 把"切分 -> 写 chunk -> 投票 -> 登记引用 -> 对齐缓存"这一串动作编排成对 Repo 有意义的几件事 .
     2. 边界 : 只服务于 Repo . 不认识 Version , 不认识 RepoManageEngine , 不认识任何上层编排组件 .
     3. 边界 : 不做文件系统的目录遍历 , 不做版本元信息的持久化 , 不分配 repoId / versionId .
 */
@@ -49,14 +51,17 @@ public final class RepoChunkSupport {
         构造一个 Repo 的 chunk 支撑门面 , 装配其全部子组件 .
     */
     /* 接口释意 :
-        输入本 Repo 的 chunk 仓库根目录 , 数据源 , 本 Repo 的 id , 以及切块大小 .
+        输入本 Repo 的 chunk 仓库根目录 , 数据源 , 本 Repo 的 id , 边界检测器 , 以及切分参数 .
     */
     /* 接口职责 :
         使全部 chunk 相关子组件在本 Repo 的作用域内完成装配 ,
         特别是使 chunk 引用表组件从构造期就绑定 repoId , 从而无法越界到其他 Repo .
+        边界检测器与切分参数由外部注入 , 使切点算法与切分流程解耦 .
     */
-    public RepoChunkSupport(Path chunkRepoPath, DataSource dataSource, Long repoId, int chunkSize) {
-        this.chunker = new Chunker(chunkSize);
+    public RepoChunkSupport(Path chunkRepoPath, DataSource dataSource, Long repoId,
+            ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
+            int targetChunkSize) {
+        this.chunker = new Chunker(boundaryDetector, minChunkSize, maxChunkSize, targetChunkSize);
         this.chunkRepo = new ChunkRepo(chunkRepoPath);
         this.cacheInRAM = new ChunkCacheInRAM();
         this.cacheInDB = new ChunkCacheInDB(dataSource, repoId);
@@ -71,11 +76,13 @@ public final class RepoChunkSupport {
         输入待备份文件的路径 , 本次版本的 id , 以及一个新身份的候选 id .
     */
     /* 接口职责 :
-        第一步切分并算出 chunk 哈希顺序表 ;
+        第一步以流式方式切分该文件 , 每切出一块即刻写入本 Repo 的 chunk 仓库 ,
+        已存在的 chunk 不重复写 ; 同时累积该文件的 chunk 哈希顺序表 ;
         第二步用内存缓存投票得出内部文件身份 , 命中占比严格大于 50 % 则沿用已有身份 , 否则采用候选 id ;
-        第三步把各 chunk 写入本 Repo 的 chunk 仓库 , 已存在的 chunk 不重复写 ;
-        第四步把 chunk 与版本的引用登记进表1 , 把 chunk 与身份的引用登记进表2 ;
-        第五步把新引用同步进内存缓存 .
+        第三步把 chunk 与版本的引用登记进表1 , 把 chunk 与身份的引用登记进表2 ;
+        第四步把新引用同步进内存缓存 .
+        切分与写盘之间不夹带投票 , 是因为 chunk 的落盘位置只由其内容哈希决定 ,
+        与它最终归属哪个身份无关 , 二者互不依赖 .
         返回投票定出的内部文件身份与本次文件的 chunk 哈希顺序表 , 供调用方组装文件版本信息 .
     */
     public BackupFileResult backupFile(Path filePath, Long versionId, Long newIntnlFileIdCandidate)
