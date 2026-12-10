@@ -38,13 +38,13 @@ import java.util.Objects;
     7. versionId : 该文件所属的版本 id . 原话 : "versionId : = folder versionId" .
 */
 /* 拥有的状态 :
-    1. intnlFileId 是否已确定 . 由 asFileIntnlFile() 确立 , 或由投票机制回填 .
+    1. isInitFinished : 本文件的初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 ,
+       此后本对象不再接受身份的再次变更 . 该状态由 asFileIntnlFile() 或 setIntnlFileId() 确立 .
        它是本对象的一个状态变更 , 而非单纯的数据赋值 .
 */
 /* 职责和边界 :
     职责 :
     1. 为 Version 的还原提供单个文件所需的全部信息 : 原文件属性 , 相对路径 , chunk 顺序表 , 文件身份 .
-    2. 承载"该文件是某个已有文件的演进版本 , 还是一个新文件"这一身份判定 .
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
     2. 本类不触碰 chunk 仓库 , 不读写 chunk 的字节 . 它只持有对 chunk 的引用 ,
@@ -62,6 +62,7 @@ public class File {
     private final Long versionId;
 
     private Long intnlFileId;
+    private boolean isInitFinished;
 
     /* 职责实现 :
         构造一个文件的内存投影 .
@@ -139,7 +140,7 @@ public class File {
     }
 
     /* 职责实现 :
-        状态变更 : 确立本文件的内部身份 .
+        状态变更 : 确立本文件的内部身份 , 并使初始化完成 .
     */
     /* 接口释意 :
         输入内部文件身份 id .
@@ -147,13 +148,18 @@ public class File {
     /* 接口职责 :
         由投票机制回填 . 该 id 表明本文件是某个已有内部文件身份的演进版本 ,
         借此跨版本识别出"同一个文件的不同次备份" .
+        初始化完成之后 , 本接口的再次调用被视作无效 , 不改变任何数据 , 也不抛异常 .
     */
     void setIntnlFileId(Long intnlFileId) {
+        if (isInitFinished) {
+            return;
+        }
         this.intnlFileId = intnlFileId;
+        this.isInitFinished = true;
     }
 
     /* 职责实现 :
-        实现原话中的 asFileIntnlFile() : 让 intnlFileId 取 sfcFileId .
+        实现原话中的 asFileIntnlFile() : 让 intnlFileId 取 sfcFileId , 并使初始化完成 .
     */
     /* 接口释意 :
         无输入 , 返回内部身份等于表面身份的本文件 .
@@ -161,23 +167,28 @@ public class File {
     /* 接口职责 :
         为尚未拥有内部身份的文件确立初始身份 , 使其可以参与后续的 chunk 引用登记 .
         适用于该文件首次进入备份 , 或为空文件(无 chunk 可供投票)的情形 .
+        初始化完成之后 , 本接口的再次调用被视作无效 , 不改变任何数据 , 也不抛异常 .
     */
     public File asFileIntnlFile() {
+        if (isInitFinished) {
+            return this;
+        }
         this.intnlFileId = sfcFileId;
+        this.isInitFinished = true;
         return this;
     }
 
     /* 职责实现 :
-        判断本文件是否已拥有内部身份 .
+        暴露本文件的初始化是否完成 .
     */
     /* 接口释意 :
-        无输入 , 输出是否已确定 .
+        无输入 , 输出是否已完成初始化 .
     */
     /* 接口职责 :
-        供 Version 在登记 chunk 引用之前确认本文件的身份已就绪 .
+        供 Version 判断本文件的内部身份是否已经确定 , 从而是否可以登记 chunk 引用 .
     */
-    public boolean hasIntnlFileId() {
-        return intnlFileId != null;
+    public boolean isInitFinished() {
+        return isInitFinished;
     }
 
 }

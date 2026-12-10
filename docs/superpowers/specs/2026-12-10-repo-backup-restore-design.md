@@ -273,7 +273,9 @@ Repo.restoreVersionTo(versionId, targetPath)
   2. **备份产生的还原依据** —— `relativePath`、`chunkHashList: List<String>`、`chunkRefs`
      - **`chunkRefs`** —— 该文件所引用的 chunk 的**引用信息**（哈希）。刻意不持有 chunk 的字节内容：单靠 `File` 无法独自维护 chunk，因为 chunk 存放在 Repo 的 chunk 仓库中，由 chunk 仓库负责落盘与清理。
   3. **本软件赋予的身份** —— `sfcFileId`、`intnlFileId`、`versionId`
-- **拥有的状态**：`intnlFileId` 是否已确定（由 `asFileIntnlFile()` 确立，或由投票机制回填）。
+- **拥有的状态**：`isInitFinished` —— 初始化是否完成。初始化完成意味着内部身份已确定，此后本对象不再接受身份变更。
+  - `setIntnlFileId(Long)` 与 `asFileIntnlFile()` 都会使初始化完成；**初始化完成后再次调用这两个接口被视作无效** —— 不改变数据，也不抛异常。
+  - 不提供"是否已有内部身份"的判定接口 —— 本对象不管"自己是不是 intnlFile"，那不是它的职责。
 - **边界**：不触碰 chunk 仓库、不读写 chunk 字节；不触碰文件系统（属性由采集方读入、由 Version 恢复）；不读写数据库；不认识 `Repo`；不做扫描、切分、投票、id 分配。
 
 ### 5.6a `FileMetaData`（原文件属性）
@@ -286,7 +288,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 > **不采集的字段**：创建时间（Linux ext4 不记录，读出不可靠）、最后访问时间（读取文件本身即改变它）、隐藏标记（Linux 上可由文件名推得）。
 > **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
-- **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`hasIntnlFileId()`。
+- **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
 
