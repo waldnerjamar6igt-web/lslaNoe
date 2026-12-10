@@ -12,9 +12,7 @@ import java.util.List;
     它是纯计算组件 , 不碰文件系统 , 不碰数据库 .
 */
 /* 持有的数据 :
-    1. chunkSize : 切分块大小 , 默认 4MB . 固定长度切分 , 最后一块可以小于该值 .
-    2. hashAlgorithm : 内容哈希算法 , 固定 SHA-256 .
-    两者都是构造时注入 , 不设全局可改状态 .
+    切分行为所需的参数 : 切块大小与内容哈希算法 . 二者都是构造时注入 , 不设全局可改状态 .
 */
 /* 拥有的状态 :
     无 . 切分行为本身不改变本组件的状态 .
@@ -30,6 +28,7 @@ final class Chunker {
     /* 默认切块大小 : 4MB . */
     static final int DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
 
+    /* 切分块大小 . 固定长度切分 , 最后一块可以小于该值 . */
     private final int chunkSize;
 
     /* 职责实现 :
@@ -62,8 +61,8 @@ final class Chunker {
         切分结果 : 一份文件被切分后的全部产物 .
     */
     /* 持有的数据 :
-        1. chunkHashes : 各 chunk 的哈希 , 顺序即文件内 chunk 的先后顺序 .
-        2. chunkContents : 各 chunk 的原始内容 , 与 chunkHashes 一一对应 .
+        各 chunk 的哈希 , 以及与之一一对应的各 chunk 原始内容 .
+        哈希的顺序即文件内 chunk 的先后顺序 .
     */
     /* 拥有的状态 :
         无 . 不可变值对象 .

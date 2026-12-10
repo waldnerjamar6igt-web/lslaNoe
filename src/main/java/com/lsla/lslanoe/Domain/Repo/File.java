@@ -1,9 +1,11 @@
 package com.lsla.lslanoe.Domain.Repo;
 
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /* 组件释意 :
     File 是 Repo 的某个特定 Version 下的众多文件中的**单个**文件在内存中的实例投影 .
@@ -11,36 +13,23 @@ import java.util.Objects;
     二者合起来构成"一个历史版本的全貌" , 使该 Version 具备还原的能力 .
 */
 /* 持有的数据 :
-    本对象持有三类性质不同的数据 , 它们回答三个不同的问题 , 不可混为一谈 :
-
     一 , 该文件在备份时刻的原文件属性
-    1. metaData : 原文件属性的实例投影 , 由 FileMetaData 承载 .
-       它包含字节数 , 最后修改时间 , POSIX 权限位 , 属主与属组 .
-       原话 : "fileMetaDatas : a list . every Node 'fileMetaData' contains the meta data of each file in target folder ." .
+        即这个文件本身是什么样 : 字节数 , 最后修改时间 , POSIX 权限位 , 属主与属组 .
+        原话 : "fileMetaDatas : a list . every Node 'fileMetaData' contains the meta data of each file in target folder ." .
 
     二 , 该文件在备份中产生的还原依据
-    2. relativePath : 该文件相对于备份目标根的相对路径 . 还原时据此把文件放回正确的位置 .
-       原话 : "fileVersionInfos alse restore thie file's relative path of the folder ,
-       so can we put the file in the right place" .
-    3. chunkHashList : 该文件被切分后的 chunk 哈希顺序表 . 还原时依此顺序把 chunk 拼回原文件 .
-       原话 : "chunkOdrList : a list . chunkHash in it , it's order just the file chunk order .
-       for restore the file" .
-    4. chunkRefs : 该文件所引用的 chunk . 它持有的是 chunk 的**引用信息**(哈希) ,
-       而非 chunk 的字节内容 —— 单靠本类无法独自维护 chunk , 因为 chunk 存放在 Repo 的 chunk 仓库中 ,
-       由 chunk 仓库负责其落盘与清理 . 因此本类只持有对 chunk 的引用 .
+        即这个文件的内容与位置 : 相对于备份目标根的相对路径 , 以及被切分后的 chunk 哈希顺序表 .
+        还原时依此把 chunk 拼回原文件 , 并把文件放回正确的位置 .
+        原话 : "chunkOdrList : a list . chunkHash in it , it's order just the file chunk order . for restore the file" ;
+               "fileVersionInfos alse restore thie file's relative path of the folder , so can we put the file in the right place" .
 
     三 , 本软件赋予该文件的身份
-    5. sfcFileId : 该文件的"表面身份" , 在文件首次进入备份时自动创建 .
-       原话 : "sfcFileId : auto create" .
-    6. intnlFileId : 该文件的"内部身份" , 用于识别它是不是某个已有文件的演进版本 .
-       首次备份时为 NULL , 由投票机制确定 .
-       原话 : "intnlFileId : NULL keep just now" .
-    7. versionId : 该文件所属的版本 id . 原话 : "versionId : = folder versionId" .
+        即这个文件在本软件眼中的身份 : 表面身份 , 内部身份 , 以及所属版本的 id .
+        原话 : "sfcFileId : auto create" ; "intnlFileId : NULL keep just now" ; "versionId : = folder versionId" .
 */
 /* 拥有的状态 :
-    1. isInitFinished : 本文件的初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 ,
-       此后本对象不再接受身份的再次变更 . 该状态由 asFileIntnlFile() 或 setIntnlFileId() 确立 .
-       它是本对象的一个状态变更 , 而非单纯的数据赋值 .
+    初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 , 此后本对象不再接受身份的再次变更 .
+    它由 asFileIntnlFile() 或 setIntnlFileId() 确立 . 它是一个状态变更 , 而非单纯的数据赋值 .
 */
 /* 职责和边界 :
     职责 :
@@ -48,20 +37,44 @@ import java.util.Objects;
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
     2. 本类不触碰 chunk 仓库 , 不读写 chunk 的字节 . 它只持有对 chunk 的引用 ,
-       实际的内容读取由 Version 依 chunkHashList 自行完成 .
+       实际的内容读取由 Version 依 chunk 哈希顺序表自行完成 .
     3. 本类不触碰文件系统 . 属性由采集方读入 , 属性的恢复由 Version 完成 .
     4. 本类不读写数据库 , 不认识 Repo .
     5. 本类不做扫描 , 不做切分 , 不做投票 , 不分配 id .
 */
 public class File {
 
+    /* 该文件相对于备份目标根的相对路径 . 还原时据此把文件放回正确的位置 . */
     private final Path relativePath;
-    private final FileMetaData metaData;
+
+    /* 该文件在备份时刻的字节数 . */
+    private final long size;
+
+    /* 该文件在备份时刻的最后修改时间 . 还原时据此恢复 . */
+    private final Instant lastModifiedTime;
+
+    /* 该文件的 POSIX 权限位 . 还原时据此恢复 , 使还原结果保持原有的可执行性 . 不支持 POSIX 时为空集 . */
+    private final Set<PosixFilePermission> permissions;
+
+    /* 该文件在备份时刻的属主用户名 . 不支持属主的系统上为 null . */
+    private final String owner;
+
+    /* 该文件在备份时刻的属组组名 . 不支持属组的系统上为 null . */
+    private final String group;
+
+    /* 该文件被切分后的 chunk 哈希顺序表 . 顺序即文件内 chunk 的先后顺序 . 还原时依此把 chunk 拼回原文件 . */
     private final List<String> chunkHashList;
+
+    /* 该文件的表面身份 , 在文件首次进入备份时自动创建 . */
     private final Long sfcFileId;
+
+    /* 该文件所属的版本 id . */
     private final Long versionId;
 
+    /* 该文件的内部身份 . 用于识别它是不是某个已有文件的演进版本 . 首次备份时为 null , 由投票机制确定 . */
     private Long intnlFileId;
+
+    /* 本文件的初始化是否完成 . 完成后不再接受身份的再次变更 . */
     private boolean isInitFinished;
 
     /* 职责实现 :
@@ -73,10 +86,15 @@ public class File {
     /* 接口职责 :
         建立本文件的还原依据 . 内部身份此时尚未确定 , 待投票机制或 asFileIntnlFile() 确立 .
     */
-    public File(Path relativePath, FileMetaData metaData, List<String> chunkHashList,
-            Long sfcFileId, Long versionId) {
+    public File(Path relativePath, long size, Instant lastModifiedTime,
+            Set<PosixFilePermission> permissions, String owner, String group,
+            List<String> chunkHashList, Long sfcFileId, Long versionId) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
-        this.metaData = Objects.requireNonNull(metaData, "metaData");
+        this.size = size;
+        this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
+        this.permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
+        this.owner = owner;
+        this.group = group;
         this.chunkHashList = List.copyOf(chunkHashList);
         this.sfcFileId = Objects.requireNonNull(sfcFileId, "sfcFileId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
@@ -86,22 +104,37 @@ public class File {
         return relativePath;
     }
 
-    /* 职责实现 :
-        暴露该文件在备份时刻的原文件属性 .
-    */
-    /* 接口释意 :
-        无输入 , 输出原文件属性 .
-    */
-    /* 接口职责 :
-        供 Version 在还原时恢复文件的字节数 , 最后修改时间 , 权限位与属主 ,
-        使还原结果在属性上与原文件一致 .
-    */
-    public FileMetaData getMetaData() {
-        return metaData;
+    public long getSize() {
+        return size;
+    }
+
+    public Instant getLastModifiedTime() {
+        return lastModifiedTime;
     }
 
     /* 职责实现 :
-        暴露本文件所引用的 chunk 哈希顺序表 .
+        暴露该文件的 POSIX 权限位 .
+    */
+    /* 接口释意 :
+        无输入 , 输出权限位集合的只读视图 .
+    */
+    /* 接口职责 :
+        供 Version 在还原时恢复权限 , 使还原出的文件保持原有的可执行位与读写权限 .
+    */
+    public Set<PosixFilePermission> getPermissions() {
+        return permissions;
+    }
+
+    public String getOwner() {
+        return owner;
+    }
+
+    public String getGroup() {
+        return group;
+    }
+
+    /* 职责实现 :
+        暴露本文件被切分后的 chunk 哈希顺序表 .
     */
     /* 接口释意 :
         无输入 , 输出 chunk 哈希顺序表的只读视图 .
@@ -114,14 +147,14 @@ public class File {
     }
 
     /* 职责实现 :
-        暴露本文件对 chunk 的引用 . 它是 chunkHashList 的另一种表述 ,
+        暴露本文件对 chunk 的引用 . 它是 chunk 哈希顺序表的另一种表述 ,
         说明本文件所持有的 chunk 即这些哈希所指向的那些 chunk .
     */
     /* 接口释意 :
         无输入 , 输出本文件引用的 chunk 哈希集合 .
     */
     /* 接口职责 :
-        供本文件的身份判定与 chunk 引用登记使用 .
+        供 chunk 引用登记使用 .
     */
     public List<String> getChunkRefs() {
         return chunkHashList;

@@ -14,14 +14,16 @@ import java.util.Objects;
     持有其所对应的历史下的 文件结构 , 文件的基本数据metaData , 并且持有每个文件切片后的chunk顺序表,因此具有将其还原的能力 ,
     但因为同一个Repo下的不同Version共用Repo所持有的chunk仓库(Repo才是chunk仓库的持有者), 所有Version的还原得借助Repo .
 
-    1. repoId : 本版本所属的 Repo 的 id . 版本语义上是 Repo 的一部分 , 故需要持有归属 .
-    2. versionId : 本版本的 id . 由 Repository 分配 .
-    3. generateTime : 本版本的产生时间 . 第一域查看版本具体信息要显示该字段 .
-    4. folderStructure : 本版本的文件夹结构 . 还原时据此重建目录结构与各目录的 metaData .
-    5. files : 本版本内每个文件的内存投影 . 还原时据此重建每个文件 .
+    一 , 自身的身份与产生时刻
+        即本版本是谁的 , 它是哪一版 , 它是什么时候产生的 .
+
+    二 , 该历史版本的全貌
+        即这个版本里有哪些目录 , 每个目录什么样 , 有哪些文件 , 每个文件什么样 ,
+        以及每个文件的内容被切成了哪些 chunk .
+        承载它的两个子组件是 FolderStructure 与 File .
 
     关于 lazyLoad : 元信息的**权威副本在数据库** . Version 实例在未加载时是空壳(只有 id 与归属) ,
-    经 lazyLoad 之后 , 内存中才持有上述文件夹结构与文件版本信息 , 且还原只依赖内存中的这份数据 .
+    经 lazyLoad 之后 , 内存中才持有上述文件夹结构与文件 , 且还原只依赖内存中的这份数据 .
     用户原话 : "metaData 应该是 在 不加载的时候 只是在 DB里面 , 加载的时候 同时在DB和 内存里面 ,
     还原依靠的是内存中的Version的 metaData , 文件结构 和 chunkHash顺序表" .
 */
@@ -44,12 +46,22 @@ import java.util.Objects;
 
 public class Version {
 
+    /* 本版本所属的 Repo 的 id . 版本语义上是 Repo 的一部分 , 故需要持有归属 . */
     private final Long repoId;
+
+    /* 本版本的 id . 由 Repository 分配 . */
     private final Long versionId;
+
+    /* 本版本的产生时间 . 第一域查看版本具体信息要显示该字段 . */
     private final Instant generateTime;
 
+    /* 本版本的文件夹结构 . 还原时据此重建目录结构与各目录的原文件属性 . */
     private FolderStructure folderStructure;
+
+    /* 本版本内每个文件的内存投影 . 还原时据此重建每个文件 . */
     private List<File> files = List.of();
+
+    /* 本版本是否已经被初始化并填充过数据 . 未初始化的版本不得参与还原 . */
     private boolean initialized;
 
     /* 职责实现 :
@@ -206,7 +218,8 @@ public class Version {
         for (FolderStructure child : info.getChildren()) {
             reStoreFolderMetaData(child, targetFilePath);
         }
-        reStoreFileMetaData(info.getMetaData(), targetFilePath.resolve(info.getRelativePath()));
+        reStoreMetaData(info.getLastModifiedTime(), info.getPermissions(),
+                targetFilePath.resolve(info.getRelativePath()));
     }
 
     /* 职责实现 :
@@ -231,31 +244,30 @@ public class Version {
                         chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
             }
         }
-        reStoreFileMetaData(file.getMetaData(), target);
+        reStoreMetaData(file.getLastModifiedTime(), file.getPermissions(), target);
     }
 
     /* 职责实现 :
-        恢复单个文件的原文件属性 .
+        恢复单个对象的原文件属性 .
     */
     /* 接口释意 :
-        输入该文件的原文件属性与它在还原输出中的实际路径 .
+        输入该对象在备份时刻的最后修改时间与权限位 , 以及它在还原输出中的实际路径 .
     */
     /* 接口职责 :
-        恢复最后修改时间 , POSIX 权限位与属主属组 .
-        属主属组需要文件系统权限 , 恢复失败时不影响还原的其余部分 ;
-        权限位在不支持 POSIX 权限的系统上为空集 , 此时跳过 .
+        恢复最后修改时间与 POSIX 权限位 .
+        权限位在不支持 POSIX 权限的系统上为空集 , 此时跳过 ;
+        权限恢复失败时不影响还原的其余部分 .
     */
-    private void reStoreFileMetaData(FileMetaData metaData, Path target) throws java.io.IOException {
-        if (metaData == null) {
-            return;
-        }
-        if (metaData.lastModifiedTime() != null) {
+    private void reStoreMetaData(Instant lastModifiedTime,
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> permissions, Path target)
+            throws java.io.IOException {
+        if (lastModifiedTime != null) {
             java.nio.file.Files.setLastModifiedTime(target,
-                    java.nio.file.attribute.FileTime.from(metaData.lastModifiedTime()));
+                    java.nio.file.attribute.FileTime.from(lastModifiedTime));
         }
-        if (!metaData.permissions().isEmpty()) {
+        if (permissions != null && !permissions.isEmpty()) {
             try {
-                java.nio.file.Files.setPosixFilePermissions(target, metaData.permissions());
+                java.nio.file.Files.setPosixFilePermissions(target, permissions);
             } catch (java.io.IOException | UnsupportedOperationException e) {
                 /* 权限恢复失败不影响还原的其余部分 . */
             }

@@ -14,8 +14,8 @@ import java.util.Set;
     它只管 chunk 文件本身 , 不知道 Version , 不知道文件身份 , 不知道数据库 .
 */
 /* 持有的数据 :
-    1. repoPath : 本 chunk 仓库的根目录 . 即 备份库/<repoId>/chunks/ .
-       它由 Repo 在构造本组件时注入 , 本组件不推算 , 也不接受外部随意改动 .
+    本 chunk 仓库的根目录 . 即 备份库/<repoId>/chunks/ .
+    它由 Repo 在构造本组件时注入 , 本组件不推算 , 也不接受外部随意改动 .
 */
 /* 拥有的状态 :
     无 . 本组件是文件系统上的一个受管目录 , 其内容状态即磁盘上的实际内容 .
@@ -30,6 +30,7 @@ import java.util.Set;
 */
 final class ChunkRepo {
 
+    /* 本 chunk 仓库的根目录 . */
     private final Path repoPath;
 
     /* 职责实现 :

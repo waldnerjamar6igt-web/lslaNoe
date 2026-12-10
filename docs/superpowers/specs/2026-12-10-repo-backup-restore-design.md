@@ -278,16 +278,13 @@ Repo.restoreVersionTo(versionId, targetPath)
   - 不提供"是否已有内部身份"的判定接口 —— 本对象不管"自己是不是 intnlFile"，那不是它的职责。
 - **边界**：不触碰 chunk 仓库、不读写 chunk 字节；不触碰文件系统（属性由采集方读入、由 Version 恢复）；不读写数据库；不认识 `Repo`；不做扫描、切分、投票、id 分配。
 
-### 5.6a `FileMetaData`（原文件属性）
+### 5.6a 原文件属性（不单独成类）
 
 - **原话依据**："fileMetaDatas : a list . every Node 'fileMetaData' contains the meta data of each file in target folder ."
-- **定位**：把"这个文件本身是什么样"集中在一处，与 File 持有的另两类性质不同的数据分开。三类数据回答三个不同的问题：属性 —— 原本是什么样；产物 —— 内容存在哪里；身份 —— 是不是某个已有文件的演进。
-- **持有数据**：`size`、`lastModifiedTime`、`permissions`（POSIX 权限位）、`owner`、`group`。
-- **边界**：不含 chunk 信息、不含身份 id、不含相对路径；不做文件系统操作；不做字段取舍，一律如实记录。
-- **不可变值对象**（record）。
-
-> **不采集的字段**：创建时间（Linux ext4 不记录，读出不可靠）、最后访问时间（读取文件本身即改变它）、隐藏标记（Linux 上可由文件名推得）。
-> **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
+- **决策**：不单独成类，**直接平铺在 `File` 与 `FolderStructure` 的字段上**（用户本轮明确）。
+- **字段**：`size`、`lastModifiedTime`、`permissions`（POSIX 权限位）、`owner`、`group`。
+- **不采集的字段**：创建时间（Linux ext4 不记录，读出不可靠）、最后访问时间（读取文件本身即改变它）、隐藏标记（Linux 上可由文件名推得）。
+- **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
 - **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。

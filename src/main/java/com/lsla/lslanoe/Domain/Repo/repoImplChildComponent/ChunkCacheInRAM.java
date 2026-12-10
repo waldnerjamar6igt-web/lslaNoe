@@ -16,10 +16,8 @@ import java.util.Set;
     一个全局缓存会让不同 Repo 的 chunk 互相命中 , 那就等于做了跨 Repo 的全局去重 , 违背设计 .
 */
 /* 持有的数据 :
-    1. chunkToIntnlFileIds : chunk 哈希 -> 使用该 chunk 的内部文件身份集合 . 1 : n ,
-       因为同一个 chunk 可以被多个内部文件引用 .
-    2. intnlFileIdToChunkHashes : 内部文件身份 -> 该文件所用 chunk 哈希集合 . 反向索引 ,
-       用于按身份清理 .
+    "chunk 哈希 -> 内部文件身份"的映射 , 以及它的反向索引 .
+    正向映射是 1 : n , 因为同一个 chunk 可以被多个内部文件引用 .
     两张索引互为逆 , 任何一次写入都同时更新两者 .
 */
 /* 拥有的状态 :
@@ -35,7 +33,10 @@ import java.util.Set;
 */
 final class ChunkCacheInRAM {
 
+    /* chunk 哈希 -> 使用该 chunk 的内部文件身份集合 . */
     private final Map<String, Set<Long>> chunkToIntnlFileIds = new HashMap<>();
+
+    /* 内部文件身份 -> 该文件所用 chunk 哈希集合 . 反向索引 , 用于按身份清理 . */
     private final Map<Long, Set<String>> intnlFileIdToChunkHashes = new HashMap<>();
 
     /* 职责实现 :

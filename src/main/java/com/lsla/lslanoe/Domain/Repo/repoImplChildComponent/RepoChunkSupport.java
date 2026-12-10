@@ -17,11 +17,7 @@ import java.util.Set;
     原话 : "chunker相关的内容本质上是为了 实现repo的功能的 子组件 , 只应该被Repo调用" .
 */
 /* 持有的数据 :
-    1. chunker : 切分器 .
-    2. chunkRepo : 本 Repo 的 chunk 仓库 .
-    3. cacheInRAM : chunk 内存缓存 .
-    4. cacheInDB : chunk 引用关系表组件 .
-    5. voter : 内部文件身份投票器 .
+    实现 chunk 机制所需的全部子组件 : 切分器 , chunk 仓库 , 内存缓存 , 引用关系表组件 , 投票器 .
     全部由本门面统一持有并统一对外提供方法 , 包外无从单独取得其中任何一个 .
 */
 /* 拥有的状态 :
@@ -34,10 +30,19 @@ import java.util.Set;
 */
 public final class RepoChunkSupport {
 
+    /* 切分器 . */
     private final Chunker chunker;
+
+    /* 本 Repo 的 chunk 仓库 . */
     private final ChunkRepo chunkRepo;
+
+    /* chunk 内存缓存 . */
     private final ChunkCacheInRAM cacheInRAM;
+
+    /* chunk 引用关系表组件 . */
     private final ChunkCacheInDB cacheInDB;
+
+    /* 内部文件身份投票器 . */
     private final IntnlFileIdVoter voter;
 
     /* 职责实现 :
@@ -175,8 +180,7 @@ public final class RepoChunkSupport {
         单个文件备份的结果 .
     */
     /* 持有的数据 :
-        1. intnlFileId : 投票定出的内部文件身份 .
-        2. chunkHashes : 该文件本次的 chunk 哈希顺序表 .
+        投票定出的内部文件身份 , 以及该文件本次的 chunk 哈希顺序表 .
     */
     /* 拥有的状态 :
         无 . 不可变值对象 .

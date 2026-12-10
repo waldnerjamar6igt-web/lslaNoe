@@ -16,12 +16,11 @@ import java.util.Set;
     而"存活性"必须独立于"身份归属"才能作为无引用 chunk 的判据 .
 */
 /* 持有的数据 :
-    1. dataSource : 数据库连接来源 .
-    2. repoId : 本组件所属的 Repo 的 id . **在构造时注入 , 不出现在任何方法签名里** ,
-       使得本组件的所有查询天然限定在本 Repo 的作用域内 .
-       这正是原话所要求的 : "每个Repo只能管理和维护 自身的 chunk仓库 , 无法察觉到其他repo的chunk仓库 ,
-       所以在设计数据库的时 , 应当把 repoId作为 主键" .
-       由于一个 Repo 会有多行 , 实现为**含 repo_id 的复合主键** .
+    数据库连接来源 , 以及本组件所属的 Repo 的 id .
+    repoId **在构造时注入 , 不出现在任何方法签名里** , 使得本组件的所有查询天然限定在本 Repo 的作用域内 .
+    这正是原话所要求的 : "每个Repo只能和管理维护 自身的 chunk仓库 , 无法察觉到其他repo的chunk仓库 ,
+    所以在设计数据库的时 , 应当把 repoId作为 主键" .
+    由于一个 Repo 会有多行 , 实现为**含 repo_id 的复合主键** .
 */
 /* 拥有的状态 :
     无 . 本组件不持有任何缓存 , 它每次都直接读写数据库 .
@@ -37,7 +36,10 @@ import java.util.Set;
 */
 final class ChunkCacheInDB {
 
+    /* 数据库连接来源 . */
     private final DataSource dataSource;
+
+    /* 本组件所属的 Repo 的 id . 表以含 repo_id 的复合主键分区 , 使查询天然限定在本 Repo 的作用域内 . */
     private final Long repoId;
 
     /* 职责实现 :

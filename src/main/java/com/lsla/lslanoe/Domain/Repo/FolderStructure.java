@@ -1,8 +1,11 @@
 package com.lsla.lslanoe.Domain.Repo;
 
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /* 组件释意 :
     FolderStructure 是 Repo 的某个特定 Version 下的**文件夹结构**在内存中的实例投影 .
@@ -11,23 +14,22 @@ import java.util.Objects;
     原话 : "folderStruction : data struction is a tree , every Node is a symbol of each folder ,
     node have the folder's meta data . tree's struction and order are the folder's struction and order" .
     因此本类是一棵树 , 每个节点(即每个文件夹)各自持有自己的原文件属性 .
-    它不是不可变值对象 , 而是一个有自身状态与行为的对象 .
 */
 /* 持有的数据 :
-    1. relativePath : 该文件夹相对于备份目标根的相对路径 .
-    2. metaData : 该文件夹在备份时刻的原文件属性 , 与 File 持有同一种 FileMetaData .
-       还原时据此恢复该目录的最后修改时间与权限位 .
-    3. children : 该文件夹直属子文件夹的实例投影列表 . 每个子节点各自持有自己的 metaData ,
-       保持顺序 , 顺序即树的顺序 , 还原时据此按层次重建目录结构 .
-    保留逐层的子节点对象 , 而不是拍平成一维的路径列表 , 是因为原话要求每个节点都持有自己的
-    metaData , 且 "tree's struction and order are the folder's struction and order" .
+    一 , 该文件夹在备份时刻的原文件属性
+        即这个目录本身是什么样 : 最后修改时间 , POSIX 权限位 , 属主与属组 .
+
+    二 , 该文件夹在目录树中的位置与层次
+        即这个目录叫什么 , 下面挂着哪些子目录 .
+        原话 : "tree's struction and order are the folder's struction and order" .
+        保留逐层的子节点对象 , 而不是拍平成一维的路径列表 , 是因为每个节点都必须持有自己的 metaData .
 */
 /* 拥有的状态 :
     无 .
 */
 /* 职责和边界 :
     职责 :
-    1. 为 Version 的还原提供文件夹结构与各文件夹的 metaData ,
+    1. 为 Version 的还原提供文件夹结构与各文件夹的原文件属性 ,
        使 Version 能够重建出与备份时刻一致的目录形态 .
     2. 承载目录的层次与顺序 , 供 Version 按层次重建目录 .
     边界 :
@@ -39,8 +41,22 @@ import java.util.Objects;
 */
 public class FolderStructure {
 
+    /* 该文件夹相对于备份目标根的相对路径 . */
     private final Path relativePath;
-    private final FileMetaData metaData;
+
+    /* 该文件夹在备份时刻的最后修改时间 . 还原时据此恢复 . */
+    private final Instant lastModifiedTime;
+
+    /* 该文件夹的 POSIX 权限位 . 还原时据此恢复 . 不支持 POSIX 时为空集 . */
+    private final Set<PosixFilePermission> permissions;
+
+    /* 该文件夹在备份时刻的属主用户名 . 不支持属主的系统上为 null . */
+    private final String owner;
+
+    /* 该文件夹在备份时刻的属组组名 . 不支持属组的系统上为 null . */
+    private final String group;
+
+    /* 该文件夹直属子文件夹的实例投影列表 . 保持顺序 , 顺序即树的顺序 . 每个子节点各自持有自己的原文件属性 . */
     private final List<FolderStructure> children;
 
     /* 职责实现 :
@@ -50,11 +66,16 @@ public class FolderStructure {
         输入该文件夹的相对路径 , 原文件属性 , 直属子文件夹的实例投影列表 .
     */
     /* 接口职责 :
-        建立本文件夹的结构依据 , 使 Version 得以按层次重建目录并恢复各目录的 metaData .
+        建立本文件夹的结构依据 , 使 Version 得以按层次重建目录并恢复各目录的原文件属性 .
     */
-    public FolderStructure(Path relativePath, FileMetaData metaData, List<FolderStructure> children) {
+    public FolderStructure(Path relativePath, Instant lastModifiedTime,
+            Set<PosixFilePermission> permissions, String owner, String group,
+            List<FolderStructure> children) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
-        this.metaData = Objects.requireNonNull(metaData, "metaData");
+        this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
+        this.permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
+        this.owner = owner;
+        this.group = group;
         this.children = List.copyOf(children);
     }
 
@@ -62,17 +83,29 @@ public class FolderStructure {
         return relativePath;
     }
 
+    public Instant getLastModifiedTime() {
+        return lastModifiedTime;
+    }
+
     /* 职责实现 :
-        暴露该文件夹在备份时刻的原文件属性 .
+        暴露该文件夹的 POSIX 权限位 .
     */
     /* 接口释意 :
-        无输入 , 输出原文件属性 .
+        无输入 , 输出权限位集合的只读视图 .
     */
     /* 接口职责 :
-        供 Version 在还原时恢复该目录的最后修改时间与权限位 .
+        供 Version 在还原时恢复权限 .
     */
-    public FileMetaData getMetaData() {
-        return metaData;
+    public Set<PosixFilePermission> getPermissions() {
+        return permissions;
+    }
+
+    public String getOwner() {
+        return owner;
+    }
+
+    public String getGroup() {
+        return group;
     }
 
     /* 职责实现 :

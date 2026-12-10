@@ -8,8 +8,7 @@ package com.lsla.lslanoe.Domain.Repo;
     直接调用 autoRepoMaintainer 立即执行一次 自动维护" .
 */
 /* 持有的数据 :
-    1. repoId : 抛出异常时所属的 Repo 的 id .
-    2. message : 异常描述 .
+    抛出异常时所属的 Repo 的 id , 以及异常描述 .
 */
 /* 拥有的状态 :
     无 .
@@ -20,6 +19,7 @@ package com.lsla.lslanoe.Domain.Repo;
 */
 public class BackupPathUnreachableException extends RuntimeException {
 
+    /* 抛出异常时所属的 Repo 的 id . 让接收方能够定位是哪个 Repo 遇到了路径失效 . */
     private final Long repoId;
 
     /* 职责实现 :

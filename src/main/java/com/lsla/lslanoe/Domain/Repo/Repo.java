@@ -11,25 +11,25 @@ import java.util.Objects;
     需要在内存中持续存在 , 直到 整个软件 在 用户要求 下 对 其影射的 目标目录 彻底停止维护(删除) , Repo才进行销毁 .
 */
 /* 持有的数据 :
-    要备份的目标仓库的路径 .
-    懒持有 Version 备份产生的历史 Version
-    (因为性能考虑 , 故将Version拆分为Repo的子组件 , 在语言和思维逻辑上Version依然为Repo的一部分 ,
-    但是在代码上做了拆分(lazyLoad), Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
-    对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁) .
-    在文件系统中其对应的chunk仓库的所有者
+    一 , 自身的身份与目标
+        即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 .
+        原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
 
-    1. repoId : 本 Repo 的 id . 由 Repository 分配 . 它同时也是本 Repo 在备份库中的目录名 ,
-       也是 chunk 引用关系表中用于区分各 Repo 的组成部分 .
-    2. targetPath : 要备份的目标本体路径 .
-    3. repoType : 本 Repo 的目标形态 . 原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
-       目录型与文件型在扫描方式与还原输出形态上不同 .
-    4. chunkRepoPath : 本 Repo 的 chunk 仓库路径 , 即 备份库/<repoId>/chunks/ . 本 Repo 是它的所有者 ,
-       同一个 Repo 的所有版本共用这一个 chunk 仓库 .
-    5. chunkSupport : 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
-       其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo .
-    6. repository : 持久化抽象层 . 本 Repo 借它产生 version , 维护 version , 以及读写自身在数据库中的数据 ,
-       使 lazyLoad 能够自行从数据库中实例化指定版本 .
-    7. loadedVersion : 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
+    二 , 在文件系统中其对应的 chunk 仓库的所有者身份
+        即本 Repo 的 chunk 仓库在哪 , 以及通往 chunk 机制的门面 .
+        原话 : "在文件系统中其对应的chunk仓库的所有者" ;
+               "one repo's all version use one same chunkRepo" .
+        同一个 Repo 的所有版本共用这一个 chunk 仓库 .
+
+    三 , 懒持有 Version 备份产生的历史 Version
+        (因为性能考虑 , 故将Version拆分为Repo的子组件 , 在语言和思维逻辑上Version依然为Repo的一部分 ,
+        但是在代码上做了拆分(lazyLoad), Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
+        对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁) .
+        即当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
+
+    四 , 通往持久化数据的通道
+        即产生 version , 维护 version , 读写自身数据所依赖的持久化抽象层 .
+        原话 : "实例化Repo可以读写 自身及自身的历史Version在数据库中的数据" .
 */
 /* 拥有的状态 :
     isAbnormal : 如果为 true , 则表明 Repo的要备份的目标路径失效了 (无法找到或者无法访问) , 如果为 false 则表明目标路径可以访问 , 可以正常备份 .
@@ -70,15 +70,30 @@ public class Repo {
         FILE
     }
 
+    /* 本 Repo 的 id . 由 Repository 分配 . 它同时也是本 Repo 在备份库中的目录名 ,
+       也是 chunk 引用关系表中用于区分各 Repo 的组成部分 . */
     private final Long repoId;
+
+    /* 要备份的目标本体路径 . */
     private final Path targetPath;
+
+    /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 . */
     private final RepoType repoType;
+
+    /* 本 Repo 的 chunk 仓库路径 , 即 备份库/<repoId>/chunks/ . 本 Repo 是它的所有者 . */
     private final Path chunkRepoPath;
+
+    /* 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
+       其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo . */
     private final RepoChunkSupport chunkSupport;
+
+    /* 持久化抽象层 . 本 Repo 借它产生 version , 维护 version , 以及读写自身在数据库中的数据 . */
     private final Repository repository;
 
+    /* 目标路径是否失效 . 为 true 时表明无法找到或无法访问 , 不可备份 . */
     boolean isAbnormal ;
 
+    /* 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 . */
     private Version loadedVersion;
 
     /* 职责实现 :

@@ -10,8 +10,7 @@ import java.util.List;
     一切对Repo生命周期的重大操作都必须经过RepoManageEngine进行
 */
 /* 拥有的数据 :
-    所有Repo的 内存 实例 .
-    1. repos : 以 repoId 为索引的 Repo 实例表 . 软件运行期间这些实例持续存在 .
+    所有Repo的 内存 实例 . 软件运行期间这些实例持续存在 .
 */
 /* 拥有的状态 :
     无 .
@@ -31,9 +30,10 @@ import java.util.List;
 */
 public class RepoManageEngine {
 
+    /* 持久化抽象层 . 本引擎的一切持久化动作都经由它 . */
     private final Repository repository;
 
-    /* 持有的数据 : 以 repoId 为索引的 Repo 实例表 . */
+    /* 以 repoId 为索引的 Repo 实例表 . */
     private final java.util.Map<Long, Repo> repos = new java.util.concurrent.ConcurrentHashMap<>();
 
     /* 职责实现 :
