@@ -1,0 +1,140 @@
+package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.util.Map;
+import java.util.Set;
+
+/* 组件释意 :
+    chunk 引用关系表组件 .
+    它是 Repo 的实现子组件 , **只能被 Repo 调用 , 不允许其他组件调用** .
+    它持久化 chunk 的两条引用关系 :
+        表1  chunk_ref_version : 哪个版本需要这个 chunk . 这张表是"chunk 是否还有用"的唯一权威判据 .
+        表2  chunk_ref_file    : 这个 chunk 属于哪个内部文件身份 . 这张表是内存缓存的权威来源 .
+    原话 : "DB "cache in DB" : only one table : chunkHash - intnlFileId - versionId , n : n : n . no same Line" .
+    原话描述的是"缓存表"这一族 , 这里落成两张表 , 因为两者承载的是语义不同的两条 n : n 关系 ,
+    而"存活性"必须独立于"身份归属"才能作为无引用 chunk 的判据 .
+*/
+/* 持有的数据 :
+    1. dataSource : 数据库连接来源 .
+    2. repoId : 本组件所属的 Repo 的 id . **在构造时注入 , 不出现在任何方法签名里** ,
+       使得本组件的所有查询天然限定在本 Repo 的作用域内 .
+       这正是原话所要求的 : "每个Repo只能管理和维护 自身的 chunk仓库 , 无法察觉到其他repo的chunk仓库 ,
+       所以在设计数据库的时 , 应当把 repoId作为 主键" .
+       由于一个 Repo 会有多行 , 实现为**含 repo_id 的复合主键** .
+*/
+/* 拥有的状态 :
+    无 . 本组件不持有任何缓存 , 它每次都直接读写数据库 .
+*/
+/* 职责和边界 :
+    1. 登记 chunk 与版本之间的引用关系 ( 表1 ) .
+    2. 登记 chunk 与内部文件身份之间的引用关系 ( 表2 ) .
+    3. 删除某个版本时 , 按有序规则级联清理 : 先删表1 中该版本的行 ,
+       凡因此失去全部引用的 chunk , 其表2 的行也被一并删除 . 详见 removeVersion 的接口职责 .
+    4. 提供本 Repo 存活 chunk 的全集 ( 表1 去重 ) , 供物理清理使用 .
+    5. 边界 : 不分配 id , 不触碰文件系统 , 不认识 Version , 不认识 Repo .
+    6. 边界 : 不负责物理 chunk 文件的删除 , 那是 ChunkRepo 的职责 . 本组件只维护"引用关系" .
+*/
+final class ChunkCacheInDB {
+
+    private final DataSource dataSource;
+    private final Long repoId;
+
+    /* 职责实现 :
+        构造一个 chunk 引用表组件 , 指定其所属的 Repo 与数据库连接来源 .
+    */
+    /* 接口释意 :
+        输入本组件所属的 repoId 与数据源 .
+    */
+    /* 接口职责 :
+        把"本组件只服务于一个 Repo"这一约束固化在构造期 , 而非依赖调用方每次传参 .
+    */
+    ChunkCacheInDB(DataSource dataSource, Long repoId) {
+        this.dataSource = dataSource;
+        this.repoId = repoId;
+    }
+
+    /* 职责实现 :
+        登记"某个版本需要某个 chunk" .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希与版本 id .
+    */
+    /* 接口职责 :
+        维护表1 . 该表是 chunk 存活的唯一权威来源 , 备份与删除版本时都必须先维护它 .
+    */
+    void writeInVersionChunk(String chunkHash, Long versionId) throws SQLException {
+        throw new UnsupportedOperationException("表1 写入实现待补");
+    }
+
+    /* 职责实现 :
+        登记"某个 chunk 属于某个内部文件身份" .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希与内部文件身份 id .
+    */
+    /* 接口职责 :
+        维护表2 . 表2 是内存缓存 chunkCacheInRAM 的权威来源 .
+    */
+    void writeInFileChunk(String chunkHash, Long intnlFileId) throws SQLException {
+        throw new UnsupportedOperationException("表2 写入实现待补");
+    }
+
+    /* 职责实现 :
+        删除某个版本 , 并按有序规则级联清理 .
+        原话 : "删除Version的时候顺便删除 这张表里面 命中 versionId的那部分 ,
+        如果有的chunkHash因此而消失了 , 那么顺手删除 chunkHash-intnlFileId里面的 那个chunkHash ,
+        因为第一张表 已经表明 没有 哪个历史版本需要那个chunkHash和对应的chunk文件了" .
+    */
+    /* 接口释意 :
+        输入要删除的版本 id .
+    */
+    /* 接口职责 :
+        第一步删掉表1 中命中该 versionId 的全部行 ;
+        第二步收集被删行的 chunk 哈希 ;
+        第三步对每个哈希判断它在**本 Repo 范围内**是否还存在表1 引用 ,
+        若已不存在 , 说明该 chunk 再无任何版本需要 , 随之删除它在表2 中的行 .
+        被其他版本共享的 chunk 其表2 行保持不动 , 这是跨版本去重能够成立的前提 .
+        物理 chunk 文件的删除不在本组件职责内 , 由 ChunkRepo 依据表1 的存活集合另行执行 .
+    */
+    void removeVersion(Long versionId) throws SQLException {
+        throw new UnsupportedOperationException("级联清理实现待补");
+    }
+
+    /* 职责实现 :
+        取得本 Repo 存活 chunk 的全集 .
+    */
+    /* 接口释意 :
+        无输入 , 输出本 Repo 全部仍被版本引用的 chunk 哈希集合 .
+    */
+    /* 接口职责 :
+        为物理清理提供存活基准 . 只有不在此集合中的 chunk 才允许被删除 .
+    */
+    Set<String> listLiveChunkHashes() throws SQLException {
+        throw new UnsupportedOperationException("存活集合查询实现待补");
+    }
+
+    /* 职责实现 :
+        取得某个 chunk 在本 Repo 内的全部内部文件身份 .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希 , 输出引用它的内部文件身份集合 .
+    */
+    /* 接口职责 :
+        供内存缓存与投票环节对照 , 保证内存与表2 一致 .
+    */
+    Set<Long> listIntnlFileIds(String chunkHash) throws SQLException {
+        throw new UnsupportedOperationException("身份查询实现待补");
+    }
+
+    /* 职责实现 :
+        取得表2 的全量内容 , 供内存缓存对齐 .
+    */
+    /* 接口释意 :
+        无输入 , 输出本 Repo 全部"chunk 哈希 -> 内部文件身份集合"的引用对 .
+    */
+    Map<String, Set<Long>> listAllFileRefs() throws SQLException {
+        throw new UnsupportedOperationException("表2 全量查询实现待补");
+    }
+
+}

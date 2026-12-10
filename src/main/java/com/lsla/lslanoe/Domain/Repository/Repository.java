@@ -1,0 +1,178 @@
+package com.lsla.lslanoe.Domain.Repository;
+
+import com.lsla.lslanoe.Domain.Repo.Repo;
+import com.lsla.lslanoe.Domain.Repo.Version;
+
+import java.nio.file.Path;
+import java.util.List;
+
+/* 组件释意 :
+    repository 组件 , 是操作关系型数据库的抽象层 .
+    原话 : "repository组件 是操作关系型数据库的抽象层 , 职责是 在repo和version创建时候 ,
+    先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构) ,
+    在软件启动时 从数据库中获取repo , 在 需要还原时 从数据库中 获得version(主要是文件结构和文件meta data) ,
+    提供repo和version的刷新一致性接口 用以维持当前运行时repo 和version 的数据和状态 与 数据库中的状态一致 ,
+    对于 autoBackUper 提供储存 每个repo的自动备份间隔时间 和 刷新一致性 .
+    设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 .
+    由repo和version运行时对象 管理 其目标路径文件和历史版本文件 ." .
+*/
+/* 持有的数据 :
+    本组件自身不持有业务数据 , 只持有数据库连接等基础设施 . 业务数据在数据库中 .
+*/
+/* 拥有的状态 :
+    无 ( 除数据库自身状态外 , 本组件不维护任何运行时业务状态 ) .
+*/
+/* 职责和边界 :
+    1. 在 repo 与 version 创建时分配 Id 与相应的存储结构 .
+    2. 在软件启动时从数据库中获取全部 repo .
+    3. 在需要还原时从数据库中获得 version ( 主要是文件夹结构 , 文件metaData 与 chunk顺序表 ) .
+    4. 提供 repo 与 version 的刷新一致性接口 .
+    5. 为 autoBackUper 储存每个 repo 的自动备份间隔时间并提供刷新一致性 .
+    边界 :
+    1. 只管可以被字段化的部分 ( repoId , versionId , 文件夹结构 , 文件和文件夹的 metaData ,
+       路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
+    2. 不管理目标路径文件和历史版本文件 — 那是 Repo 与 Version 运行时对象的职责 .
+    3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
+    4. 不操作 chunk 引用关系表 — 那是 Repo 的子组件 ChunkCacheInDB 的职责 .
+    5. 不负责系统日志 .
+*/
+public interface Repository {
+
+    /* 职责实现 :
+        实现Repository承诺的 在 repo 创建时 , 先在数据库中创建对象(实际上就是分配Id和相应的存储结构) .
+    */
+    /* 接口释意 :
+        输入备份目标本体路径 .
+    */
+    /* 接口职责 :
+        为新 repo 分配 repoId , 在备份库中建立以其命名的专属文件夹 ,
+        构造出持有该 id 与目标路径的 Repo 并返回 .
+        原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
+        将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
+        将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .
+    */
+    Repo generateRepo(Path targetPath);
+
+    /* 职责实现 :
+        实现Repository承诺的 在 version 创建时 , 先在数据库中创建对象(实际上就是分配Id和相应的存储结构) .
+    */
+    /* 接口释意 :
+        输入所属的 repoId .
+    */
+    /* 接口职责 :
+        为新 version 分配 versionId , 传出**已经分配Id但还未初始化**的 Version 对象 ,
+        其数据本体目录为 备份库/<repoId>/<versionId>/ .
+    */
+    Version generateVersion(Long repoId);
+
+    /* 职责实现 :
+        实现Repository承诺的 在软件启动时从数据库中获取repo .
+    */
+    /* 接口释意 :
+        无输入 , 输出数据库中的全部 repo .
+    */
+    /* 接口职责 :
+        每个返回的 repo 都是系统所管理的某一个 repo 的独立投影 , 而不是全部 repo 的汇总 .
+    */
+    List<Repo> loadRepos();
+
+    /* 职责实现 :
+        实现Repository承诺的 在需要还原时从数据库中获得version .
+    */
+    /* 接口释意 :
+        输入所属 repoId 与要获取的 versionId .
+    */
+    /* 接口职责 :
+        取出该 version 的文件夹结构 , 每个文件的 metaData 与 chunk 顺序表 ,
+        填充进 Version 实例并返回 , 使其在内存中具备还原能力 .
+    */
+    Version loadVersion(Long repoId, Long versionId);
+
+    /* 职责实现 :
+        实现Repository承诺的 提供repo和version的刷新一致性接口 .
+    */
+    /* 接口释意 :
+        输入已被 Repo.backUp() 初始化并填充的 version .
+    */
+    /* 接口职责 :
+        把该 version 的文件夹结构 , 文件 metaData 与 chunk 顺序表持久化到数据库 ,
+        使运行时状态与数据库状态保持一致 .
+    */
+    void saveVersion(Version version);
+
+    /* 职责实现 :
+        实现Repository承诺的 repo 的刷新一致性 .
+    */
+    /* 接口释意 :
+        输入运行时 repo .
+    */
+    /* 接口职责 :
+        把该 repo 的当前状态 ( 包括其路径可达状态 ) 写回数据库 , 维持运行时与数据库一致 .
+    */
+    void refreshRepo(Repo repo);
+
+    /* 职责实现 :
+        实现Repository承诺的 version 的刷新一致性 .
+    */
+    /* 接口释意 :
+        输入运行时 version .
+    */
+    /* 接口职责 :
+        把该 version 的当前内存状态写回数据库 .
+    */
+    void refreshVersion(Version version);
+
+    /* 职责实现 :
+        实现Repository承诺的 为 autoBackUper 储存每个repo的自动备份间隔时间 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        读出该 repo 的自动备份状态 ; 不存在时返回 null .
+    */
+    AutoBackupState loadAutoBackupState(Long repoId);
+
+    /* 职责实现 :
+        实现Repository承诺的 为 autoBackUper 提供自动备份状态的刷新一致性 .
+    */
+    /* 接口释意 :
+        输入运行时自动备份状态 .
+    */
+    /* 接口职责 :
+        把该自动备份状态写回数据库 .
+    */
+    void saveAutoBackupState(AutoBackupState state);
+
+    /* 职责实现 :
+        取得指定 repo 的全部版本 id .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        供上层判断某版本是否存在 , 以及统计该 repo 的版本数量 .
+    */
+    List<Long> listVersionIds(Long repoId);
+
+    /* 组件释意 :
+        自动备份状态 .
+    */
+    /* 持有的数据 :
+        1. repoId : 所属 repo .
+        2. interval : 自动备份间隔 .
+        3. lastBackupTime : 上次备份时间 .
+        4. nextBackupTime : 下次备份时间点 .
+    */
+    /* 拥有的状态 :
+        无 .
+    */
+    /* 职责和边界 :
+        1. 只承载 autoBackUper 所需的自动备份相关字段 .
+        2. 边界 : 不含 autoBackUpSwitch , 那是 autoBackUper 的运行时状态 .
+    */
+    record AutoBackupState(Long repoId, java.time.Duration interval,
+                           java.time.Instant lastBackupTime, java.time.Instant nextBackupTime) {
+    }
+
+}
