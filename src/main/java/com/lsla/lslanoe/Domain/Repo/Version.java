@@ -161,6 +161,7 @@ public class Version {
         for (File file : files) {
             reBuildFile(file, chunkRepoPath, Targetpath);
         }
+        reStoreFolderMetaData(folderStructure, Targetpath);
     }
 
     /* 职责实现 :
@@ -172,7 +173,9 @@ public class Version {
         输入文件夹结构信息与还原输出根目录 .
     */
     /* 接口职责 :
-        在输出根目录下逐层重建各个文件夹 , 并恢复各文件夹的最后修改时间 .
+        在输出根目录下逐层重建各个文件夹 .
+        此处只建结构 , 不恢复目录自身的属性 —— 目录属性留到全部文件写入完毕后再恢复 ,
+        否则只读目录会导致后续文件无法写入 .
     */
     private void reStoreFolderStruction(FolderStructure info, Path targetFilePath) throws java.io.IOException {
         if (info == null) {
@@ -180,13 +183,30 @@ public class Version {
         }
         Path dir = targetFilePath.resolve(info.getRelativePath());
         java.nio.file.Files.createDirectories(dir);
-        for (Path child : info.getChildren()) {
-            java.nio.file.Files.createDirectories(targetFilePath.resolve(child));
+        for (FolderStructure child : info.getChildren()) {
+            reStoreFolderStruction(child, targetFilePath);
         }
-        if (info.getLastModifiedTime() != null) {
-            java.nio.file.Files.setLastModifiedTime(dir,
-                    java.nio.file.attribute.FileTime.from(info.getLastModifiedTime()));
+    }
+
+    /* 职责实现 :
+        恢复各文件夹的原文件属性 .
+    */
+    /* 接口释意 :
+        输入文件夹结构与还原输出根目录 .
+    */
+    /* 接口职责 :
+        在全部文件写入完毕之后 , 由深至浅地恢复各目录的属性 ,
+        使只读目录不会妨碍其下文件的写入 , 而最终结果与原目录一致 .
+        递归顺序为先子后己 , 即由深至浅 .
+    */
+    private void reStoreFolderMetaData(FolderStructure info, Path targetFilePath) throws java.io.IOException {
+        if (info == null) {
+            return;
         }
+        for (FolderStructure child : info.getChildren()) {
+            reStoreFolderMetaData(child, targetFilePath);
+        }
+        reStoreFileMetaData(info.getMetaData(), targetFilePath.resolve(info.getRelativePath()));
     }
 
     /* 职责实现 :
@@ -197,8 +217,9 @@ public class Version {
         输入文件版本信息 , chunk 仓库路径 , 还原输出根目录 .
     */
     /* 接口职责 :
-        依文件版本信息中的 chunk 顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
-        写入输出根目录下该文件版本信息所记录的相对路径处 .
+        第一步依该文件记录的 chunk 顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
+        写入输出根目录下该文件所记录的相对路径处 ;
+        第二步恢复该文件在备份时刻的原文件属性 , 使还原结果在属性上与原文件一致 .
     */
     private void reBuildFile(File file, Path chunkRepoPath, Path rootPath)
             throws java.io.IOException {
@@ -208,6 +229,35 @@ public class Version {
             for (String chunkHash : file.getChunkHashList()) {
                 out.write(java.nio.file.Files.readAllBytes(
                         chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
+            }
+        }
+        reStoreFileMetaData(file.getMetaData(), target);
+    }
+
+    /* 职责实现 :
+        恢复单个文件的原文件属性 .
+    */
+    /* 接口释意 :
+        输入该文件的原文件属性与它在还原输出中的实际路径 .
+    */
+    /* 接口职责 :
+        恢复最后修改时间 , POSIX 权限位与属主属组 .
+        属主属组需要文件系统权限 , 恢复失败时不影响还原的其余部分 ;
+        权限位在不支持 POSIX 权限的系统上为空集 , 此时跳过 .
+    */
+    private void reStoreFileMetaData(FileMetaData metaData, Path target) throws java.io.IOException {
+        if (metaData == null) {
+            return;
+        }
+        if (metaData.lastModifiedTime() != null) {
+            java.nio.file.Files.setLastModifiedTime(target,
+                    java.nio.file.attribute.FileTime.from(metaData.lastModifiedTime()));
+        }
+        if (!metaData.permissions().isEmpty()) {
+            try {
+                java.nio.file.Files.setPosixFilePermissions(target, metaData.permissions());
+            } catch (java.io.IOException | UnsupportedOperationException e) {
+                /* 权限恢复失败不影响还原的其余部分 . */
             }
         }
     }

@@ -268,10 +268,24 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 - **原话依据**："combine the fileMetaDatas and chunkOdrLists together as FileVersionInfos . FileVersionInfo have other infos : 1. sfcFileId : auto create 2. intnlFileId : NULL keep just now . 3. versionId : = folder versionId" / "fileVersionInfos alse restore thie file's relative path of the folder , so can we put the file in the right place ."
 - **定位**：Repo 的特定 Version 下，众多文件中的**单个**文件在内存中的实例投影。是 `Version` 的子组件，被 `Version` 调用以实现整体的版本还原。
-- **持有数据**：`relativePath`、`size`、`lastModifiedTime`、`chunkHashList: List<String>`、`chunkRefs`、`sfcFileId`、`intnlFileId`、`versionId`。
-  - **`chunkRefs`** —— 该文件所引用的 chunk 的**引用信息**（哈希）。刻意不持有 chunk 的字节内容：单靠 `File` 无法独自维护 chunk，因为 chunk 存放在 Repo 的 chunk 仓库中，由 chunk 仓库负责落盘与清理。
+- **持有数据**（按性质分三类）：
+  1. **原文件属性** —— `metaData: FileMetaData`（见 §5.6a）
+  2. **备份产生的还原依据** —— `relativePath`、`chunkHashList: List<String>`、`chunkRefs`
+     - **`chunkRefs`** —— 该文件所引用的 chunk 的**引用信息**（哈希）。刻意不持有 chunk 的字节内容：单靠 `File` 无法独自维护 chunk，因为 chunk 存放在 Repo 的 chunk 仓库中，由 chunk 仓库负责落盘与清理。
+  3. **本软件赋予的身份** —— `sfcFileId`、`intnlFileId`、`versionId`
 - **拥有的状态**：`intnlFileId` 是否已确定（由 `asFileIntnlFile()` 确立，或由投票机制回填）。
-- **边界**：不触碰 chunk 仓库、不读写 chunk 字节；不读写数据库；不认识 `Repo`；不做扫描、切分、投票、id 分配。
+- **边界**：不触碰 chunk 仓库、不读写 chunk 字节；不触碰文件系统（属性由采集方读入、由 Version 恢复）；不读写数据库；不认识 `Repo`；不做扫描、切分、投票、id 分配。
+
+### 5.6a `FileMetaData`（原文件属性）
+
+- **原话依据**："fileMetaDatas : a list . every Node 'fileMetaData' contains the meta data of each file in target folder ."
+- **定位**：把"这个文件本身是什么样"集中在一处，与 File 持有的另两类性质不同的数据分开。三类数据回答三个不同的问题：属性 —— 原本是什么样；产物 —— 内容存在哪里；身份 —— 是不是某个已有文件的演进。
+- **持有数据**：`size`、`lastModifiedTime`、`permissions`（POSIX 权限位）、`owner`、`group`。
+- **边界**：不含 chunk 信息、不含身份 id、不含相对路径；不做文件系统操作；不做字段取舍，一律如实记录。
+- **不可变值对象**（record）。
+
+> **不采集的字段**：创建时间（Linux ext4 不记录，读出不可靠）、最后访问时间（读取文件本身即改变它）、隐藏标记（Linux 上可由文件名推得）。
+> **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
 - **接口**：`asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`hasIntnlFileId()`。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
@@ -280,8 +294,9 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 - **原话依据**："let folderStruction infos as folderVersionStructionInfos" / "function reStoreFolderStruction(folderVersionStructionInfo,targetFilePath) reBuild folderStruction below targetFilePath . Using version folder struction info , restore every folder's meta data and the whole folder's struction ."
 - **定位**：与 `File` 同理，是 `Version` 的子组件，被 `Version` 调用以实现整体的版本还原。
-- **持有数据**：`relativePath`、`lastModifiedTime`、`children`（直属子文件夹）、`files`（直属文件）。保持逐层的直属子节点，而非拍平成一维列表 —— 因为原话要求"tree's struction and order are the folder's struction and order"。
-- **边界**：不触碰文件系统（不建目录、不写文件，实际重建由 `Version` 执行）；不读写数据库；不认识 `Repo`；不涉及 chunk。
+- **持有数据**：`relativePath`、`metaData: FileMetaData`（该目录自身的原文件属性）、`children: List<FolderStructure>`（直属子文件夹的**实例投影**）。
+  - 保持逐层的子节点**对象**而非拍平成一维路径列表 —— 因为原话要求"every Node is a symbol of each folder , **node have the folder's meta data**"，每个节点必须持有自己的 metaData。
+- **边界**：不触碰文件系统（不建目录、不写文件，实际重建由 `Version` 执行）；不读写数据库；不认识 `Repo`；不涉及 chunk；不含文件（文件由 `Version` 与 `File` 承载，还原时按相对路径对齐）。
 
 ### 5.7 `IntnlFileIdVoter`（内部文件身份投票器）
 
