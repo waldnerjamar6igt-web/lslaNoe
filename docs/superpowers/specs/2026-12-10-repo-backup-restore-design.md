@@ -287,9 +287,9 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
 - **接口**：
   - `asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`
-  - **`outPutFileToPath(Path path, byte[] content)`** —— 把自身内容输出到指定路径。**不依赖 Version 的文件夹结构**，只管输出到可达路径下。
-  - **`outPutFileToFolder(Path folderPath, byte[] content)`** —— 把自身内容输出到指定目录结构下的它自己的位置。**前置条件**：该版本的文件夹结构必须已被输出且能被找到，否则报错。因为落位完全依赖 `relativePath`，整体结构不存在则无处安放。
-  - 内容字节由调用方（`Version`）从 chunk 仓库读出后传入 —— chunk 仓库由 `Repo` 掌握，`File` 不直接触碰。
+  - **`outPutFileToPath(Path path, Path chunkRepoPath)`** —— 把自身内容输出到指定路径。**不依赖 Version 的文件夹结构**，只管输出到可达路径下。
+  - **`outPutFileToFolder(Path folderPath, Path chunkRepoPath)`** —— 把自身内容输出到指定目录结构下的它自己的位置。**前置条件**：该版本的文件夹结构必须已被输出且能被找到，否则报错。因为落位完全依赖 `relativePath`，整体结构不存在则无处安放。
+  - 两个接口都需要 `chunkRepoPath`：输出的内容全靠 chunk 还原，`File` 自行依 chunk 哈希顺序表从 chunk 仓库读出并拼接。chunk 仓库由 `Repo` 持有，`File` 只是被告知它在哪里。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
 

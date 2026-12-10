@@ -28,8 +28,8 @@ import java.util.Objects;
     还原依靠的是内存中的Version的 metaData , 文件结构 和 chunkHash顺序表" .
 */
 /* 拥有的状态 :
-    1. initialized : 本版本是否已经被 Repo.backUp() 初始化并填充过数据 .
-       未初始化的版本不得参与还原 .
+    初始化是否完成 . 未初始化的版本不得参与还原 .
+    它由 Repo.backUp() 的填充或从数据库加载时确立 .
 */
 /* 职责和边界 :
     作为Version的懒加载组件 , 维护Version自身(必须由Repo创建 , Version可以维护自己,包括删除) .
@@ -39,9 +39,11 @@ import java.util.Objects;
     边界 :
     1. 只使用内存中已加载的元信息完成还原 , 还原过程中不回查数据库 .
     2. 只读自己的 chunk 仓库 , 只写输出目录 , 不触碰备份目标路径 .
-    3. **还原的调用必须经由其所有者 Repo 间接完成** , 本类的还原接口不开放给外部 .
+    3. **还原的调用必须经由其所有者 Repo 间接调用** , 本类的还原接口不开放给外部 .
     4. 构造器对外可见 , 是因为 Repository 需要据此产出"已分配 id 但未初始化"或"已持有元信息"的实例 ;
        但外部不得绕过 Repo 直接使用本类做任何事 , 尤其不得直接还原 .
+    5. 输出的实质动作由子组件完成 : 目录结构由 FolderStructure 输出 , 文件由 File 输出 ,
+       本类只负责编排它们的先后次序 .
 */
 
 public class Version {
@@ -71,7 +73,7 @@ public class Version {
         输入所属 repoId , 本版本 versionId , 产生时间 .
     */
     /* 接口职责 :
-        建立版本的身份信息 . 文件夹结构与文件版本信息在此尚不存在 ,
+        建立版本的身份信息 . 文件夹结构与文件在此尚不存在 ,
         它们在备份填充或从数据库加载时才有 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime) {
@@ -84,7 +86,7 @@ public class Version {
         构造一个已持有元信息的版本对象 . 用于从数据库加载的场合 .
     */
     /* 接口释意 :
-        输入所属 repoId , 本版本 versionId , 产生时间 , 文件夹结构信息 , 文件版本信息列表 .
+        输入所属 repoId , 本版本 versionId , 产生时间 , 文件夹结构 , 文件列表 .
     */
     /* 接口职责 :
         使本版本一经构造即持有还原所需的全部元信息 , 自此处于已初始化状态 ,
@@ -136,10 +138,10 @@ public class Version {
     }
 
     /* 职责实现 :
-        状态变更 : 填充本版本的文件夹结构与文件版本信息 .
+        状态变更 : 填充本版本的文件夹结构与文件 .
     */
     /* 接口释意 :
-        输入文件夹结构信息与文件版本信息列表 .
+        输入文件夹结构与文件列表 .
     */
     /* 接口职责 :
         由 Repo.backUp() 在扫描与切分完成后调用 , 使本版本具备还原能力 .
@@ -160,8 +162,7 @@ public class Version {
         整体还原的编排 : 第一步输出本版本的文件夹结构 ;
         第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的文件夹结构中定位 ;
         第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
-        文件内容的字节由本类从 chunk 仓库读出后交给各 File 输出 ,
-        因为 chunk 仓库由 Repo 掌握 .
+        chunk 仓库路径交给各 File , 由它们自行依 chunk 哈希顺序表读出内容并写出 .
         本接口不开放给外部 , 必须经由其所有者 Repo 间接调用 ,
         以保证 chunk 仓库路径始终由所有者掌握 .
     */
@@ -176,31 +177,11 @@ public class Version {
             folderStructure.outPutFolderStructureTo(Targetpath);
         }
         for (File file : files) {
-            byte[] content = readFileContent(file, chunkRepoPath);
-            file.outPutFileToFolder(Targetpath, content);
+            file.outPutFileToFolder(Targetpath, chunkRepoPath);
         }
         if (folderStructure != null) {
             folderStructure.outPutFolderMetaData(Targetpath);
         }
-    }
-
-    /* 职责实现 :
-        读出某个文件的完整内容 .
-    */
-    /* 接口释意 :
-        输入文件 , 以及本 Repo 的 chunk 仓库路径 .
-    */
-    /* 接口职责 :
-        依该文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
-        交予该文件输出 .
-    */
-    private byte[] readFileContent(File file, Path chunkRepoPath) throws java.io.IOException {
-        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
-        for (String chunkHash : file.getChunkHashList()) {
-            buffer.write(java.nio.file.Files.readAllBytes(
-                    chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
-        }
-        return buffer.toByteArray();
     }
 
     /* 职责实现 :

@@ -38,8 +38,8 @@ import java.util.Set;
        由 Version 依次调用本类的输出接口来完成整个版本的还原 .
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
-    2. 本类不触碰 chunk 仓库 , 不读写 chunk 的字节 . 它只持有对 chunk 的引用 ,
-       实际的内容读取由 Version 依 chunk 哈希顺序表自行完成 .
+    2. 本类持有对 chunk 的引用 , 输出时依 chunk 哈希顺序表从 chunk 仓库读出内容并写出 .
+       chunk 仓库本身由 Repo 持有 , 本类只是被告知它在哪里 .
     3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
     4. 本类不读写数据库 , 不认识 Repo .
@@ -231,23 +231,21 @@ public class File {
         把本文件输出到指定的路径下 .
     */
     /* 接口释意 :
-        输入目标路径 , 该路径应当是可达的 .
+        输入目标路径 , 该路径应当是可达的 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
-        把本文件的内容依 chunk 哈希顺序表拼接后写出到目标路径 ,
-        并恢复本文件在备份时刻的原文件属性 .
+        依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
+        写出到目标路径 , 并恢复本文件在备份时刻的原文件属性 .
         本接口**不依赖 Version 的文件夹结构** , 只管输出到给定的可达路径下 .
-        文件内容的字节由调用方通过 chunk 仓库读出后交予本接口 ,
-        因为 chunk 仓库由 Repo 掌握 , 本类不直接触碰它 .
     */
-    public void outPutFileToPath(Path path, byte[] content) throws java.io.IOException {
+    public void outPutFileToPath(Path path, Path chunkRepoPath) throws java.io.IOException {
         Objects.requireNonNull(path, "path");
-        Objects.requireNonNull(content, "content");
+        Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         java.nio.file.Path parent = path.getParent();
         if (parent != null) {
             java.nio.file.Files.createDirectories(parent);
         }
-        java.nio.file.Files.write(path, content);
+        java.nio.file.Files.write(path, readContent(chunkRepoPath));
         reStoreMetaData(path);
     }
 
@@ -255,25 +253,42 @@ public class File {
         把本文件输出到指定目录结构下的它自己的位置 .
     */
     /* 接口释意 :
-        输入该版本文件夹结构的输出根目录 .
+        输入该版本文件夹结构的输出根目录 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
         依本文件记录的相对路径 , 在给定的文件夹结构下定位到它自己的位置并输出 .
         **前置条件** : 该版本的文件夹结构必须已经被输出 , 且能够被找到 —— 否则报错 .
         因为本文件的落位完全依赖 relativePath , 若整体文件结构尚不存在 , 则无处安放 .
-        文件内容的字节由调用方通过 chunk 仓库读出后交予本接口 ,
-        因为 chunk 仓库由 Repo 掌握 , 本类不直接触碰它 .
     */
-    public void outPutFileToFolder(Path folderPath, byte[] content) throws java.io.IOException {
+    public void outPutFileToFolder(Path folderPath, Path chunkRepoPath) throws java.io.IOException {
         Objects.requireNonNull(folderPath, "folderPath");
-        Objects.requireNonNull(content, "content");
+        Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         Path target = folderPath.resolve(relativePath);
         Path parent = target.getParent();
         if (parent == null || !java.nio.file.Files.isDirectory(parent)) {
             throw new IllegalStateException(
                     "文件夹结构尚未输出 , 无法安放文件: " + relativePath + " , 期望其所在目录: " + parent);
         }
-        outPutFileToPath(target, content);
+        outPutFileToPath(target, chunkRepoPath);
+    }
+
+    /* 职责实现 :
+        读出本文件的完整内容 .
+    */
+    /* 接口释意 :
+        输入本 Repo 的 chunk 仓库路径 .
+    */
+    /* 接口职责 :
+        依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
+        交予输出动作 .
+    */
+    private byte[] readContent(Path chunkRepoPath) throws java.io.IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        for (String chunkHash : chunkHashList) {
+            buffer.write(java.nio.file.Files.readAllBytes(
+                    chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash))));
+        }
+        return buffer.toByteArray();
     }
 
     /* 职责实现 :
