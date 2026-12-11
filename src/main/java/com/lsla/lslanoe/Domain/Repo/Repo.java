@@ -2,7 +2,7 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
 import com.lsla.lslanoe.Domain.Persistence.Repository;
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManageWindow;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 import com.lsla.lslanoe.Domain.Repo.version.Version;
 import java.nio.file.Path;
@@ -88,12 +88,17 @@ import java.util.Objects;
        不转发备份与还原动作 . 使用者取得本 Repo 的引用后 , 直接调用 backUp / restoreVersionTo 即可 .
     5. 本 Repo 的职责限于 : 调用 Version 完成备份 , 以及维护本 Repo 仓库自身的状态 .
        备份的内在过程由 Version 完成 , 本 Repo 不代为编排 .
-    6. **本 Repo 是备份窗口的开窗者与提交者** :
+    6. **本 Repo 是备份窗口的开窗者与保存者** :
        备份开始前 , 本 Repo 向 ChunkManager 开一个窗口 ,
        交给 Version.initBackUp , 再由 Version 层层传给各 File ;
-       全部文件备份完成后 , 本 Repo 把窗口交回 ChunkManager 提交 .
-       窗口提交之前 , 仓库分毫未动 ; 提交之时 , 一切原子落地 .
+       全部文件备份完成后 , 本 Repo 令 ChunkManager 保存该窗口 .
+       窗口保存之前 , 仓库分毫未动 ; 保存之时 , 一切原子落地 , 随即将窗口销毁 .
+       备份出错 , 本 Repo 令 ChunkManager 关闭该窗口 , 把一切丢弃 ,
+       否则本 Repo 的 chunk 机制将被永远占着 , 下一次备份再也开不了窗 .
        Version 与 File 自身从不直接改动仓库 .
+       原话 : "如果 备份出错 , 那么外部可以调用直接销毁window" ;
+              "这个接口的职责就是 将window写入(写入去重后的chunk文件,并且刷新缓存) ,
+               然后将window销毁" .
     7. **本 Repo 对 chunk 仓库与引用表的全部操作 , 一律经由 ChunkManager 完成** ,
        不直接接触 chunk 文件仓库 , 不直接读写 chunk 引用表 .
        原话 : "其对于 chunk文件仓库 没有写的权限" ;
@@ -105,13 +110,23 @@ import java.util.Objects;
     9. **本 Repo 实例化的同时 , 其 chunk 缓存即被加载** :
        否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
        该加载由 ChunkManager 完成 , 本 Repo 只在构造时触发它 .
-    10. **本 Repo 是备份窗口的开窗者与提交者** :
+    10. **本 Repo 是备份窗口的开窗者与保存者** :
         备份开始前 , 本 Repo 向 ChunkManager 开一个窗口 ,
         交给 Version.initBackUp , 再由 Version 层层传给各 File ;
-        全部文件备份完成后 , 本 Repo 把窗口交回 ChunkManager 提交 .
-        窗口提交之前 , 仓库分毫未动 ; 提交之时 , 一切原子落地 .
-        原话 : "chunkManageWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
-                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkManageWindow)" .
+        全部文件备份完成后 , 本 Repo 令 ChunkManager 保存该窗口 .
+        窗口保存之前 , 仓库分毫未动 ; 保存之时 , 一切原子落地 , 随即将窗口销毁 .
+        **窗口由 ChunkManager 持有 , 本 Repo 无需把窗口交回去** ,
+        保存时凭 versionId 表明"是开出它的这次备份在保存它" .
+        原话 : "chunkBackUpWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
+                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkBackUpWindow) ;
+                进行写入本次原子操作" ;
+               "因为 window已经被chunkManager持有了" ;
+               "我希望最打开window的version实例来保存 , 而不是被随便一个version保存" .
+        **窗口是防止多个来源同时触发备份的锁** :
+        窗口开着的时候 , 本 Repo 再被触发备份 , 开窗会被直接拒绝 ,
+        提示"备份正在占用缓存" .
+        原话 : "本质上就是把上面的乐观锁设计变成了 悲观拒绝锁设计" ;
+               "上面的window是直接开给 新增version备份用的 , 为的就是防止多个来源触发备份机制" .
 */
 
 
@@ -237,13 +252,14 @@ public class Repo {
             第一步经由 VersionEngine 在**数据库中**创建一个新的 Version ,
             预分配其 versionId , 该记录此时处于未初始化状态 ;
             第二步**显式加载**该 Version , 取得其实例 ;
-            第三步向 chunk 缓存组件取一次**当前时刻的缓存快照** ,
+            第三步向 chunk 管理器**开一个窗口** ,
+            窗口携带着此刻的身份识别缓存快照 ,
             它反映的是上一次备份留下的身份分布 ,
             整个备份期间不再变化 ;
-            第四步调用 Version 的 initBackUp , 把 chunk 文件系统组件与缓存快照一并传入 ,
-            由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ,
-            并产出本次备份的汇总结果 ;
-            第五步把汇总结果交给 chunk 缓存组件统一落库 , 并使内存缓存与引用表对齐 ;
+            第四步调用 Version 的 initBackUp , 把该窗口传入 ,
+            由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ;
+            第五步由本 Repo 把窗口**保存** ,
+            即令窗口中暂存的一切原子地落到 chunk 仓库与两张引用表 , 随即将窗口销毁 ;
             第六步由 VersionEngine 卸载该 Version ,
             **卸载时把本次备份产生的数据持久化到数据库** , 使其成为本 Repo 的一个历史版本 .
             原话 : "versionEngine的generateVersion(RepoId) ... 其职责是 操作数据库 ,
@@ -254,38 +270,49 @@ public class Repo {
                     .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp() ;
                     .initBackUp()不做数据库的写入 , 将Version备份产生的数据的持久化到数据库
                     由 versionEngine.unLoadVersion(repoId) 实现" .
-            **数据库写入只发生在两处** : 第一步的建记录 , 与第四步的卸载持久化 .
-            initBackUp 自身**不写数据库** , 它只在内存中完成初始化 ,
-            并把新 chunk 写入 chunk 仓库 , 产出待刷新的缓存数据 .
+            **数据库写入只发生在两处** : 第一步的建记录 , 与第六步的卸载持久化 .
+            initBackUp 自身**不写数据库 , 也不写 chunk 仓库** , 它只在内存中完成初始化 ,
+            并把新 chunk 与新身份**暂存进窗口** , 产出待刷新的缓存数据 .
             本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
             本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
+            **备份出错时 , 窗口必须被销毁** :
+            否则本 Repo 的 chunk 机制将永远被占着 , 下一次备份再也开不了窗 .
+            故本接口用 try-finally 保证 : 无论备份成功与否 ,
+            都走到"窗口要么被保存 , 要么被关闭"这一步 , 不会留下悬着的窗口 .
         */
         Long versionId = versionEngine.generateVersion(repoId);
         Version version = versionEngine.loadVersion(repoId, versionId);
         if (version == null) {
             throw new IllegalStateException("版本加载失败: repo " + repoId + " , version " + versionId);
         }
-        /* 备份开始前 , 取一次当前时刻的缓存快照 .
-           快照反映的是上一次备份留下的身份分布 , 在整个备份期间保持不变 ,
-           故各 File 并发投票的结果不受线程调度影响 .
-           快照是 record , 不可变 , 可被各 File 并发只读 . */
-        ChunkManageWindow window = chunkManager.openChunkInsertWindow(versionId);
-        Version.BackUpSummary summary;
+        /* 开窗 . 窗口由 chunk 管理器持有并监控其整个生命周期 :
+           它携带着此刻的身份识别缓存快照 ( 不可变 , 各 File 并发只读 ,
+           故并发投票的结果不受线程调度影响 ) ,
+           它同时使本次备份占住了本 Repo 的 chunk 机制 ,
+           别的备份再来开窗会被直接拒绝 , 提示"备份正在占用缓存" . */
+        ChunkBackUpWindow window = chunkManager.openBackUpWindow(versionId);
+        boolean saved = false;
         try {
-            summary = version.initBackUp(window);
+            Version.BackUpSummary summary = version.initBackUp(window);
+            /* 备份完成后 , 由本 Repo 负责保存窗口 :
+               Version 与 File 期间只在窗口里暂存 , 从未直接改动仓库 .
+               保存时 , 窗口中的一切才原子地落到 chunk 仓库与两张引用表 ,
+               随即将窗口销毁 , 本 Repo 的 chunk 机制重回空闲 .
+               **窗口的保存与关闭接口只由本 Repo 调用** . */
+            chunkManager.saveWindow(versionId);
+            saved = true;
         } catch (java.io.IOException e) {
             throw new IllegalStateException("备份失败: repo " + repoId, e);
-        }
-        /* 备份完成后 , 由本 Repo 负责提交窗口 :
-           Version 与 File 期间只在窗口里暂存 , 从未直接改动仓库 .
-           提交时 , 窗口中的一切才原子地落到 chunk 仓库与两张引用表 ;
-           若期间有别的备份提交过 , 本窗口失效 , 此次备份不作数 .
-           **窗口的提交接口只由本 Repo 调用** . */
-        try {
-            chunkManager.write(window);
-        } catch (java.sql.SQLException | java.io.IOException e) {
+        } catch (java.sql.SQLException e) {
             throw new IllegalStateException("chunk 窗口提交失败: repo " + repoId, e);
+        } finally {
+            /* 备份出错时 , 窗口里的东西统统丢弃 , 仓库分毫未动 ;
+               但窗口必须让位 , 否则下一次备份无法开窗 .
+               closeWindow 是幂等的 : 窗口若已被保存 , 它什么也不做 . */
+            if (!saved) {
+                chunkManager.closeWindow();
+            }
         }
         /* 卸载该 Version : 它同时把本次备份产生的数据持久化到数据库 ,
            使其成为本 Repo 的一个历史版本 . */
@@ -373,6 +400,11 @@ public class Repo {
         */
         /* 接口职责 :
             删除自身所持有的任何数据,包括文件系统中的chunk仓库 , 并且调用Version删除历史数据和自身 . 销毁自身 .
+            **销毁时必须一并关掉本 Repo 的 chunk 管理器** :
+            它内部有一名常驻的窗口看门狗 , 若不一并关掉 ,
+            那条调度线程会一直活着 , 既拖住 JVM 的退出 , 又徒然耗着资源 .
+            即便如此 , 本 Repo 被销毁 , 其 chunk 机制也应当先回到空闲 :
+            若此刻还开着一个窗口 , 先把它关掉 .
         */
         throw new UnsupportedOperationException("Repo 移除实现待补");
     }

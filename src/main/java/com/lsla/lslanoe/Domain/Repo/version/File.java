@@ -1,6 +1,6 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManageWindow;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 
 import java.io.IOException;
@@ -46,7 +46,7 @@ import java.util.Set;
 
     四 , 备份所需的协作对象
         **本类不持有任何 chunk 部件** .
-        chunk 管理窗口 ( ChunkManageWindow ) 是在 initBackUp() 执行期间**临时借入**的 ;
+        chunk 备份窗口 ( ChunkBackUpWindow ) 是在 initBackUp() 执行期间**临时借入**的 ;
         切分与投票则是本类自身的静态方法 , 无须向外部借 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限 , 其本质上不应该 持有 真正的缓存" .
@@ -165,7 +165,7 @@ public class File {
     */
     /* 接口职责 :
         建立本文件的还原依据 . 内部身份此时尚未确定 , 待 initBackUp() 中的投票机制确立 .
-        **本构造器不接收任何 chunk 部件** : chunk 管理窗口 ,
+        **本构造器不接收任何 chunk 部件** : chunk 备份窗口 ,
         是在 initBackUp() 执行期间**临时借入**的 ,
         本文件自身不留存它们的任何引用 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
@@ -459,7 +459,7 @@ public class File {
     /* 接口释意 :
         输入待备份文件的绝对路径 . 该路径是本文件相对路径在目标根下的还原位置 ,
         即本文件自身的源文件位置 ;
-        再输入本次备份的 chunk 管理窗口 .
+        再输入本次备份的 chunk 备份窗口 .
     */
     /* 接口职责 :
         本接口几乎完成了本文件的全部初始化 , 包含三件事 :
@@ -472,14 +472,15 @@ public class File {
             未认领到者说明别的文件正巧切出了同一块 , 直接丢弃 ,
             但同样须把哈希写入 chunk 哈希顺序表 .
         二 , chunk 仓库维护 : 新出现的 chunk 在此过程中经由窗口登记 ,
-            待全部文件备份完成 , 窗口被提交时 , 才真正写入本 Repo 的 chunk 仓库 .
+            待全部文件备份完成 , 窗口被保存时 , 才真正写入本 Repo 的 chunk 仓库 .
         三 , 身份识别 : 依窗口携带的身份快照投票 , 产出本文件的内部身份 ,
             并在完成 initBackUp 之前经窗口的 cachePreFresh 预先登记 ,
             最后置为初始化完成 .
         **本接口不改写仓库** : 窗口里的一切都只是暂存 ,
-        真正落到 chunk 仓库与两张引用表 , 是窗口提交时的动作 .
-        原话 : "chunkManageWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
-                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkManageWindow)"
+        真正落到 chunk 仓库与两张引用表 , 是窗口被保存时的动作 .
+        原话 : "chunkBackUpWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
+                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkBackUpWindow) ;
+                进行写入本次原子操作"
         **本接口传入的窗口 , 使本文件得以把新 chunk 写进仓库** :
         没有它 , 本文件就只切分而不入库 , 备份无从完成 ;
         而它也是去重裁决的所在 , 没有它 , 并发切出同一块时无人负责写盘 .
@@ -490,7 +491,7 @@ public class File {
         **本接口传入的窗口只是本次备份期间的临时借用** :
         本类不持有其中任何部件 , 备份一结束 , 它们便不再与本文件有关 .
     */
-    void initBackUp(Path sourceFilePath, ChunkManageWindow window)
+    void initBackUp(Path sourceFilePath, ChunkBackUpWindow window)
             throws java.io.IOException {
         throw new UnsupportedOperationException("文件备份初始化实现待补");
     }

@@ -5,8 +5,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,30 +29,64 @@ import java.util.concurrent.ConcurrentHashMap;
 
     **它与 File 的耦合点只有一处** :
     它在 file.initBackUp() 的实现中提供**多线程新增写入安全的 chunk 新增去重机制** ,
-    具体表现为一个窗口 . 见 openChunkInsertWindow .
+    具体表现为一个窗口 . 见 openBackUpWindow .
     原话 : "其职责是 在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制"
 
     **备份不是一个动作 , 而是"开窗 → 填写 → 提交"三段** :
-        一 , **开窗** ( openChunkInsertWindow(versionId) ) :
+        一 , **开窗** ( openBackUpWindow(versionId) ) :
             给出一个"基于当前 repo 的最新 version 备份完成后的"稳定窗口 .
-            窗口携带此刻的身份识别缓存快照副本 , 以及此刻的提交标记 ;
+            窗口携带此刻的身份识别缓存快照副本 .
             窗口中的一切改动都只是暂存 , 尚未落到仓库 .
         二 , **填写** : 各 File 在 initBackUp 内部经由窗口写入新 chunk ,
             并预先登记身份 .
-        三 , **提交** ( write(window) ) :
+        三 , **提交** ( saveWindow(versionId) ) :
             全部 File 完成 initBackUp 之后 , 整个窗口成为一个完整的原子 ,
-            此时才把窗口里的一切一次性落到仓库 .
-    原话 : "提供的接口就是 .openChunkInsertWindow(versionId) . 这个接口的职责实现 就是
-            给一个已经稳定的基于当前 repo的最新version备份完成后的 chunkManageWindow 作返回值"
-    **提交时校验标记** :
-    若窗口携带的标记与本组件手中留存的标记对不上 ,
-    说明这期间有其他备份发生 , 本窗口失效 , 其一切都不会真实生效 .
-    原话 : "并且如果发现 版本标记对不上 , 那么说明这期间有其他备份发生 ,
-            那么就认为备份失效 , 此时 chunkManageWindow 的一切都不会真实生效"
-    **本组件不持有窗口的引用** :
-    它只持有窗口携带的标记的一份副本 . 窗口是被发出去的东西 , 不是被持有的东西 .
-    原话 : "给出window后 chunkManager不自己保留 chunkManageWindow的引用 ,
-            但是 chunkManageWindow会带有一个标记 , 这个标记 chunkManager 会自己留下来一份"
+            此时才把窗口里的一切一次性落到仓库 , 随即将窗口销毁 .
+    原话 : "提供的接口就是 .openBackUpWindow(versionId) . 这个接口的职责实现 就是
+            给一个已经稳定的基于当前 repo的最新version备份完成后的 chunkBackUpWindow 作返回值" ;
+           "chunkBackUpWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
+            整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkBackUpWindow) ;
+            进行写入本次原子操作"
+
+    **本组件内部持有并监控 chunk 备份窗口的整个生命周期** :
+    窗口不是"发出去就不管"的东西 , 而是由本组件看管的 .
+    本组件记住"此刻有一个窗口开着" , 于是 :
+        一 , **同时只容得下一个窗口** ;
+        二 , **窗口只能由开出它的那次备份来保存** ;
+        三 , **窗口用完即毁** , 无论是被保存还是被关闭 .
+    原话 : "我觉得不如直接 让 chunkManager内部持有和监控 chunkBackUpWindow的整个生命周期 ,
+            其对外提供 closeWindow()接口 ,如果 备份出错 , 那么外部可以调用直接销毁window ,
+            也提供saveWindow(Long versionId) ; 这里的参数传入本质是一种约定 ,
+            我希望最打开window的version实例来保存 , 而不是被随便一个version保存 .
+            因为 window已经被chunkManager持有了 , 这个接口的职责就是 将window写入
+            (写入去重后的chunk文件,并且刷新缓存) , 然后将window销毁"
+
+    **这是悲观拒绝锁 , 而非乐观锁** :
+    窗口开着的时候 , 再有人来开窗 , 直接被拒绝 , 并抛出异常 ,
+    提示"备份正在占用缓存" .
+    原话 : "外界如果 在 chunkManager已经加载了一个window的情况下 想要调用 openWindow()
+            会被直接拒绝 并且抛出异常 . 提示 备份正在占用缓存" ;
+           "本质上就是把上面的乐观锁设计变成了 悲观拒绝锁设计" .
+    **这个窗口是直接开给"新增 version 备份"用的 , 为的就是防止多个来源触发备份机制** :
+    备份的入口是 Repo.backUp() , 而 Repo 可以被多处触发 ;
+    若不加约束 , 两个备份会同时改动同一个 chunk 仓库 , 引用关系将彼此踩踏 .
+    原话 : "上面的window是直接开给 新增version备份用的 , 为的就是防止多个来源触发备份机制" .
+
+    **窗口闲置过久 , 本组件会主动销毁它** :
+    备份线程若中途夭折 , 窗口就会被永远遗弃 :
+    本 Repo 的 chunk 机制将永远被占着 , 下一次备份再也开不了窗 ,
+    而窗口本身连同它暂存的那一堆 chunk 哈希 , 也会一直留在内存里 .
+    故本组件为窗口设一名**看门狗** , 定期巡看 :
+    窗口若已长时间无人使用 , 便由本组件主动把它销毁 , 让一切归零 .
+    原话 : "chunkManager应该有设计 如果 window长时间未被关闭 , 那么其应该主动将 window销毁
+            以防止内存泄漏问题"
+    **判据是"闲置时长" , 而非"开窗时长"** :
+    备份期间各 File 持续在窗口上登记 chunk 、 查身份快照 , 窗口一直是"热"的 ,
+    无论这次备份花了多久 ;
+    只有当备份线程死掉 , 窗口被彻底遗弃时 , 它才会凉下来 .
+    这样 , 一次合法的长时间备份不会被误杀 , 而一个泄漏的窗口总会被收走 .
+    **看门狗销毁窗口 , 等同于 closeWindow** :
+    窗口中的一切都只是暂存 , 从未触及仓库 ; 销毁即丢弃 , 仓库分毫不动 .
 */
 /* 持有的数据 :
     一 , **本组件所属的 Repo 的 id** .
@@ -68,24 +100,30 @@ import java.util.concurrent.ConcurrentHashMap;
     六 , **版本引用缓存** . chunk 哈希 -> 引用它的版本 id 集合 . 表1 的内存镜像 .
     七 , **已存在于 chunk 仓库中的 chunk 哈希集合** . 以并发集合承载 ,
         使并发的"是否需要写入"判断是原子的 .
-    八 , **当前提交标记** . 用于判定某个窗口是否仍然有效 .
+    八 , **当前打开的 chunk 备份窗口** . 本组件对窗口生命周期的看管 , 全靠它 .
+        它为 null 表示此刻没有备份在占用本 Repo 的 chunk 机制 .
+    九 , **看门狗** . 一名后台巡看者 , 定期检查当前窗口是否已闲置过久 ,
+        是则主动销毁它 . 它是"窗口不会泄漏"的最后一道保障 .
 */
 /* 拥有的状态 :
     一 , 上述各集合的内容 . 随备份与清理不断增减 .
-    二 , 当前提交标记 . 每一次成功提交递增一次 ,
-        并使此前发出的一切窗口同时失效 .
-    三 , **本组件不持有任何"本次备份会话"性质的状态** :
-        备份期间的暂存数据全在窗口里 , 本组件只是窗口的发出者与提交者 .
+    二 , **当前打开的窗口** . 开窗时置入 , 窗口被保存或被关闭时清空 .
+        它是"备份正在占用缓存"这一事实的载体 .
+    三 , **本组件不持有任何"本次备份会话"性质的其他状态** :
+        备份期间的暂存数据全在窗口里 , 本组件只是窗口的持有者与看管者 .
 */
 /* 职责和边界 :
     1. 持有本 Repo 的 chunk 仓库与两张引用关系 , 并对其拥有绝对掌控权 .
     2. 在 Repo 实例化的同时把缓存从数据库读进内存 .
     3. 开窗 : 产出一个供本次备份使用的窗口 , 并交出此刻的身份识别缓存快照副本 .
-    4. 提交 : 把窗口中暂存的一切原子地落到仓库 , 落不成则分毫不动 .
-    5. 在版本删除后 , 清除该版本所占的引用 , 并扫出无头 chunk .
-    6. 新增 chunk : 把切出的块写入本 Repo 的 chunk 仓库 .
-    7. 删除 chunk : 删除本 Repo 的 chunk 仓库中指定的 chunk 文件 .
-    8. 读回 chunk 内容 , 供还原使用 .
+    4. 看管窗口 : 保证同一时刻只有一个窗口 , 并保证窗口只能由开出它的那次备份保存 .
+    5. 提交 : 把窗口中暂存的一切原子地落到仓库 , 随即将窗口销毁 .
+    6. 关闭 : 备份出错时把窗口销毁 , 仓库分毫不动 .
+    6'. **看门狗** : 定期巡看当前窗口的闲置时长 , 是则主动销毁它 .
+    7. 在版本删除后 , 清除该版本所占的引用 , 并扫出无头 chunk .
+    8. 新增 chunk : 把切出的块写入本 Repo 的 chunk 仓库 .
+    9. 删除 chunk : 删除本 Repo 的 chunk 仓库中指定的 chunk 文件 .
+    10. 读回 chunk 内容 , 供还原使用 .
     边界 :
     1. **不做 chunk 的切分 , 不做身份投票** . 二者是 File 自身的静态机制 .
     2. **不认识 Version , 不认识 File , 不认识身份** .
@@ -96,8 +134,18 @@ import java.util.concurrent.ConcurrentHashMap;
     5. **窗口才是备份期间的写入口** :
        备份期间对 chunk 的写入一律经由窗口 ,
        本组件的写接口不直接对备份过程开放 .
+    6. **本组件是窗口唯一的持有者** :
+       上层拿到的窗口引用只是"递到手里用一下" ,
+       窗口的开启 , 提交 , 销毁 , 皆由本组件裁决 .
+    7. **本组件不为窗口的泄漏兜底 , 看门狗才兜底** :
+       若上游的备份流程保证不了"失败必关闭" , 看门狗会替它兜住 .
 */
 public final class ChunkManager {
+
+    /* 窗口闲置多久会被看门狗销毁 . 默认半小时 .
+       足够宽容 : 一次长时间的备份不会因此被误杀 ;
+       也足够勤快 : 一个泄漏的窗口不会赖上太久 . */
+    static final long DEFAULT_IDLE_TIMEOUT_MILLIS = 30L * 60L * 1000L;
 
     /* 本组件所属的 Repo 的 id . 两张引用表以含 repo_id 的复合主键分区 , 使查询天然限定在本 Repo 的作用域内 . */
     private final Long repoId;
@@ -123,8 +171,17 @@ public final class ChunkManager {
     /* 已存在于本 chunk 仓库中的 chunk 哈希 . 以并发集合承载 , 使并发的"是否需要写入"判断是原子的 . */
     private final Set<String> existingChunkHashes = ConcurrentHashMap.newKeySet();
 
-    /* 当前提交标记 . 每一次成功提交递增一次 , 并使此前发出的一切窗口同时失效 . */
-    private volatile ChunkCommitMarker currentMarker = new ChunkCommitMarker(0L, null);
+    /* 当前打开的 chunk 备份窗口 . 本组件对窗口生命周期的看管全靠它 .
+       它非空即意味着"备份正在占用缓存" . */
+    private volatile ChunkBackUpWindow currentWindow;
+
+    /* 看门狗 : 一名后台巡看者 , 定期检查当前窗口是否已闲置过久 .
+       它让"备份线程夭折"不会导致窗口永远被占着 . */
+    private final ChunkWindowWatchdog watchdog;
+
+    /* 窗口的时钟来源 . 抽出来是为了让"闲置时长"可被测试替换 ,
+       而不必真的等待 . */
+    private final java.util.function.LongSupplier clock;
 
     /* 职责实现 :
         构造一个 chunk 管理器 , 指定其所属的 Repo .
@@ -137,12 +194,97 @@ public final class ChunkManager {
         路径由外部注入 , 本组件不推算它 ;
         但注入之后 , 上层便不再持有它 , 只有本组件知道 .
         引用关系表组件在此一并装配 , 二者始终同步 , 不会各自漂移 .
+        **构造之后 , 本组件没有打开任何窗口** : 窗口的开启由开窗接口独占裁决 .
     */
     public ChunkManager(Long repoId, DataSource dataSource, Path chunkRepoPath) {
+        this(repoId, dataSource, chunkRepoPath, System::currentTimeMillis);
+    }
+
+    /* 职责实现 :
+        构造一个 chunk 管理器 , 指定其所属的 Repo , 并指定它的时钟来源 .
+    */
+    /* 接口释意 :
+        输入本组件所属的 repoId , 数据库连接来源 , 本 Repo 的 chunk 仓库根路径 ,
+        以及时钟来源 .
+    */
+    /* 接口职责 :
+        供测试替换时钟 , 使"窗口闲置多久会被看门狗销毁"这一行为可被验证 ,
+        而不必真的等待 .
+        **看门狗在此一并启动** : 它是常驻的 , 与窗口无关 ,
+        窗口开时它巡看 , 窗口无时它待命 .
+    */
+    ChunkManager(Long repoId, DataSource dataSource, Path chunkRepoPath,
+            java.util.function.LongSupplier clock) {
         this.repoId = java.util.Objects.requireNonNull(repoId, "repoId");
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
         this.chunkRepoPath = java.util.Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.cacheInDB = new ChunkCacheInDB(dataSource, repoId);
+        this.clock = java.util.Objects.requireNonNull(clock, "clock");
+        this.watchdog = new ChunkWindowWatchdog(this::sweepIdleWindow, this::idleTimeoutMillis);
+        this.watchdog.start();
+    }
+
+    /* 职责实现 :
+        巡看当前窗口 : 若它已闲置过久 , 主动销毁 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        **看门狗每次巡看都会调它** .
+        它取当前窗口 , 算它的闲置时长 ;
+        超过阈值 , 便销毁该窗口 , 让本 Repo 的 chunk 机制重回空闲 ,
+        并把这一事件记进日志 .
+        原话 : "chunkManager应该有设计 如果 window长时间未被关闭 , 那么其应该主动将 window销毁
+                以防止内存泄漏问题"
+        **销毁等同于 closeWindow** : 窗口中的一切都只是暂存 ,
+        从未触及仓库 ; 销毁即丢弃 , 仓库分毫不动 .
+        **判据是闲置时长** : 备份期间窗口一直是热的 ,
+        只有被彻底遗弃的窗口才会凉下来 .
+        并发安全 : 本方法与 saveWindow / closeWindow 争用同一把锁 ,
+        故"看门狗正要销毁 , 而保存恰好到来"不会两者都成 .
+    */
+    private void sweepIdleWindow() {
+        ChunkBackUpWindow window = currentWindow;
+        if (window == null) {
+            return;
+        }
+        long idleMillis = clock.getAsLong() - window.lastActiveAtMillis();
+        if (idleMillis < idleTimeoutMillis()) {
+            return;
+        }
+        synchronized (this) {
+            /* 再次确认 : 取窗口 , 算闲置 , 再取一次窗口 .
+               若中途窗口已被保存或关闭 , currentWindow 已变 , 便不再重复销毁 . */
+            ChunkBackUpWindow current = currentWindow;
+            if (current == null || current != window) {
+                return;
+            }
+            long idleNow = clock.getAsLong() - current.lastActiveAtMillis();
+            if (idleNow < idleTimeoutMillis()) {
+                return;
+            }
+            currentWindow = null;
+            java.util.logging.Logger.getLogger(ChunkManager.class.getName())
+                    .warning("chunk 窗口闲置过久 , 已主动销毁: repo " + repoId
+                            + " , version " + current.versionId()
+                            + " , 闲置 " + idleNow + " 毫秒");
+        }
+    }
+
+    /* 职责实现 :
+        取得窗口闲置多久会被看门狗销毁 .
+    */
+    /* 接口释意 :
+        无输入 , 输出闲置阈值 ( 毫秒 ) .
+    */
+    /* 接口职责 :
+        供看门狗判断一个窗口是否已经"凉透" .
+        默认半小时 : 足够宽容 , 一次长时间的备份不会因此被误杀 ;
+        也足够勤快 , 一个泄漏的窗口不会赖上太久 .
+    */
+    long idleTimeoutMillis() {
+        return DEFAULT_IDLE_TIMEOUT_MILLIS;
     }
 
     /* 职责实现 :
@@ -180,56 +322,153 @@ public final class ChunkManager {
     }
 
     /* 职责实现 :
-        开启一个 chunk 插入窗口 .
+        开启一个 chunk 备份窗口 .
     */
     /* 接口释意 :
         输入本次备份的 versionId .
-        输出一个基于当前仓库状态的 chunk 管理窗口 .
+        输出一个基于当前仓库状态的 chunk 备份窗口 .
     */
     /* 接口职责 :
         **这是本次备份期间 , 各 File 接触 chunk 机制的唯一入口** .
         原话 : "其职责是 在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制 ,
-                提供的接口就是 .openChunkInsertWindow(versionId)"
+                提供的接口就是 .openBackUpWindow(versionId)"
         **窗口基于"当前 repo 的最新 version 备份完成后"的稳定状态** :
         它携带此刻的身份识别缓存快照副本 ,
         反映的是本次备份开始之前的身份分布 .
-        窗口同时携带此刻的提交标记 ; 本组件另留一份 ,
-        待提交时比对 , 以判定窗口是否仍然有效 .
-        **本组件不持有窗口的引用** :
-        窗口是被发出去的东西 , 不是被持有的东西 ;
-        本组件只留得住它携带的那枚标记 .
-        窗口与本组件之间是**单向**的 :
-        窗口不持有本组件 , 它只是把自己准备好的东西交出来 .
+        **本组件持有这个窗口** :
+        窗口不是发出去就不管的东西 , 本组件要监控它的整个生命周期 .
+        原话 : "我觉得不如直接 让 chunkManager内部持有和监控 chunkBackUpWindow的整个生命周期"
+        **同时只容得下一个窗口 —— 这是悲观拒绝锁** :
+        若本组件此刻已经持有一个窗口 , 说明备份正在占用缓存 ,
+        本接口**直接拒绝** , 抛出异常 , 提示"备份正在占用缓存" ,
+        绝不产生第二个窗口 .
+        原话 : "外界如果 在 chunkManager已经加载了一个window的情况下 想要调用 openWindow()
+                会被直接拒绝 并且抛出异常 . 提示 备份正在占用缓存" ;
+               "本质上就是把上面的乐观锁设计变成了 悲观拒绝锁设计" .
+        **这个窗口是直接开给"新增 version 备份"用的** ,
+        为的就是防止多个来源触发备份机制 .
+        原话 : "上面的window是直接开给 新增version备份用的 , 为的就是防止多个来源触发备份机制" .
     */
-    public ChunkManageWindow openChunkInsertWindow(Long versionId) {
-        throw new UnsupportedOperationException("chunk 插入窗口开启实现待补");
+    public synchronized ChunkBackUpWindow openBackUpWindow(Long versionId) {
+        java.util.Objects.requireNonNull(versionId, "versionId");
+        if (currentWindow != null) {
+            /* 悲观拒绝锁 : 后来的备份在此被挡下 .
+               本 Repo 的 chunk 机制同一时刻只容得下一次备份 . */
+            throw new ChunkWindowBusyException(repoId, currentWindow.versionId(), currentWindow);
+        }
+        ChunkBackUpWindow window = new ChunkBackUpWindow(
+                new ChunkCacheSnapshot(chunkToIntnlFileIds), versionId, clock);
+        currentWindow = window;
+        return window;
     }
 
     /* 职责实现 :
-        提交一个 chunk 管理窗口 , 把其中暂存的一切原子地落到仓库 .
+        提交当前打开的 chunk 备份窗口 , 把其中暂存的一切原子地落到仓库 , 随即将窗口销毁 .
     */
     /* 接口释意 :
-        输入待提交的窗口 .
+        输入要保存该窗口的 versionId .
     */
     /* 接口职责 :
         **这是备份的最后一步 , 也是唯一真正改动仓库的一步** .
-        原话 : "chunkManageWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
-                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkManageWindow) ;
+        原话 : "chunkBackUpWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后
+                整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkBackUpWindow) ;
                 进行写入本次原子操作"
-        **先校验标记** :
-        若窗口携带的标记与本组件当前留存的标记对不上 ,
-        说明在本窗口存活期间 , 有别的备份提交过 ,
-        本窗口失效 , 其一切改动都不真实生效 , 仓库分毫不动 .
-        原话 : "如果发现 版本标记对不上 , 那么说明这期间有其他备份发生 ,
-                那么就认为备份失效 , 此时 chunkManageWindow 的一切都不会真实生效"
-        **校验通过后 , 原子地落地三样东西** :
+        **本接口不收窗口** : 窗口由本组件持有 , 无需调用方再交回来 .
+        原话 : "因为 window已经被chunkManager持有了"
+        **参数 versionId 是一种约定 , 而非单纯的数据** :
+        它表明"是哪个 version 在保存这个窗口" .
+        本接口要求它与**开出该窗口的那个 version** 一致 ,
+        否则拒绝 —— 免得一个无关的 version 把别人的窗口给保存了 .
+        原话 : "这里的参数传入本质是一种约定 , 我希望最打开window的version实例来保存 ,
+                而不是被随便一个version保存"
+        **原子地落地三样东西** :
         一 , 窗口中新插入的 chunk 文件 , 写入本 Repo 的 chunk 仓库 ;
         二 , 窗口中新登记的身份 , 落入表2 , 并刷新内存镜像 ;
         三 , 窗口所涉的全部 chunk , 与本版本建立引用 , 落入表1 , 并刷新内存镜像 .
-        **落地成功后 , 提交标记递增** , 使此前发出的一切窗口同时失效 .
+        **落地成功后 , 窗口即被销毁** :
+        本组件交出对它的持有 , 本 Repo 的 chunk 机制重回空闲 ,
+        下一个备份方可开窗 .
+        原话 : "这个接口的职责就是 将window写入(写入去重后的chunk文件,并且刷新缓存) ,
+                然后将window销毁"
+        拒绝场景 :
+        一 , 此刻没有打开的窗口 —— 抛出 IllegalStateException ;
+        二 , versionId 与窗口的归属不符 —— 抛出 IllegalStateException .
     */
-    public void write(ChunkManageWindow window) throws SQLException, IOException {
-        throw new UnsupportedOperationException("窗口提交实现待补");
+    public synchronized void saveWindow(Long versionId) throws SQLException, IOException {
+        ChunkBackUpWindow window = currentWindow;
+        if (window == null) {
+            throw new IllegalStateException("当前没有打开的 chunk 窗口 , 无从保存: repo " + repoId);
+        }
+        if (!window.versionId().equals(versionId)) {
+            /* 参数即约定 : 只有开出本窗口的那次备份 , 才能保存它 . */
+            throw new IllegalStateException("chunk 窗口不属于该 version , 拒绝保存: 窗口属于 "
+                    + window.versionId() + " , 而提交者为 " + versionId);
+        }
+        /* 落地三样东西 : 新 chunk 文件 , 新身份 , 新版本引用 .
+           真正的写入待实现 ; 窗口的销毁已在下方完成 , 与写入成败无关 —
+           写坏了 , 这一批暂存的数据也是白搭 . */
+        try {
+            throw new UnsupportedOperationException("窗口提交实现待补");
+        } finally {
+            currentWindow = null;
+        }
+    }
+
+    /* 职责实现 :
+        关闭当前打开的 chunk 备份窗口 , 把它销毁 , 而不落地其中的一切 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        **备份出错时的补救** :
+        窗口里的一切都只是暂存 , 未曾触及仓库 ;
+        把它销毁 , 本 Repo 的 chunk 机制便回到从未被占用过的状态 ,
+        下一个备份方可开窗 , 而此前那次备份的一切痕迹都不复存在 .
+        原话 : "如果 备份出错 , 那么外部可以调用直接销毁window"
+        **本接口不落地任何东西** : 销毁即丢弃 , 不是回滚 , 也不是保存 .
+        **本接口是幂等的** :
+        此刻没有打开的窗口时 , 它什么也不做 , 直接返回 .
+        这是为了让它可以被安全地放进 finally 块里 ,
+        而不必由调用方先判断"窗口是否还在" .
+        这一点与 saveWindow 不同 : 后者是业务的最后一步 ,
+        窗口不在或归属不符都是调用方的错误 , 故一律拒绝 .
+    */
+    public synchronized void closeWindow() {
+        /* 销毁即丢弃 : 窗口中的一切都只是暂存 , 从未触及仓库 .
+           把它交出去 , 本 Repo 的 chunk 机制便回到从未被占用过的状态 . */
+        currentWindow = null;
+    }
+
+    /* 职责实现 :
+        取得当前打开的 chunk 备份窗口 .
+    */
+    /* 接口释意 :
+        无输入 , 输出当前窗口 ; 若此刻没有打开的窗口 , 输出 null .
+    */
+    /* 接口职责 :
+        供调用方了解"本 Repo 的 chunk 机制此刻是否正被占用" .
+        它是一扇只读的窗 , 拿它也改变不了任何东西 :
+        窗口的提交与销毁仍须经由本组件的接口 .
+    */
+    public ChunkBackUpWindow currentWindow() {
+        return currentWindow;
+    }
+
+    /* 职责实现 :
+        关闭本组件 , 使看门狗停止巡看 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        **看门狗是常驻线程** , 若不一并关掉 , 它会一直活着 ,
+        既拖住 JVM 的退出 , 又徒然耗着资源 .
+        本组件随其 Repo 一同销毁 , 故销毁时应当调用本接口 .
+        幂等 .
+    */
+    public void close() {
+        watchdog.close();
     }
 
     /* 职责实现 :
@@ -330,20 +569,6 @@ public final class ChunkManager {
     */
     public byte[] read(String chunkHash) throws IOException {
         throw new UnsupportedOperationException("chunk 读取实现待补");
-    }
-
-    /* 职责实现 :
-        取得当前提交标记 .
-    */
-    /* 接口释意 :
-        无输入 , 输出当前标记 .
-    */
-    /* 接口职责 :
-        供开窗时把标记交给窗口 .
-        窗口携带着它 , 提交时与本组件手中的这份比对 .
-    */
-    public ChunkCommitMarker currentMarker() {
-        return currentMarker;
     }
 
     /* 职责实现 :

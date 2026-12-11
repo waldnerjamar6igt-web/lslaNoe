@@ -86,7 +86,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 - `Version` 与 `Repo` 同包 `com.lsla.lslanoe.Domain.Repo`（用户原话："Version和Repo应该是位于同一个包内"）。
 - `RepoManageEngine` 在 `com.lsla.lslanoe.Domain.RepoManageEngine` 包，**无法**访问 `Domain.Repo` 的 package-private 成员。
 - `Repo.backUp()` 的签名已定，**无参数** —— Version 由 `Repo` 自行产生并管理其生命周期。
-- `Version.restoreTo(...)` 与 `Version.initBackUp(...)` 的签名已定，由 `Repo` 调用。**还原以 `ChunkManager` 组件引用为参数，备份以 `ChunkManageWindow` 为参数**（二者均非 chunk 仓库路径）—— 路径归 chunk 管理器独占，上层拿到路径就等于拿到绕过组件直接操作文件的能力。
+- `Version.restoreTo(...)` 与 `Version.initBackUp(...)` 的签名已定，由 `Repo` 调用。**还原以 `ChunkManager` 组件引用为参数，备份以 `ChunkBackUpWindow` 为参数**（二者均非 chunk 仓库路径）—— 路径归 chunk 管理器独占，上层拿到路径就等于拿到绕过组件直接操作文件的能力。
 
 ### 3.4 环境约束
 
@@ -194,7 +194,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 ### 5.2 `ChunkManager`（chunk 管理器）
 
 > 用户最新原话（2026-12-11）：
-> > "算了,我认为chunkEngine还是叫做chunkManager比较好 , 将其设计成一个 每个repo都有的一个组件对象 ,  是一个 非常底层的 , 和当前 Repo Version的 深度定制化 备份和还原机制 深度耦合在一起的 一个 技术实现 部件 . 其根本上持有整个chunk文件仓库 , 版本chunk引用表 versionId-chunkHash , file历史身份快速识别缓存 chunkHash-intnlFileId , 他对这些数据拥有绝对的掌控权限 , 对这些数据的全部更改都必须通过调用chunkManager实现 ,不可越过 . 其职责是 在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制 , 提供的接口就是 .openChunkInsertWindow(versionId) . 这个接口的职责实现 就是 给一个已经稳定的基于当前 repo的最新version备份完成后的 chunkManageWindow 作返回值 , 这个window 实现的 就是 让 file在initBackUp内部实现的时候调用 .insertChunk(chunkHash,chunkPath) , 并且在 每个file完成各自的initBackUp之前允许其在内部调用 .cachePreFresh(List<chunkHash>,intnlFileId) , 并且还提供 chunkManageWindow在被创建给出去的时候 的最新身份识别缓存的快照副本 , 提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId> . 这个chunkManageWindow 是多线程写入安全的 , 当然设计目的就是允许回滚 , 给出window后 chunkManager不自己保留 chunkManageWindow的引用 , 但是 chunkManageWindow会带有一个标记 , 这个标记 chunkManager 会自己留下来一份 , 表示在没有发生这次备份调用之前的 repo仓库 状态 , chunkManageWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后 整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkManageWindow) ; 进行写入本次原子操作 , 并且如果发现 版本标记对不上 , 那么说明这期间有其他备份发生 , 那么就认为备份失效 , 此时 chunkManageWindow 的一切都不会真实生效"
+> > "算了,我认为chunkEngine还是叫做chunkManager比较好 , 将其设计成一个 每个repo都有的一个组件对象 ,  是一个 非常底层的 , 和当前 Repo Version的 深度定制化 备份和还原机制 深度耦合在一起的 一个 技术实现 部件 . 其根本上持有整个chunk文件仓库 , 版本chunk引用表 versionId-chunkHash , file历史身份快速识别缓存 chunkHash-intnlFileId , 他对这些数据拥有绝对的掌控权限 , 对这些数据的全部更改都必须通过调用chunkManager实现 ,不可越过 . 其职责是 在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制 , 提供的接口就是 .openBackUpWindow(versionId) . 这个接口的职责实现 就是 给一个已经稳定的基于当前 repo的最新version备份完成后的 chunkBackUpWindow 作返回值 , 这个window 实现的 就是 让 file在initBackUp内部实现的时候调用 .insertChunk(chunkHash,chunkPath) , 并且在 每个file完成各自的initBackUp之前允许其在内部调用 .cachePreFresh(List<chunkHash>,intnlFileId) , 并且还提供 chunkBackUpWindow在被创建给出去的时候 的最新身份识别缓存的快照副本 , 提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId> . 这个chunkBackUpWindow 是多线程写入安全的 , 当然设计目的就是允许回滚 , 给出window后 chunkManager不自己保留 chunkBackUpWindow的引用 , 但是 chunkBackUpWindow会带有一个标记 , 这个标记 chunkManager 会自己留下来一份 , 表示在没有发生这次备份调用之前的 repo仓库 状态 , chunkBackUpWindow的 .insertChunk 和 cachePreFresh 在所有file完成initBackUp之后 整个窗口就是一个完整的原子了 , 这时候 就可以调用 chunkManager.write(chunkBackUpWindow) ; 进行写入本次原子操作 , 并且如果发现 版本标记对不上 , 那么说明这期间有其他备份发生 , 那么就认为备份失效 , 此时 chunkBackUpWindow 的一切都不会真实生效"
 
 **它是每个 Repo 各有一个的组件** —— 不是全体 Repo 共用的。这是它与 `VersionEngine`（全体 repo 共用、靠 repoId 参数隔离）的根本分歧。
 
@@ -223,13 +223,14 @@ Repo.restoreVersionTo(versionId, targetPath)
 - `ChunkCacheInDB` —— 两张引用表的实际读写组件；
 - 两张表的内存镜像（`chunkHash → Set<intnlFileId>` / `chunkHash → Set<versionId>`）；
 - 已存在 chunk 哈希的并发集合（`ConcurrentHashMap.newKeySet()`）；
-- 当前提交标记（`ChunkCommitMarker`）。
+- 当前打开的 chunk 备份窗口（`ChunkBackUpWindow`）—— 本组件对窗口生命周期的看管全靠它。
 
 **接口**：
 
 - `loadCacheFromDB()` —— 从数据库读出两张表全量，重建内存镜像。**在 Repo 实例化的同时执行**。原话："并且在软件Repo完成实例化的同时从数据库加载缓存到内存"；
-- `openChunkInsertWindow(versionId)` —— **开窗**。产出一个基于"当前 repo 的最新 version 备份完成后"稳定状态的窗口；
-- `write(window)` —— **提交**。原子地把窗口中暂存的一切落到仓库；
+- `openBackUpWindow(versionId)` —— **开窗**。产出一个基于"当前 repo 的最新 version 备份完成后"稳定状态的窗口；
+- `saveWindow(versionId)` —— **保存**。原子地把窗口中暂存的一切落到仓库，随即将窗口销毁；
+- `closeWindow()` —— **关闭**。备份出错时销毁窗口，仓库分毫不动；幂等；
 - `removeCacheFresh(versionId)` —— 清除表1 中命中该 versionId 的行。原话："参数被传入 .removeCacheFresh() 里面 , 这个接口就 进行 维护 chunkHash - versionId"；
 - `cleanHeadlessChunk()` —— 扫出无头 chunk，清掉表2 中它们的行，并删掉磁盘上对应的文件。原话："其接口应该有 .cleanHeadlessChunk(); 不需要传入参数 , 也不返回参数"；
 - `listLiveChunkHashes()` / `listAllChunkHashes()` / `listIntnlFileIds(chunkHash)`；
@@ -244,7 +245,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **备份进行期间，引用关系侧内容必须保持不变** —— 一个文件刚登记的身份会影响另一个文件的投票，投票结果将随线程调度而变；
 - **窗口才是备份期间的写入口** —— 备份期间对 chunk 的写入一律经由窗口，本组件的写接口不直接对备份过程开放。
 
-#### 5.2.1 `ChunkManageWindow`（chunk 管理窗口）
+#### 5.2.1 `ChunkBackUpWindow`（chunk 备份窗口）
 
 **它是 `ChunkManager` 在一次备份操作期间发出去的一件** —— 是各 `File` 在 `initBackUp` 内部与 chunk 机制打交道时唯一能碰的东西。
 
@@ -252,17 +253,20 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 | 段 | 谁做 | 做什么 | 仓库状态 |
 |---|---|---|---|
-| **开窗** | `Repo` → `chunkManager.openChunkInsertWindow(versionId)` | 产出窗口：定格身份缓存快照 + 记下提交标记 | 分毫未动 |
+| **开窗** | `Repo` → `chunkManager.openBackUpWindow(versionId)` | 产出窗口：定格身份缓存快照；**占用本 repo 的 chunk 机制**（已有窗口则拒绝） | 分毫未动 |
 | **填写** | 各 `File.initBackUp(sourcePath, window)` | `window.insertChunk` 登记新 chunk；`window.claimNewChunk` 原子去重；`window.cachePreFresh` 预登记身份；`window.hitCache` 查快照投票 | 分毫未动（暂存区） |
-| **提交** | `Repo` → `chunkManager.write(window)` | 校验标记 → 原子落地 → 标记递增 | 一次性变更 |
+| **保存** | `Repo` → `chunkManager.saveWindow(versionId)` | 原子落地 → **窗口销毁** | 一次性变更 |
+| **关闭** | `Repo` → `chunkManager.closeWindow()` | 销毁窗口，一切丢弃（备份出错时） | 分毫未动 |
 
 **若不提交，窗口作废，仓库分毫未动** —— 这就是"允许回滚"的含义。原话："当然设计目的就是允许回滚"。
 
-**窗口是多线程写入安全的** —— 备份期间多个 `File` 并发切分，彼此经由同一个窗口写入，故窗口内部的一切集合都必须是并发安全的（`ConcurrentHashMap` / `ConcurrentHashMap.newKeySet()`）。原话："这个chunkManageWindow 是多线程写入安全的"。
+**窗口是多线程写入安全的** —— 备份期间多个 `File` 并发切分，彼此经由同一个窗口写入，故窗口内部的一切集合都必须是并发安全的（`ConcurrentHashMap` / `ConcurrentHashMap.newKeySet()`）。原话："这个chunkBackUpWindow 是多线程写入安全的"。
 
-**窗口携带打开时的身份识别缓存快照** —— 各 `File` 依此投票。快照在窗口打开时定格，此后不随窗口内的预刷新而变，故投票结果不受线程调度影响。原话："并且还提供 chunkManageWindow在被创建给出去的时候 的最新身份识别缓存的快照副本 , 提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId>"。
+**窗口携带打开时的身份识别缓存快照** —— 各 `File` 依此投票。快照在窗口打开时定格，此后不随窗口内的预刷新而变，故投票结果不受线程调度影响。原话："并且还提供 chunkBackUpWindow在被创建给出去的时候 的最新身份识别缓存的快照副本 , 提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId>"。
 
-**窗口不持有 `ChunkManager` 的引用** —— 原话："给出window后 chunkManager不自己保留 chunkManageWindow的引用" ，反过来说窗口也不必持有 manager，它只是把自己准备好的东西交出去，由 `ChunkManager.write(window)` 单向取材。
+**窗口由 `ChunkManager` 持有并监控其整个生命周期** —— 原话："我觉得不如直接 让 chunkManager内部持有和监控 chunkBackUpWindow的整个生命周期 , 其对外提供 closeWindow()接口 ,如果 备份出错 , 那么外部可以调用直接销毁window , 也提供saveWindow(Long versionId) ; 这里的参数传入本质是一种约定 , 我希望最打开window的version实例来保存 , 而不是被随便一个version保存 . 因为 window已经被chunkManager持有了" 。`ChunkManager` 记住此刻自己持有一个窗口，于是同时只容得下一个，窗口也只能由开出它的那次备份保存。
+
+**窗口不持有 `ChunkManager` 的引用** —— 它只是把自己准备好的东西交出去，由 `ChunkManager.saveWindow(versionId)` 单向取材。
 
 **窗口的接口**：
 
@@ -271,18 +275,17 @@ Repo.restoreVersionTo(versionId, targetPath)
 - `cachePreFresh(chunkHashes, intnlFileId)` —— **预**刷新身份登记：只放进窗口，尚未落到表2，也不改变窗口内的快照。原话："在 每个file完成各自的initBackUp之前允许其在内部调用 .cachePreFresh(List<chunkHash>,intnlFileId)"；
 - `hitCache(chunkHash)` —— 查快照，返回命中它的身份列表。原话："提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId>"；
 - `isHit(chunkHash)` —— 该块是否已在仓库中；
-- `marker()` / `versionId()` —— 窗口携带的提交标记与版本 id；
+- `versionId()` —— 窗口所归属的版本 id，也是"这个窗口该由谁来保存"的凭据；
 - `newIntnlFileIds()` / `newVersionRefs()` / `insertedChunks()` / `involvedChunkHashes()` —— 供 `ChunkManager` 提交时取材。
 
-#### 5.2.2 `ChunkCommitMarker`（提交标记）
+#### 5.2.2 `ChunkWindowBusyException`（备份正在占用缓存）
 
-- **组件定位**：`ChunkManager` 在某一时刻的仓库状态的一份**不可变标记**（record），用来判定"某个备份窗口所依据的状态 , 是否还是当前的状态"。
-- **持有数据**：提交序号（单调递增，从 0 起）+ 最近一次提交的版本 id（尚无提交时为 null）。
-- **职责**：供 `ChunkManager` 比对"窗口打开时"与"提交时"两个时刻的仓库状态；生成下一枚标记供下一批窗口使用。
-- **边界**：不持有任何 chunk 数据；不触碰数据库与文件系统；**不判断备份是否应当失效**（那是 `ChunkManager` 的职责）。
-- **为何独立成 record**：窗口需要携带一枚标记，`ChunkManager` 需要留一份，二者共享同一枚不可变值对象，故它必须是值类型而非可变状态。原话："chunkManageWindow会带有一个标记 , 这个标记 chunkManager 会自己留下来一份 , 表示在没有发生这次备份调用之前的 repo仓库 状态"。
+- **组件定位**：窗口已开着、而另一次备份又来开窗时抛出，以拒绝后者。
+- **原话**："外界如果 在 chunkManager已经加载了一个window的情况下 想要调用 openWindow() 会被直接拒绝 并且抛出异常 . 提示 备份正在占用缓存"。
+- **持有数据**：所属 repoId + 占用者的 version id + 已打开的窗口（只读凭据）。
+- **边界**：只作通知；不排队、不重试、不自行维护。接收方应在当前备份结束后重新发起备份。
 
-**标记如何使并发的备份彼此失效**：一次成功提交递增标记，使此前发出的一切窗口同时失效。原话："如果发现 版本标记对不上 , 那么说明这期间有其他备份发生 , 那么就认为备份失效 , 此时 chunkManageWindow 的一切都不会真实生效"。
+**悲观拒绝锁 vs 乐观锁**：悲观锁在**开窗那一刻**就把后来的备份挡在门外；乐观锁则让两次备份都跑完，到提交时才发现过期，整批作废。用户选了前者 —— 原话："本质上就是把上面的乐观锁设计变成了 悲观拒绝锁设计"。**这个锁防的是"多个来源触发备份机制"**：备份入口是 `Repo.backUp()`，而 `Repo` 可被多处触发；两次备份同时改动同一个 chunk 仓库，引用关系将彼此踩踏。原话："上面的window是直接开给 新增version备份用的 , 为的就是防止多个来源触发备份机制"。
 
 #### 5.2.3 合并之前的两难
 
@@ -460,9 +463,10 @@ Repo ──────────────► chunkManager 包             
   │                    │    │                     ★ 持有版本 chunk 引用表与身份识别缓存
   │                    │    │                     ★ 对这些数据拥有绝对掌控权 , 不可被越过
   │                    │    │                     ★ 唯一入口 : chunk 文件的新增与删除 + 缓存同步
-  │                    │    ├─ ChunkManageWindow  ★★ 一次备份发出去的一件 : 暂存区
+  │                    │    ├─ ChunkBackUpWindow  ★★ 一次备份发出去的一件 : 暂存区
   │                    │    │    │               ★ 并发去重裁决 + 身份快照的持有者
-  │                    │    ├─ ChunkCommitMarker  ★ 提交标记（record）：判定窗口是否仍然有效
+  │                    │    ├─ ChunkWindowBusyException ★ "备份正在占用缓存"：悲观拒绝锁的拒绝面
+  │                    │    ├─ ChunkWindowWatchdog  ★ 窗口看门狗：闲置过久则主动销毁
   │                    │    ├─ ChunkCacheInDB     两张引用表
   │                    │    │    ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
   │                    │    │    └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
@@ -519,8 +523,9 @@ repo.backUp()
     │        只在数据库中创建 Version 记录 , 预分配 versionId ,
     │        该记录处于未初始化状态 . **不加载 , 不持有实例**
     ├─ 2. version = versionEngine.loadVersion(repoId, versionId)
-    ├─ 3. window = chunkManager.openChunkInsertWindow(versionId)  → ChunkManageWindow
-    │        **开窗** . 窗口携带 : 此刻的身份识别缓存快照副本 + 此刻的提交标记 .
+    ├─ 3. window = chunkManager.openBackUpWindow(versionId)  → ChunkBackUpWindow
+    │        **开窗** . 窗口携带此刻的身份识别缓存快照副本 .
+    │        **若已开着窗口 , 开窗被直接拒绝** , 抛 ChunkWindowBusyException , 提示"备份正在占用缓存" .
     │        **此刻仓库分毫未动** —— 窗口是暂存区 .
     ├─ 4. version.initBackUp(window)   → BackUpSummary
     │     │
@@ -561,14 +566,14 @@ repo.backUp()
     │     │
     │     └─ 4.2 （无 : 备份期间不写数据库 , 也不写 chunk 仓库 . 一切暂存于窗口）
     │
-    ├─ 4.3 chunkManager.write(window)
-    │        **原子提交** . 先比对标记 :
-    │        对不上 → 本窗口作废（说明期间有别的备份提交过）, 仓库分毫不动 ;
-    │        对得上 → 一次性落地 :
+    ├─ 4.3 chunkManager.saveWindow(versionId)
+    │        **原子保存** . versionId 与窗口归属不符 → 拒绝 ;
+    │        相符 → 一次性落地 :
     │          · 窗口中的新 chunk 写入本 repo 的 chunk 仓库
     │          · 窗口中的新身份落入表2 , 并刷新内存镜像
     │          · 窗口所涉全部 chunk 与本版本建立引用 , 落入表1 , 并刷新内存镜像
-    │        落成后 , 提交标记递增 , 使此前发出的一切窗口同时失效 .
+    │        落成后 , **窗口即被销毁** , 本 repo 的 chunk 机制重回空闲 .
+    │        （备份出错时走 chunkManager.closeWindow() : 窗口销毁 , 仓库分毫不动 .）
     │
     ├─ 5. versionEngine.unLoadVersion(repoId) —— **持久化本版本备份产生的一切数据**
     │                                    (文件夹结构/文件基本信息/历史身份/chunk顺序表) , 然后卸载
@@ -585,8 +590,9 @@ repo.backUp()
 - **Repo 的职责收窄**：备份的内在过程全部下沉到 `Version.backUp()`，`Repo` 只负责"调用 Version 完成备份"以及维护本 Repo 仓库自身的状态。
 - **`ChunkManager` 的权限划分**：它持有两张引用表的**写入与删除**权限 , 负责把内存镜像与数据库同步 ; 同时它是 chunk 文件的**唯一写入口** , 并独占本 repo 的 chunk 仓库路径 .
 - **`ChunkManager` 的三个关键接口**：
-  - `openChunkInsertWindow(versionId)` —— 开窗 . 交出此刻的身份识别缓存快照副本与此刻的提交标记 .
-  - `write(window)` —— 原子提交 . 先比对标记（对不上则本窗口作废 , 仓库分毫不动）, 再把窗口中的新 chunk 、 新身份与新版本引用一次性落地 .
+  - `openBackUpWindow(versionId)` —— 开窗 . 交出此刻的身份识别缓存快照副本 . **已开着窗口时直接拒绝** , 抛 ChunkWindowBusyException .
+  - `saveWindow(versionId)` —— 原子保存 . 把窗口中的新 chunk 、 新身份与新版本引用一次性落地 , 随即将窗口销毁 . versionId 与窗口归属不符则拒绝 .
+  - `closeWindow()` —— 关闭窗口 . 备份出错时销毁窗口 , 仓库分毫不动 . 幂等 .
   - `removeCacheFresh(versionId)` —— 清除表1 中命中该 versionId 的行 .
   - `cleanHeadlessChunk()` —— 扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的即为无头 chunk , 清除其表2 的行 , 并删掉磁盘上对应的文件 .
 - **`ChunkManager` 的文件侧接口**：`read(chunkHash)`（读回 chunk 字节）· `listLiveChunkHashes()` / `listAllChunkHashes()` / `listIntnlFileIds(chunkHash)` .
@@ -594,7 +600,7 @@ repo.backUp()
   - **后两步在合并前曾须两个组件配合** —— 缓存组件扫出"谁已无版本需要"，文件系统组件删掉磁盘上的文件。原话："其边界就是 清理无头chunk单靠其一个无法完成" 。合并之后二者同属一个组件 , 一并完成 .
 - **step 4.1 与 4.3 的分工（写入时机）**：各 `File.initBackUp()` 期间**只往窗口里暂存 , 不写 chunk 仓库 , 不写数据库**。这是并发备份能够正确投票的前提 —— 若各文件在 `initBackUp()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故一切写入被推迟到全部文件完成后 , 由 `Repo` 发起一次原子提交 .
 - **快照必须在备份开始前取得**：快照反映的是上一次备份结束时的身份分布。若在备份中途取得，拿到的是"半本次备份"的身份分布，投票基准便不再是上一次备份的结束态。故快照在**开窗时**定格 , 并随窗口一同发出 .
-- **chunk 仓库的并发安全**：新 chunk 由 **`ChunkManageWindow` 内的并发集合**原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
+- **chunk 仓库的并发安全**：新 chunk 由 **`ChunkBackUpWindow` 内的并发集合**原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
 - **去重判据为什么不在缓存侧**：缓存侧的内存镜像是上一次备份结束后留下的**身份分布**，它在整个本次备份期间**不变**。拿它判断"这块是不是新出现的"，本次备份中刚写盘的 chunk 对其他文件就不可见，同一份内容会被重复写盘，写盘先后取决于线程调度。故判据必须是另一份**可并发写**的集合 —— 本轮把它归入**窗口** , 因为"新增 chunk 必须调用它"与"去重也得依靠它"本是同一件事 . 判据随本次备份存活 , 而非跨备份存活 .
 - **并发缓存的性质**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间，满足"几乎就像是哈希表一样"的快查要求；`window.claimNewChunk` 是原子的，多个文件并发争抢同一块时只有一方认领成功。
 - **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、缓存快照，全部是在 `initBackUp()` 执行期间经由**参数临时借入**的，`initBackUp()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
@@ -604,7 +610,7 @@ repo.backUp()
 - **缓存快照是不可变的**：投票是并发发生的。若各 `File` 直接读一份可变的缓存，一个文件刚登记的身份会影响另一个文件的投票，投票结果将随线程调度而变。快照在备份开始前一次性取得，备份期间不再变化，故并发只读天然安全。
 - **创建 / 加载 / 卸载是三件分开的事**：`generateVersion(repoId)` 只在数据库中建记录并预分配 versionId，**不加载**，返回 versionId；`loadVersion(repoId, versionId)` 显式加载并返回 Version 引用；`unLoadVersion(repoId)` **把内存中 Version 的变更持久化到数据库**后销毁持有。
   - **未初始化的版本不能被还原** —— 它没有文件夹结构、没有文件、没有 chunk 顺序表。
-  - 备份流程：`generateVersion` → `loadVersion` → `openChunkInsertWindow` → `Version.initBackUp(window)` → `chunkManager.write(window)` → `unLoadVersion`。
+  - 备份流程：`generateVersion` → `loadVersion` → `openBackUpWindow` → `Version.initBackUp(window)` → `chunkManager.saveWindow(versionId)` → `unLoadVersion`；出错则 `chunkManager.closeWindow()`。
   - **数据库写入只发生在两处**：建记录，与卸载持久化。`initBackUp` 自身**不写数据库**。
 - **切分与投票归 `File` 的静态方法**：`File.cutIntoChunks(...)` / `File.forEachChunk(...)` / `File.voteOutIntnlFileId(...)`。原独立的 `Chunker` 与 `IntnlFileIdVoter` 已并入 `File` 并删除。依据："切分和投票的机制可以做成File的静态函数方法"、"chunkRepository本质上只是管理缓存的刷新，维护chunk文件仓库，并且在软件Repo完成实例化的同时从数据库加载缓存到内存，并且在Version 备份，删除的时候 刷新缓存的组件，其职责紧密依附于其持有的数据，而不管 chunk的切分 和 投票"。
 - **`ChunkManager` 只做九件事**：加载缓存、开窗、提交窗口、提供缓存快照、清除版本引用、判定并清理无头 chunk、新增/删除 chunk、读回 chunk、裁决并发写入。它不切分、不投票。
@@ -666,7 +672,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 | C | `过程描述.md` 的 `repoName` / `repoLables` 与 PRD R25 的"描述（唯一文字标识，上限 200 UTF-8 字符）"命名与含义不一致。`Repo` 是否需要一个描述字段？ | 影响 Repo 的持有数据 |
 | D | PRD UC-16 要求"查看各 Repo 及各 version 版本的占用"。chunk 模型下，version 的物理占用（独占 chunk 字节）与逻辑占用（全部引用字节）不等价，取哪个？ | 影响后续查询单元，不影响本单元 |
 | F | `RepoStatusChange` 枚举目前是空的。本次是否补齐三态（`UNCHANGED` / `BECAME_ABNORMAL` / `RECOVERED_NORMAL`）？`maintainSelfStatus` 本单元不实现，但枚举可先补。 | 影响是否动 `Enum/RepoStatusChange.java` |
-| I | `chunkManager` 包内是否还需要一个 public 门面类？本轮采取的是"`ChunkManager` 是 `Repo` 直接接触的唯一入口，备份期间各 `File` 接触的是 `ChunkManageWindow`，内部件全部 package-private"的做法。 | 影响 §10 文件落点 |
+| I | `chunkManager` 包内是否还需要一个 public 门面类？本轮采取的是"`ChunkManager` 是 `Repo` 直接接触的唯一入口，备份期间各 `File` 接触的是 `ChunkBackUpWindow`，内部件全部 package-private"的做法。 | 影响 §10 文件落点 |
 
 ---
 
@@ -701,8 +707,8 @@ src/main/java/com/lsla/lslanoe/
 │   │   └── chunkManager/                （chunk 机制管理层）
 │   │       ├── ChunkManager.java        （★ 每个 repo 各有一个：引用关系侧 + 文件系统侧
 │   │       │                              路径与两张引用表的唯一持有处；绝对掌控权）
-│   │       ├── ChunkManageWindow.java   （★ 一次备份发出去的暂存区：并发去重 + 身份快照）
-│   │       ├── ChunkCommitMarker.java   （record：提交标记，判定窗口是否仍然有效）
+│   │       ├── ChunkBackUpWindow.java   （★ 一次备份发出去的暂存区：并发去重 + 身份快照）
+│   │       ├── ChunkWindowBusyException.java（★ "备份正在占用缓存"：悲观拒绝锁的拒绝面）
 │   │       ├── ChunkCacheSnapshot.java  （record：缓存的不可变快照）
 │   │       ├── ChunkCacheInDB.java      （两张引用表的实际读写）
 │   │       ├── ChunkNaming.java         （chunk 文件命名约定）
@@ -720,7 +726,7 @@ src/main/java/com/lsla/lslanoe/
 **包归属说明**：
 - 包结构按组件层级组织：`Repo` 在 `Domain.Repo`，`Version` 及其子组件在 `Domain.Repo.version`，Repo 的 chunk 机制子组件在 `Domain.Repo.chunkManager`。
 - `Version.restoreTo` 与 `initBackUp` 为 public —— 因为备份与还原由 `Repo` 直接调用 `Version` 完成，而非经由 `VersionEngine` 转发；隔离改由 `VersionEngine` 的 repoId 参数保证。
-- **`chunkManager` 包内组件的 public 面压到最小**：`ChunkManager` 是 `Repo` 直接接触的唯一入口，内部件（`ChunkCacheInDB` / `ChunkNaming`）不越界；备份期间各 `File` 接触的是 `ChunkManageWindow`。
+- **`chunkManager` 包内组件的 public 面压到最小**：`ChunkManager` 是 `Repo` 直接接触的唯一入口，内部件（`ChunkCacheInDB` / `ChunkNaming`）不越界；备份期间各 `File` 接触的是 `ChunkBackUpWindow`。
 - **`ChunkManager` 是每个 repo 各有一个的**（与 `VersionEngine` 恰成对照）：repoId 在构造时注入，组件天然只服务于一个 Repo，接口里不出现 repoId。chunk 仓库路径亦在它构造时注入 —— `Repo` 连转交都不做。
 
 ---

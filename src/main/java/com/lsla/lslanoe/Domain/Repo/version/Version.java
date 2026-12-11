@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManageWindow;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.FileRef;
 
@@ -33,9 +33,9 @@ import java.util.Objects;
         即**它备份的是哪棵树** . 这条路径在版本创建时便已确定 , 随版本一同落库 .
         **本类不持有 chunk 仓库路径** : 那条路径归 ChunkManager 独占 ,
         由外部以组件引用的形式传入 , 而非由本类留存 .
-        依据 : "最好的方法是让 chunk文件仓库路径被 chunkEngine持有" ;
-               "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
-                直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" .
+        依据 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" ;
+               "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
+                直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" .
 
     一 , 自身的身份与产生时刻
         即本版本是谁的 , 它是哪一版 , 它是什么时候产生的 .
@@ -77,11 +77,11 @@ import java.util.Objects;
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
        故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交 chunk 管理器统一落库 .
-    7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 管理窗口 ,
+    7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 备份窗口 ,
        一律由外部以参数传入 , 本类只是向下转交 , 自身不留存 ;
        切分与投票是 File 自身的机制 , 不经本类转交 .
-       原话 : "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
-                直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" ;
+       原话 : "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
+                直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" ;
                "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
        **本类也不持有 chunk 相关的状态** :
        窗口是备份期间的暂存区 , 仓库本身归 ChunkManager 掌握 .
@@ -343,7 +343,7 @@ public class Version {
         完成本版本的备份 , 并产出本次备份的汇总结果 .
     */
     /* 接口释意 :
-        输入本次备份的 chunk 管理窗口 ;
+        输入本次备份的 chunk 备份窗口 ;
         输出本次备份的汇总结果 .
     */
     /* 接口职责 :
@@ -371,12 +371,12 @@ public class Version {
             此时的 File 均未初始化 : 它们已持有相对路径与文件身份 ,
             但没有 chunk 哈希顺序表 , 也没有内部身份 .
         二 , **向各 File 转交窗口** :
-            本接口收到的 chunk 管理窗口 ( ChunkManageWindow ) ,
+            本接口收到的 chunk 备份窗口 ( ChunkBackUpWindow ) ,
             原封不动地向下传给各 File 的 initBackUp() .
             窗口供各 File 写入新 chunk , 原子去重 , 与身份识别投票 ,
             并在各自完成前预先登记身份 .
-            原话 : "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
-                    直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" ;
+            原话 : "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
+                    直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" ;
                    "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
             **窗口携带的身份快照必须是在备份开始前定格的** :
             它反映的是本次备份开始之前的身份分布 ,
@@ -390,11 +390,14 @@ public class Version {
                 不依赖线程调度 .
                 投票所依据的始终是上一次备份留下的身份分布 , 结果不受线程调度影响 .
         **本接口不改写 chunk 缓存 , 也不写 chunk 的引用关系** :
-        那属于缓存与引用关系的维护 , 归 ChunkCacheInRAM 承担 .
-        本接口只**产出**汇总结果 , 交由调用方转交 ChunkCacheInRAM 统一落库 .
-        **本接口写入 chunk 仓库** : 备份过程中新出现的 chunk ,
-        由各 File 经窗口暂存 , 待窗口提交时才真正写入本 Repo 的 chunk 文件仓库 .
+        那属于缓存与引用关系的维护 , 归 ChunkManager 承担 .
+        本接口只**产出**汇总结果 , 交由调用方转交 ChunkManager 统一落库 .
+        **本接口也不写 chunk 仓库** : 备份过程中新出现的 chunk ,
+        由各 File 经窗口**暂存** , 待窗口被保存时才真正写入本 Repo 的 chunk 文件仓库 .
         这不是数据库写入 , 不违反上述分工 .
+        **窗口是暂存区 , 不是仓库** :
+        备份期间 Version 与 File 从未直接改动仓库 ,
+        一切落地都发生在窗口被保存的那一刻 .
         汇总结果含三部分 :
         一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
         二 , 本版本全部文件的 chunk 哈希顺序表**去重**后的集合 ;
@@ -408,10 +411,10 @@ public class Version {
         依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
                 所以 version.initBackUp() 这个接口 不需要传入参数" ;
-               "现在 version的 initBackUp接口, 直接需要 chunkEngine作为 参数" .
+               "现在 version的 initBackUp接口, 直接需要 chunkFileSys作为 参数" .
         本接口只可在**尚未初始化**时调用 ; 已完成备份的版本调用本接口将被拒绝 .
     */
-    public BackUpSummary initBackUp(ChunkManageWindow window) throws java.io.IOException {
+    public BackUpSummary initBackUp(ChunkBackUpWindow window) throws java.io.IOException {
         if (!isWritable()) {
             throw new IllegalStateException(
                     "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
@@ -455,7 +458,7 @@ public class Version {
         **chunk 管理器由调用方传入** , 交给各 File ,
         由它们自行依 chunk 哈希顺序表读出内容并写出 .
         本版本自身不持有 chunk 仓库路径 , 故须由调用方把该组件传进来 .
-        依据 : "最好的方法是让 chunk文件仓库路径被 chunkEngine持有" .
+        依据 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" .
         **本接口为 public , 但只能经由其所有者 Repo 调用** :
         外部不得绕过 Repo 直接使用本类做任何事 .
         原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
