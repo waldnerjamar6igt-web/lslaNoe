@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.Repo.chunk;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -23,6 +22,9 @@ import java.util.Set;
 /* 拥有的状态 :
     1. 本组件持有的映射内容 . 它是表2 的内存副本 , 表2 才是权威 .
        原话 : "cacheInRAM.update() : make cacheInRAM's chunkHash - intnlFileId same as cacheInDB's" .
+    2. 本组件**不持有**任何"本次备份会话"性质的状态 .
+       认领凭据 ( 谁写了这块 chunk ) 属于会话级去重集 ChunkDedupSet ,
+       它只在一次备份操作内存活 , 与本组件的跨备份身份映射无关 .
 */
 /* 职责和边界 :
     1. 回答"某个 chunk 哈希被哪些内部文件身份使用" , 供投票器统计 .
@@ -30,6 +32,10 @@ import java.util.Set;
     3. 在某个 chunk 于表2 中被级联删除时 , 同步移除该 chunk .
     4. 边界 : 不判断 chunk 是否还有版本需要 , 那是表1 的职责 .
     5. 边界 : 不分配 id , 不触碰文件系统 , 不直接访问数据库 .
+    6. 边界 : 不承担"本次备份中某块 chunk 是否已被认领"的判断 .
+       那是会话级去重集的职责 ; 本组件只在备份全部结束后被刷新 ,
+       拿它判断新 chunk 会使本次备份中刚写盘的 chunk 对其他文件不可见 .
+       原话 : "判断chunk是否要新增不能靠等version备份完成后才刷新的 chunkHash 缓存" .
 */
 public final class ChunkCacheInRAM {
 
@@ -38,32 +44,6 @@ public final class ChunkCacheInRAM {
 
     /* 内部文件身份 -> 该文件所用 chunk 哈希集合 . 反向索引 , 用于按身份清理 . */
     private final Map<Long, Set<String>> intnlFileIdToChunkHashes = new HashMap<>();
-
-    /* 本次备份中已被认领 , 但身份尚未确定的 chunk 哈希 .
-       这些 chunk 已在本次备份中被写入 chunk 仓库 , 但其归属身份要等投票结束才能确定 ,
-       故在确定之前不进入身份映射 , 也不参与投票 .
-       它同时承担"认领凭据"的职责 : 并发切分时 , 同一 chunk 被多个文件遇到 ,
-       只有认领到它的那个文件负责写盘 , 其余文件直接丢弃该块 .
-       原话 : "在chunkHash没有命中缓存的时候 , 那么就先将chunkHash写入(允许intnlFileId暂时为NULL) ,
-       然后将 chunk文件 加入 repo的chunk仓库 中" . */
-    private final Set<String> pendingChunkHashes = new HashSet<>();
-
-    /* 职责实现 :
-        认领一个此前未被认领的 chunk .
-    */
-    /* 接口释意 :
-        输入 chunk 哈希 , 输出本次备份中是否由本调用方认领 .
-    */
-    /* 接口职责 :
-        并发切分时 , 多个文件可能同时遇到同一个此前不存在的 chunk .
-        本方法以原子方式判定该 chunk 是否已被本次备份认领 :
-        未被认领则认领并返回 true , 由调用方负责写盘 ;
-        已被认领则返回 false , 调用方应丢弃该块字节 , 视作去重 .
-        认领的 chunk 不进入身份映射 , 因为其身份尚未确定 .
-    */
-    public boolean claimPending(String chunkHash) {
-        throw new UnsupportedOperationException("内存缓存认领实现待补");
-    }
 
     /* 职责实现 :
         登记一条"某个 chunk 被某个内部文件身份使用"的引用关系 .

@@ -27,6 +27,11 @@ import java.util.Set;
     原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
             就是他们都只能读缓存 , 绝对不应该让他们改写缓存 ,
             然后 让 repo 负责 调用 chunkEngine改写缓存" .
+
+    **它不持有会话级去重凭据** : 判断"本次切出的这一块是不是新 chunk"所用的集合 ,
+    由 version 整体备份操作临时建立并持有 , 只在备份期间存在 .
+    把它放在本组件里会使它跨备份存活 , 那与它"只在本次操作内存活"的性质不符 ;
+    也正是把它独立出来 , 才使各 File 能在并发切分时原子地争抢写盘权 .
 */
 /* 持有的数据 :
     一 , 本组件所属的 Repo 的 id .
@@ -48,10 +53,13 @@ import java.util.Set;
     4. 清理无头 chunk : 凡在表2 中 , 却在表1 中已不存在的 chunk ,
        其表2 的行与对应的 chunk 文件都应被清除 .
     边界 :
-    1. **不写 chunk 文件** . 新 chunk 的写入由各 File 自行完成 .
+    1. **不写 chunk 文件** . 新 chunk 的写入由各 File 自行完成 ,
+       写盘权由 version 备份期间的会话去重集裁决 , 保证只有一份 .
     2. 不分配 id , 不触碰备份目标路径 , 不做目录遍历 .
     3. 不认识 Version , 不认识 Repo , 不认识文件身份的含义 .
     4. 不管理 chunk 文件仓库的写 , 只在清理无头 chunk 时删除文件 .
+    5. **不持有会话级去重集** . 它由 version 整体备份操作建立 ,
+       只在本次备份期间存活 , 本组件不持有它 .
 */
 public final class ChunkRepository {
 
@@ -139,6 +147,9 @@ public final class ChunkRepository {
     */
     /* 接口职责 :
         供各 File 在切分时**只读**它用于投票 . File 不得改写它 .
+        该缓存是上一次备份结束时的身份快照 , 在本次备份全部结束之前它不会变化 ;
+        故判断"某块是否本次新出现"不能依靠它 , 那由会话级去重集负责 .
+        本组件把内存缓存交给 Version , 由 Version 在备份期间短暂借给各 File .
     */
     public ChunkCacheInRAM cacheInRAM() {
         return cacheInRAM;
@@ -169,7 +180,7 @@ public final class ChunkRepository {
         原话 : "chunkRepository还应该提供 .backUpCacheFresh() , 这个接口 负责 接受接受 Version备份传出来的那些数据 ,
                 更新缓存 , 其不只是要更新内存中的缓存 , 还必须要进行数据库同步" .
         其动作有三 :
-        一 , **补齐身份** : 把各 File 在切分过程中以"身份暂为空"登记进表2 的 chunk ,
+        一 , **补齐身份** : 把各 File 在切分过程中新出现、身份暂为空的 chunk ,
             补上该 File 最终得出的内部身份 . 已被别的文件先行补上身份的那些 chunk ,
             其身份保持原样不动 , 因为那说明该 chunk 已归属某个既有身份 , 本次只是复用它 ;
         二 , **登记版本引用** : 把这些 chunk 与本版本的引用登记进表1 ,
@@ -179,6 +190,8 @@ public final class ChunkRepository {
         该动作必须在**全部文件的备份都结束之后**才可进行 :
         若在某个 File 的备份过程中就改写缓存 , 则一个文件刚登记的身份
         会立刻影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        **表2 的写入权限只属于本组件** : 各 File 在备份期间只读内存缓存 ,
+        不写任何引用关系 ; 它们写盘只写 chunk 文件本身 .
     */
     public void backUpCacheFresh(List<FileRef> fileResults, Long versionId) throws SQLException {
         throw new UnsupportedOperationException("缓存更新实现待补");

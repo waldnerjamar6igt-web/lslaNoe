@@ -90,12 +90,16 @@ public final class ChunkCacheInDB {
         输入 chunk 哈希 .
     */
     /* 接口职责 :
-        在切分过程中 , 若某个 chunk 哈希在内存缓存中未命中 ,
-        则先以"身份暂为空"的形式把它登记进表2 , 随后再把该 chunk 文件写入本 Repo 的 chunk 仓库 .
-        先登记后写盘 , 是为了让登记动作成为"这个 chunk 已被本次备份认领"的凭据 ,
-        并发切分时 , 同一 chunk 被多个文件遇到 , 只有认领到它的那个文件负责写盘 , 其余文件直接丢弃 .
+        把某个 chunk 以"身份暂为空"的形式登记进表2 , 随后再把该 chunk 文件写入本 Repo 的 chunk 仓库 .
         身份留空是因为此时投票尚未完成 , 该 chunk 究竟归属哪个身份要等全部 chunk 切完才能判定 .
         空身份的行随后由 refreshIdentities 补上真正的身份 .
+        本方法的调用者是 ChunkRepository : 表2 的写入权限归它 ,
+        File 与 Version 只在备份期间读缓存 , 不写引用关系 .
+        原话 : "在chunkHash没有命中缓存的时候 , 那么就先将chunkHash写入(允许intnlFileId暂时为NULL) ,
+                然后将 chunk文件 加入 repo的chunk仓库 中" .
+        **并发写入者的唯一性不由本方法保证** : 备份期间各 File 争抢同一块 chunk 的写盘权 ,
+        由会话级去重集 ChunkDedupSet 原子裁决 , 只有认领到者才写盘 .
+        本方法只是把已写盘的 chunk 登记进表2 , 不参与那一裁决 .
     */
     public void writePendingFileChunk(String chunkHash) throws SQLException {
         throw new UnsupportedOperationException("表2 待定身份写入实现待补");

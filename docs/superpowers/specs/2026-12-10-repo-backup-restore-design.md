@@ -201,6 +201,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **持有数据**：**表2 的内存镜像**
   - `Map<String, Set<Long>> chunkHash → intnlFileId 集合`（1:n —— 同一 chunk 可被多个内部文件引用）
   - `Map<Long, Set<String>> intnlFileId → 该文件的 chunkHash 集合`（反向索引，用于按身份清理）
+- **边界（补充）**：**不承担"本次备份中某块 chunk 是否已被认领"的判断**。那是 `ChunkDedupSet` 的职责。内存缓存在本次备份全部结束之前不会变化，拿它判断新 chunk 会使本次备份中刚写盘的 chunk 对其他文件不可见。
 - **接口**：
   - `lookup(chunkHash) → Set<Long>`（该 chunk 被哪些身份引用）
   - `record(chunkHash, intnlFileId)`
@@ -208,6 +209,21 @@ Repo.restoreVersionTo(versionId, targetPath)
   - `removeChunk(chunkHash)`（chunk 在表2 中被级联删除时同步移除）
   - `removeIntnlFile(intnlFileId)`（删除版本时清理）
   - `refreshFrom(表2 的全部 chunkHash→intnlFileId 对)`（对应原话 "cacheInRAM.update() : make cacheInRAM's chunkHash - intnlFileId same as cacheInDB's"）
+
+### 5.3.1 `ChunkDedupSet`（会话级去重集）
+
+- **原话依据**："多个file并发执行的情况下 , 判断该chunk是不是新增的 , 其实需要一个快速的支持多线程写安全的缓存 , 其刷新速度必须足够快 , 几乎就像是哈希表一样 , 判断chunk是否要新增不能靠等version备份完成后才刷新的 chunkHash 缓存 , 必须得在version并发file备份的时候就开始维护一个chunkHash 支持多线程查写安全的哈希无序集" / "维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存"
+- **组件定位**：服务于**某一次 version 整体备份操作**的临时集合。备份开始时建立，随备份结束整体废弃。
+- **持有数据**：本次备份期间已被认领的 chunk 哈希集合（装的是本次**新出现**的 chunk —— 即内存缓存中未命中的那些）。
+- **职责**：原子地判定并认领"本次新出现的 chunk"。同一 chunk 被多个文件并发遇到时，只有认领到的那一个文件负责把字节写入 chunk 仓库，其余文件直接丢弃该块。
+- **边界**：不持有身份，不投票，不写磁盘，不触碰数据库；生命周期仅限一次 version 备份操作，不跨版本复用；线程安全。
+- **接口**：
+  - `claimNewChunk(chunkHash) → boolean`（原子认领）
+  - `contains(chunkHash) → boolean`（只读查证）
+  - `size() → int`（观测本次新增了多少 chunk）
+- **实现要点**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间；`claimNewChunk` 依赖其原子的 `add` 语义。
+- **为什么不在 `ChunkCacheInRAM` 里**：内存缓存是**跨备份存活**的身份快照，而去重凭据必须是**仅本次存活**的临时状态。放在一处会使后者跨备份留存，那就与它的性质不符了。
+
 
 ### 5.4 `ChunkCacheInDB`（数据库缓存表组件）
 
@@ -370,6 +386,10 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
   │
+  ├─► 会话级去重集 ChunkDedupSet       （**每次 version 备份期间临时存在**）
+  │     └─ ConcurrentHashMap.newKeySet()：并发安全的"这块是不是新 chunk"判据
+  │        备份结束即整体废弃，不跨版本留存
+  │
   ├─► VersionEngine                     （per-Repo：Version 生命周期管理）
   │     └─► Version                     （懒加载；其子对象，同包）
   │           ├─ FolderStructure       （文件夹结构投影）
@@ -416,17 +436,22 @@ repo.backUp()
     │     │             │        无 chunk 哈希顺序表 ，无内部身份
     │     │             │        （符号链接直接跳过：不跟随、不入清单）
     │     │             │
-    │     │             ├─ b. **多线程**调用各 File.init()  ← 文件间并行，文件内串行
+    │     │             ├─ b. **建立会话去重集** ChunkDedupSet
+    │     │             │        本次备份期间存活的临时集合 , 并发安全 ,
+    │     │             │        备份结束即整体废弃 , 不跨版本留存
+    │     │             │
+    │     │             ├─ c. **多线程**调用各 File.init()  ← 文件间并行，文件内串行
     │     │             │     │
-    │     │             │     └─ File.init(sourcePath)
+    │     │             │     └─ File.init(sourcePath, cacheInRAM, dedupSet)
     │     │             │          ├─ CDC 串行切分，每切出一块：
     │     │             │          │     ├─ sha256 → chunkHash
-    │     │             │          │     ├─ 查内存缓存（**只读**）
+    │     │             │          │     ├─ 查内存缓存（**只读**，且是上一次备份的身份快照）
     │     │             │          │     │    ├─ 命中已有身份 → 该身份记一票
     │     │             │          │     │    │                  → **丢弃块字节**（去重），但 chunkHash 仍入顺序表
-    │     │             │          │     │    └─ 未命中 → claimPending 认领
-    │     │             │          │     │                  → writePendingFileChunk（身份暂为 NULL）
-    │     │             │          │     │                  → chunkRepo.store（写入本 Repo 的 chunk 仓库）
+    │     │             │          │     │    └─ 未命中 → dedupSet.claimNewChunk 原子认领
+    │     │             │          │     │                  → 认领到 → chunkRepo.store（写入本 Repo 的 chunk 仓库）
+    │     │             │          │     │                  → 未认领 → 丢弃块字节（别的文件正切出同一块）
+    │     │             │          │     │                  → 无论认领与否，chunkHash 均入顺序表
     │     │             │          │     └─ chunkHash 入 chunkHashOrderList
     │     │             │          ├─ 投票判定：最高票 / chunk 总数 > 50% → 沿用该身份
     │     │             │          │      否则 → 内部身份 = 本文件的 fileId
@@ -457,7 +482,11 @@ repo.backUp()
   - `cleanHeadlessChunk()` —— 无参无返回 : 扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的即为无头 chunk , 清除其表2 的行与磁盘上的 chunk 文件。
 - **删除版本的完整流程**：`Repo.removeVersion` → `VersionEngine.removeVersion` （删元信息记录 , 取回该版本曾占用的 chunk 哈希） → `ChunkRepository.removeCacheFresh(versionId)` （清表1） → `ChunkRepository.cleanHeadlessChunk()` （清无头 chunk）。
 - **step 2.2 与 2.3 的分工（缓存刷新时机）**：各 `File.init()` 期间**只读内存缓存，不刷新它**。这是并发备份能够正确投票的前提 —— 若各文件在 `init()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故缓存刷新被推迟到全部文件完成后，由 `Version` 统一完成。
-- **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 `claimPending` 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
+- **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由**会话去重集 `ChunkDedupSet`** 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
+- **`ChunkDedupSet` 为什么必须独立于内存缓存**：内存缓存 `ChunkCacheInRAM` 是上一次备份结束后留下的身份快照，它在整个本次备份期间**不变**。拿它判断"这块是不是新出现的"，本次备份中刚写盘的 chunk 对其他文件就不可见，同一份内容会被重复写盘，写盘先后取决于线程调度。故本次备份期间另设一个会话级的并发哈希集合作为"是不是新 chunk"的判据：备份开始时建立，随备份结束整体废弃，绝不跨备份存活。
+- **`ChunkDedupSet` 的性质**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间，满足"几乎就像是哈希表一样"的快查要求；`claimNewChunk` 是原子的，多个文件并发争抢同一块时只有一方认领成功。
+- **`File` 不持有真正的缓存**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）、以及 chunk 仓库的**写入**权限。内存缓存与会话去重集都是在 `init()` 执行期间**短暂借用**的入参，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何缓存。
+- **`File` 不自行删除与销毁**：它的生命周期完全与 `Version` 绑定，随 Version 的卸载或删除一并结束。它没有 `removeSelf()` 之类的接口。
 - **投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支，内部身份取自身的 `fileId`。
 - **命中即丢弃**：命中内存缓存的 chunk 说明它在之前的备份中已写入 chunk 仓库，无需重写；但其 chunkHash **仍须写入 chunkHashOrderList**，否则还原时无法复原该块。
 - **fileId 的生成**：`FileIdGenerator` 依"当前秒级时间戳（高 32 位）+ 相对路径哈希（低 31 位）"编码成 Long。路径部分必须取相对路径而非仅文件名 —— 同一仓库内不同目录下可存在同名文件。进程内另有一层去重，确保 id 绝不重复（重复 id 会让两个不同文件共用身份，投票将误判它们是同一文件的演进）。
