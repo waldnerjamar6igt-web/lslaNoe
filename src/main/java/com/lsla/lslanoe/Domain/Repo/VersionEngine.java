@@ -53,13 +53,20 @@ import java.util.Map;
     3. 只读加载 Version : 同上 , 但以**只读**状态提供 , 调用方不得对其写入 .
     4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁对它的持有 .
     5. 供给 Version 的引用 : 让 Repo 取得当前所持 Version .
+    **本组件不提供备份与还原接口** : 那两者是 Version 自身的行为 ,
+    由 Repo 取得 Version 实例后直接调用 .
     边界 :
     1. **本组件是 Version 生命周期的唯一管理者** . 外部不得绕过本组件持有或操作 Version .
     2. **所有接口都以 repoId 为第一参数** , 以此确保跨 repo 的隔离 :
        一个 repo 无法加载 , 卸载 , 或只读加载另一个 repo 的 Version ;
        它甚至无法得知另一个 repo 有哪些 Version .
-    3. 本组件不实现备份的业务逻辑 . 备份由 Version 自身的 backUp 完成 ,
-       本组件只负责为它准备好一切协作对象 , 并在它完成后把结果落库 .
+    3. **本组件不提供备份与还原接口** . 备份与还原是 Version 自身的行为 ,
+       由 Repo 取得 Version 实例后 , 直接调用其 initBackUp 或 restoreTo 完成 .
+       原话 : "versionEngine不应该提供对于version的备份和还原接口 ,
+              repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
+              versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
+              然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+       本组件只管 Version 的生命周期 : 创建 , 加载 , 只读加载 , 卸载 , 删除 .
     4. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
     5. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
 */
@@ -192,33 +199,16 @@ public class VersionEngine {
         在数据库中创建一条 Version 记录 , 为其分配 versionId ,
         并产出一个**处于未初始化状态**的 Version , 以可写状态持有于该 repo 的槽位中 .
         该 Version 此时只有身份(归属 , 版本号 , 产生时刻) , 尚无文件夹结构与文件 ,
-        也尚无内部身份 . 它必须再经由 backUp 才能成为一个完整的历史版本 .
+        也尚无内部身份 . 它必须再经由 initBackUp 才能成为一个完整的历史版本 .
         原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
                 此时Version处于一种未初始化状态 , 其初始化需要 .loadVersion();
-                返回VersionId , 然后 getVersion(versionId); 获取 , 然后调用Version.backUp()" .
+                返回VersionId , 然后 getVersion(versionId); 获取 , 然后调用Version.initBackUp()" .
+        本接口只管"创建" , 不管"备份" : 备份是 Version 自身的行为 ,
+        由 Repo 取得 Version 实例后调用其 initBackUp 来完成 .
         失败场景 : 该 repo 已持有另一个 Version 时 , 视为无效 , 不重复创建 .
     */
     public Long generateVersion(Long repoId) {
         throw new UnsupportedOperationException("Version 创建实现待补");
-    }
-
-    /* 职责实现 :
-        令某个 repo 当前所持的 Version 完成备份 .
-    */
-    /* 接口释意 :
-        输入所属的 repoId 与待备份的目标根路径 .
-    */
-    /* 接口职责 :
-        取该 repo 所持的 Version , 令其完成备份 : 它自行扫描目标树 ,
-        多线程地令各 File 切分与投票 , 并在全部文件完成后产出汇总结果 ;
-        备份完成后 , 把结果写回数据库 , 令其成为该 repo 的一个历史版本 ;
-        随后卸载该 Version , 结束其内存生命周期 .
-        把"创建"与"备份"分为两步 , 是因为创建 Version 只需一个 versionId ,
-        而备份需要知道备份的是哪个目标根路径 ; 两者的输入不同 , 拆开更清晰 .
-        失败场景 : 该 repo 未持有 Version 时 , 视为无效 .
-    */
-    public Version.BackUpSummary backUp(Long repoId, Path targetRootPath) {
-        throw new UnsupportedOperationException("Version 备份实现待补");
     }
 
     /* 职责实现 :
@@ -304,25 +294,6 @@ public class VersionEngine {
     */
     public void unLoadVersion(Long repoId) {
         throw new UnsupportedOperationException("Version 卸载实现待补");
-    }
-
-    /* 职责实现 :
-        把某个 repo 的一个 Version 还原到指定路径下 .
-    */
-    /* 接口释意 :
-        输入所属的 repoId , 要还原的 versionId , 还原输出目录 , 以及本 repo 的 chunk 仓库路径 .
-    */
-    /* 接口职责 :
-        取该 repo 所持的 Version , 令其完成还原 .
-        还原是只读场合 , 故本接口要求该 Version 处于只读状态 ;
-        若当前所持的 Version 不是只读状态 , 则不予放行 .
-        Version 的还原接口不开放给外部 , 必经本组件 ,
-        以保证 chunk 仓库路径始终由其所有者掌握 , 且还原只可能落在本 repo 自己的 Version 上 .
-        **隔离** : 只能还原属于该 repo 的 Version .
-    */
-    public void restoreTo(Long repoId, Long versionId, Path targetPath, Path chunkRepoPath)
-            throws java.io.IOException {
-        throw new UnsupportedOperationException("版本还原实现待补");
     }
 
     /* 职责实现 :

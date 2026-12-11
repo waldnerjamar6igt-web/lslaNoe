@@ -86,7 +86,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 - `Version` 与 `Repo` 同包 `com.lsla.lslanoe.Domain.Repo`（用户原话："Version和Repo应该是位于同一个包内"）。
 - `RepoManageEngine` 在 `com.lsla.lslanoe.Domain.RepoManageEngine` 包，**无法**访问 `Domain.Repo` 的 package-private 成员。
 - `Repo.backUp(Version)` 的签名已定，由调用方传入 Version。
-- `Version.restoreTo(Path Targetpath, Path chunkRepoPath)` 的签名已定，含 `chunkRepoPath` 参数。
+- `Version.restoreTo(Path targetPath, Path chunkRepoPath)` 的签名已定，含 `chunkRepoPath` 参数；`Version.initBackUp(...)` 亦已定，由 `Repo` 调用。
 
 ### 3.4 环境约束
 
@@ -104,7 +104,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 | 方法 | 够不够 | 说明 |
 |---|---|---|
 | `backUp(Version)` | **签名够，实现缺依赖** | 内部要串起 chunker → chunkRepo → voter → 两级缓存，这些都还不存在 |
-| `restoreVersionTo(Long, Path)` | **签名够** | 与"还原必须经由 Repo"一致；内部 lazyLoad → version.restoreTo → unLoad |
+| `restoreVersionTo(Long, Path)` | **签名够** | 与"还原必须经由 Repo"一致；内部 versionEngine.loadReadOnlyVersion → version.restoreTo → versionEngine.unLoadVersion |
 | `maintainSelfStatus()` | 够（本次不动） | 需返回 `RepoStatusChange` 三态，枚举目前是空的 |
 | `removeSelf()` / `removeVersion(Long)` | 签名够，实现留待下一单元 | 依赖 chunk 仓库清理，本单元的数据结构为其预留 |
 | `LazyLoadVersion(Long)` / `unLoadVersion()` | 够（本次要实现） | 是 restoreVersionTo 的内部机制 |
@@ -153,7 +153,7 @@ Repo.restoreVersionTo(versionId, targetPath)
     └─ unLoadVersion()              ← 持久化卸载销毁
 ```
 
-**"未加载时只在 DB" 的落地**：`Version` 实例必须能被构造为"只有 id、没有任何元信息"的状态；此时调用 `restoreTo` 应直接失败（未加载），而不是静默还原出空目录。这与 `Repo.LazyLoadVersion` / `unLoadVersion` 的配对是同一件事。
+**"未加载时只在 DB" 的落地**：`Version` 实例必须能被构造为"只有 id、没有任何元信息"的状态；此时调用 `restoreTo` 应直接失败（未加载），而不是静默还原出空目录。这与 `VersionEngine.loadVersion` / `unLoadVersion` 的配对是同一件事。
 
 ### 4.3 `Repo` 缺少 chunk 仓库路径这一点是最关键的缺口
 
@@ -403,13 +403,13 @@ Repo ──────────────► repoImplChildComponent 包   
 ```
 repo.backUp()
     ├─ 0. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
-    ├─ 1. versionEngine.generateVersion()
+    ├─ 1. versionEngine.generateVersion(repoId)
     │        在数据库中创建 Version 记录 , 分配 versionId ,
     │        产出处于未初始化状态的 Version , 以可写状态持有
-    ├─ 2. versionEngine.backUp(targetPath)
+    ├─ 2. version = versionEngine.getVersion(repoId) → 调 version.initBackUp(...)
     │     │
-    │     ├─ 2.1 取当前所持 Version , 令其完成备份
-    │     │        └─ version.backUp(targetPath, chunker, chunkRepo, cacheInDB, cacheInRAM, voter)
+    │     ├─ 2.1 Version 自行完成备份
+    │     │        └─ version.initBackUp(targetPath, chunker, chunkFileRepo, cacheInRAM, voter)
     │     │             │
     │     │             ├─ a. **扫描** 目标树 → FolderStructure + List<File>
     │     │             │        每个 File 已持有 relativePath 与 fileId ，但**尚未初始化**：
@@ -446,8 +446,9 @@ repo.backUp()
 ### 6.2 关键细节
 
 - **step 1 的异常**：用户原话"repo.backUp()已经在执行途中发现路径不可达 直接抛出运行时异常 , 然后 异常处理器接收异常"。本单元实现抛出，异常处理器不在本单元范围。
+- **VersionEngine 不提供备份与还原接口**：备份与还原是 `Version` 自身的行为，由 `Repo` 取得 `Version` 实例后直接调用其 `initBackUp()` 与 `restoreTo()`。`VersionEngine` 只管生命周期：创建、加载、只读加载、卸载、删除。
 - **Version 的生命周期归 VersionEngine 管**：Version 的创建、懒加载、只读加载、卸载四类动作都由 `VersionEngine` 负责，`Repo` 不直接持有 `Version`，一律经由它取得。理由是 Version 的生命周期较长且阶段较多（未初始化 / 已加载可写 / 已加载只读），散落在 `Repo` 中不易看清。
-- **只读加载的用途**：还原与查看走 `loadReadOnlyVersion`，加载后的版本禁止一切写入，确保这些场合不会改动内存中的元信息，也不会把未预期的变更写回数据库。`Version` 自身的写入动作（`backUp` / `fill` / `markInitialized`）都会先检查自身状态，只读状态下调用将被拒绝。
+- **只读加载的用途**：还原与查看走 `loadReadOnlyVersion`，加载后的版本禁止一切写入，确保这些场合不会改动内存中的元信息，也不会把未预期的变更写回数据库。`Version` 自身的写入动作（`initBackUp` / `fill` / `markInitialized`）都会先检查自身状态，只读状态下调用将被拒绝。
 - **Repo 的职责收窄**：备份的内在过程全部下沉到 `Version.backUp()`，`Repo` 只负责"调用 Version 完成备份"以及维护本 Repo 仓库自身的状态。
 - **ChunkRepository 的权限划分**：它持有两张引用表的**写入与删除**权限 , 但**不持有 chunk 文件仓库的写权限** —— 新 chunk 的写入由各 `File` 在切分时自行完成（写盘与投票交织 , 必须同时进行）。它只在清理无头 chunk 时 , 才删除 chunk 文件仓库中已无版本引用的文件。
 - **ChunkRepository 的三个关键接口**：
@@ -530,7 +531,7 @@ src/main/java/com/lsla/lslanoe/
 ├── Domain/
 │   ├── Repo/
 │   │   ├── Repo.java                    （扩展持有数据 + 实现 backUp / restoreVersionTo / LazyLoadVersion / unLoadVersion）
-│   │   ├── Version.java                 （扩展持有数据 + 实现 restoreTo / removeSelf）
+│   │   ├── version/Version.java          （扩展持有数据 + 实现 initBackUp / restoreTo）
 │   │   ├── Enum/RepoStatusChange.java   （可选：补三态）
 │   │   ├── File.java                    （新：单个文件的内存投影）
 │   │   ├── FolderStructure.java         （新：文件夹结构的内存投影）
@@ -551,7 +552,7 @@ src/main/java/com/lsla/lslanoe/
 ```
 
 **包归属说明**：
-- 用户原话已定 "Version和Repo应该是位于同一个包内" → `Repo` 与 `Version` 同在 `Domain.Repo`。这条让 `Version.restoreTo` 的 package-private 生效，**编译期**保证"不被跨所有者直接调用"。
+- 包结构已按组件层级重组：`Repo` 在 `Domain.Repo`，`Version` 及其子组件在 `Domain.Repo.version`，chunk 机制子组件在 `Domain.Repo.chunk`。`Version.restoreTo` 与 `initBackUp` 现为 public —— 因为备份与还原由 `Repo` 直接调用 `Version` 完成，而非经由 `VersionEngine` 转发；隔离改由 `VersionEngine` 的 repoId 参数保证。
 - 用户本轮明确 chunk 相关组件放 `repoImplChildComponent` 下 → `Domain.Repo.repoImplChildComponent`。该包内组件全部 package-private，仅一个 public 门面 `RepoChunkSupport` 对外。
 
 ---

@@ -70,6 +70,12 @@ public final class ChunkRepository {
     /* chunk 文件仓库 . 本组件只在清理无头 chunk 时用它删除文件 . */
     private final ChunkFileRepository chunkFileRepository;
 
+    /* 切分器 . 备份时转交给各 File . */
+    private final Chunker chunker;
+
+    /* 内部文件身份投票器 . 备份时转交给各 File . */
+    private final IntnlFileIdVoter voter;
+
     /* 职责实现 :
         构造一个 chunk 引用关系管理组件 .
     */
@@ -81,13 +87,44 @@ public final class ChunkRepository {
         内存缓存与引用表组件在此一并装配 , 二者始终同步 , 不会各自漂移 .
     */
     public ChunkRepository(Long repoId, DataSource dataSource,
-            ChunkFileRepository chunkFileRepository) {
+            ChunkFileRepository chunkFileRepository,
+            ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
+            int targetChunkSize) {
         this.repoId = java.util.Objects.requireNonNull(repoId, "repoId");
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
         this.chunkFileRepository = java.util.Objects.requireNonNull(chunkFileRepository,
                 "chunkFileRepository");
+        this.chunker = new Chunker(boundaryDetector, minChunkSize, maxChunkSize, targetChunkSize);
+        this.voter = new IntnlFileIdVoter();
         this.cacheInDB = new ChunkCacheInDB(dataSource, repoId);
         this.cacheInRAM = new ChunkCacheInRAM();
+    }
+
+    /* 职责实现 :
+        取得本组件所持的切分器 .
+    */
+    /* 接口释意 :
+        无输入 , 输出切分器 .
+    */
+    /* 接口职责 :
+        供 Repo 在令 Version 完成备份时 , 把切分器交给 Version .
+    */
+    public Chunker chunker() {
+        return chunker;
+    }
+
+    /* 职责实现 :
+        取得本组件所持的身份判定器 .
+    */
+    /* 接口释意 :
+        无输入 , 输出身份判定器 .
+    */
+    /* 接口职责 :
+        供 Repo 在令 Version 完成备份时 , 把身份判定器交给 Version ,
+        由各 File 依票数判定应沿用哪个内部身份 .
+    */
+    public IntnlFileIdVoter voter() {
+        return voter;
     }
 
     public Long getRepoId() {

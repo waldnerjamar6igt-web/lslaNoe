@@ -46,15 +46,20 @@ import java.util.Objects;
     边界 :
     1. 只使用内存中已加载的元信息完成还原 , 还原过程中不回查数据库 .
     2. 只读自己的 chunk 仓库 , 只写输出目录 , 不触碰备份目标路径 .
-    3. **还原的调用必须经由其所有者 Repo 间接调用** , 本类的还原接口不开放给外部 .
+    3. **备份与还原由其所有者 Repo 调用** .
+       原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
+              versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
+              然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+       故本类的 initBackUp 与 restoreTo 是 public , 由 Repo 直接调用 ;
+       但外部不得绕过 Repo 直接使用本类做任何事 .
     4. 构造器对外可见 , 是因为 Repository 需要据此产出"已分配 id 但未初始化"或"已持有元信息"的实例 ;
-       但外部不得绕过 Repo 直接使用本类做任何事 , 尤其不得直接还原 .
+       但外部不得绕过 Repo 直接使用本类做任何事 .
     5. 输出的实质动作由子组件完成 : 目录结构由 FolderStructure 输出 , 文件由 File 输出 ,
        本类只负责编排它们的先后次序 .
     6. **本类只读内存缓存 , 绝对不改写它** .
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
-       故本类的 backUp 只**产出**汇总结果 , 由调用方转交 chunk 引擎统一落库 .
+       故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交 chunk 仓库统一落库 .
 */
 
 public class Version {
@@ -253,7 +258,8 @@ public class Version {
         本接口只可在**可写**状态下调用 ; 处于只读状态的版本调用本接口将被拒绝 .
         本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
     */
-    BackUpSummary backUp(Path targetRootPath, Chunker chunker, ChunkFileRepository chunkFileRepository,
+    public BackUpSummary initBackUp(Path targetRootPath, Chunker chunker,
+            ChunkFileRepository chunkFileRepository,
             ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter)
             throws java.io.IOException {
         if (!isWritable()) {
@@ -300,7 +306,7 @@ public class Version {
         本接口不开放给外部 , 必须经由其所有者 Repo 间接调用 ,
         以保证 chunk 仓库路径始终由所有者掌握 .
     */
-    void restoreTo(Path targetPath, Path chunkRepoPath) throws java.io.IOException {
+    public void restoreTo(Path targetPath, Path chunkRepoPath) throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
         Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         if (!initialized) {

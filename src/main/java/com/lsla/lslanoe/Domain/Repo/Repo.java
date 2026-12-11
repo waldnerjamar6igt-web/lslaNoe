@@ -172,19 +172,35 @@ public class Repo {
         */
         /* 接口职责 :
             第一步经由 VersionEngine 创建一个新的 Version , 它此时尚未初始化 ;
-            第二步经由 VersionEngine 令该 Version 完成备份 : 由 Version 内部扫描目标树 ,
-            多线程地令各 File 各自完成切分与投票 , 并在全部文件完成后统一刷新 chunk 缓存 ,
-            随后把结果持久化 , 使其成为本 Repo 的一个历史版本 ;
-            第三步由 VersionEngine 卸载该 Version , 结束其内存生命周期 .
+            第二步取得该 Version 的实例 , 调用其 initBackUp 完成备份 :
+            由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ,
+            并产出本次备份的汇总结果 ;
+            第三步把汇总结果交给 chunk 仓库统一落库 , 并使内存缓存与引用表对齐 ;
+            第四步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 ;
+            第五步由 VersionEngine 卸载该 Version , 结束其内存生命周期 .
+            原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
+                    versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
+                    然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
             本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
             本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
         versionEngine.generateVersion(repoId);
-        Version.BackUpSummary summary = versionEngine.backUp(repoId, targetPath);
+        Version version = versionEngine.getVersion(repoId);
+        if (version == null) {
+            throw new IllegalStateException("版本创建失败: repo " + repoId);
+        }
+        Version.BackUpSummary summary;
+        try {
+            summary = version.initBackUp(targetPath, chunkRepository.chunker(),
+                    chunkRepository.chunkFileRepository(), chunkRepository.cacheInRAM(),
+                    chunkRepository.voter());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("备份失败: repo " + repoId, e);
+        }
         /* 备份完成后 , 由本 Repo 负责改写 chunk 缓存 :
            Version 与 File 只读缓存 , 不改写它 .
-           汇总结果交由 chunk 引擎统一落库 : 补齐各文件的 chunk 身份 ,
+           汇总结果交由 chunk 仓库统一落库 : 补齐各文件的 chunk 身份 ,
            登记 chunk 与本版本的引用 , 并使内存缓存与引用表对齐 . */
         try {
             chunkRepository.backUpCacheFresh(summary.fileRefs(), summary.versionId());
@@ -222,10 +238,14 @@ public class Repo {
             输入要还原的版本 id 与还原输出位置 .
         */
         /* 接口职责 :
-            经由 VersionEngine 只读加载指定版本 , 依据其内存中的元信息与本 Repo 的 chunk 仓库
-            将其还原到指定位置 , 操作结束后必定卸载该版本 .
+            经由 VersionEngine 只读加载指定版本 , 取得其实例 ,
+            调用其 restoreTo 依据内存中的元信息与本 Repo 的 chunk 仓库将其还原到指定位置 ,
+            操作结束后必定卸载该版本 .
             还原是只读场合 , 故以只读状态加载 : 确保还原过程不会改动内存中的元信息 ,
             也不会把未预期的变更写回数据库 .
+            原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
+                    versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
+                    然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
             目录型 Repo 在输出位置下建以原目录名命名的子目录 , 内含该目录树 ;
             文件型 Repo 在输出位置下直接写出该文件本身 .
         */
@@ -234,7 +254,7 @@ public class Repo {
             if (version == null) {
                 throw new IllegalStateException("版本加载失败: " + versionId);
             }
-            versionEngine.restoreTo(repoId, versionId, resolveOutputRoot(path), chunkRepoPath);
+            version.restoreTo(resolveOutputRoot(path), chunkRepoPath);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("还原失败: version " + versionId, e);
         } finally {
