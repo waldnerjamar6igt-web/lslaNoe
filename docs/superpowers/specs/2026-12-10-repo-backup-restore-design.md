@@ -394,9 +394,8 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    │    │    ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
   │                    │    │    └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
   │                    │    └─ ChunkFileRepository  chunk 文件的物理读写
-  │                    ├─ Chunker               per-Repo：CDC 切分 + SHA-256
-  │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
-  │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
+  │                    │    （切分与投票不在此 —— 它们是 File 的静态方法）
+  │                    └─ ChunkBoundaryDetector  切点判定契约（算法可替换，在 version 包）
   │
   └─► 备份会话 ChunkBackupSession        （**每次 version 备份期间临时存在**）
         ├─ 切分器 / chunk 文件仓库 / 内存缓存只读视图 / 身份判定器
@@ -510,6 +509,8 @@ repo.backUp()
 - **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、内存缓存、会话去重集与身份判定器，全部是在 `init()` 执行期间经由**备份会话**短暂借用的，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
 - **`ChunkBackupSession` 的存在意义**：它回答"谁在什么时刻持有谁"。切分器与 chunk 仓库等部件由 `ChunkRepository` 独占（它也是 chunk 仓库路径的所有者），备份时收成一件交给 `Version`，由 `Version` 借给各 `File`；会话去重集则随会话而生、随会话而灭，无人能把它带出这次备份。
 - **`ChunkRepository` 是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径，需要时经由 `ChunkRepository` 取得。`ChunkRepository` 的 `chunker()` / `voter()` / `cacheInRAM()` / `chunkFileRepository()` 已收窄为 package-private，外部要拿 chunk 部件只能整件取走会话。
+- **切分与投票归 `File` 的静态方法**：`File.cutIntoChunks(...)` / `File.forEachChunk(...)` / `File.voteOutIntnlFileId(...)`。原独立的 `Chunker` 与 `IntnlFileIdVoter` 已并入 `File` 并删除。依据："切分和投票的机制可以做成File的静态函数方法"、"chunkRepository本质上只是管理缓存的刷新，维护chunk文件仓库，并且在软件Repo完成实例化的同时从数据库加载缓存到内存，并且在Version 备份，删除的时候 刷新缓存的组件，其职责紧密依附于其持有的数据，而不管 chunk的切分 和 投票"。
+- **`ChunkRepository` 只做四件事**：加载缓存（Repo 实例化时）、刷新缓存（备份完成 / 版本删除时）、维护 chunk 文件仓库、提供备份会话。它不切分、不投票。
 - **扫描器归 `Version` 的静态方法**：`Version.scanTargetTree(Path targetRootPath, Long versionId)` 返回 `ScanResult(FolderStructure, List<File>)`。它是 static 的，因为结果只取决于"目标树长什么样"与"这批文件属于哪个版本"，与具体实例无关；它归 `Version` 而非独立组件，因为扫描的产物正是"一个版本的全貌"。
 - **`Repository` 不负责创建 Version**：它是操作数据的抽象工具，不决定 Version 该由谁持有、处于什么状态。Version 的创建必须经由 `VersionEngine`；`Repository` 只提供"建记录 + 分配 id + 组装空壳 Version"这一项底层操作，由 `VersionEngine` 调用。
 - **`File` 不自行删除与销毁**：它的生命周期完全与 `Version` 绑定，随 Version 的卸载或删除一并结束。它没有 `removeSelf()` 之类的接口。

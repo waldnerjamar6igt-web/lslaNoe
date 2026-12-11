@@ -9,7 +9,18 @@ import java.util.Set;
 
 /* 组件释意 :
     chunk 引用关系管理组件 .
-    它是 Repo 的 chunk 机制子组件 , 负责维护 chunk 的**两条引用关系** :
+    它是 Repo 的 chunk 机制子组件 , **职责紧密依附于它所持有的数据** :
+    它持有的就是本 Repo 的 chunk 引用关系 , chunk 内存缓存 ,
+    以及本 Repo 的 chunk 文件仓库 .
+    它只做四件事 :
+    一 , **加载缓存** : 在 Repo 实例化的同时 , 从数据库读出本 Repo 的 chunk 身份 ,
+        重建内存缓存 ;
+    二 , **刷新缓存** : 在 Version 备份完成 , 或版本被删除时 ,
+        把最新的引用关系落库 , 并使内存缓存与表2 严格一致 ;
+    三 , **维护 chunk 文件仓库** : 清理那些已无任何版本引用的 chunk 文件 ;
+    四 , **提供备份会话** : 把 chunk 仓库与内存缓存收成一件 ,
+        交由 Version 在备份期间借给各 File .
+    它维护 chunk 的**两条引用关系** :
         表1  chunk_ref_version : chunkHash -> versionId . 哪个版本需要这个 chunk .
         表2  chunk_ref_file    : chunkHash -> intnlFileId . 这个 chunk 属于哪个内部文件身份 .
     它同时持有内存缓存 , 因为表2 是内存缓存的权威来源 , 而投票需要频繁读取 .
@@ -20,9 +31,19 @@ import java.util.Set;
            "在文件系统中其对应的chunk仓库的所有者" ;
            "chunkRepository的职责就是 删除 对应的chunk - version 列 , 并且顺便执行一次 扫描并且清除无头chunk" .
 
+    **它不管切分 , 也不管投票** :
+    切分与投票是"一个文件如何完成自己的备份"的组成部分 , 属于 File 的机制 ,
+    与"缓存怎么刷新" , "chunk 文件怎么存"互不相干 .
+    依据 : "chunkRepository本质上只是管理缓存的刷新 , 维护chunk文件仓库 ,
+            并且在软件Repo完成实例化的同时从数据库加载缓存到内存 ,
+            并且在Version 备份 , 删除的时候 刷新缓存的组件 ,
+            其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" .
+
     **它不持有 chunk 文件仓库的写权限** : 新 chunk 的写入由各 File 在切分时自行完成 ,
-    因为写盘与投票是交织进行的 . 本组件只在清理无头 chunk 时 ,
-    才需要删除 chunk 文件仓库中已无版本引用的那些文件 .
+    因为写盘与投票是交织进行的 . 本组件持有 chunk 文件仓库 , 但那是为了
+    一 , 在清理无头 chunk 时删除已无版本引用的那些文件 ;
+    二 , 在备份期间经由备份会话把它的写入能力临时授予各 File .
+    它自己不在备份过程中写 chunk .
     这正好对应用户原话 : "其对于 chunk文件仓库 没有写的权限" .
 
     **它是唯一有权改写 chunk 缓存的组件** :
@@ -47,27 +68,36 @@ import java.util.Set;
         chunk 文件仓库由本组件据此创建与持有 , 上层不直接持有该路径 .
         原话 : "在文件系统中其对应的chunk仓库的所有者" .
     四 , chunk 内存缓存 . 它是表2 的内存镜像 .
-    五 , chunk 文件仓库 . 本组件只在清理无头 chunk 时需要它 , 且只需要它的**删除**能力 .
+    五 , chunk 文件仓库 . 本组件持有它 , 以便在清理无头 chunk 时删除文件 ,
+        并在备份期间供各 File 写入新 chunk .
 */
 /* 拥有的状态 :
     内存缓存的内容 . 它是表2 的副本 , 表2 才是权威 .
     原话 : "cacheInRAM.update() : make cacheInRAM's chunkHash - intnlFileId same as cacheInDB's" .
 */
 /* 职责和边界 :
-    1. 维护 chunk 与版本的引用关系 ( 表1 ) 的写入与删除 .
-    2. 维护 chunk 与内部文件身份的引用关系 ( 表2 ) 的写入与删除 .
-    3. 维护内存缓存 , 使其与表2 严格一致 .
-    4. 清理无头 chunk : 凡在表2 中 , 却在表1 中已不存在的 chunk ,
+    1. **加载缓存** : 在 Repo 实例化的同时 , 从数据库读出本 Repo 的 chunk 身份 ,
+       重建内存缓存 .
+    2. **刷新缓存** : 在 Version 备份完成 , 或版本被删除时 ,
+       把最新的引用关系落库 , 并使内存缓存与表2 严格一致 .
+    3. 维护 chunk 与版本的引用关系 ( 表1 ) 的写入与删除 .
+    4. 维护 chunk 与内部文件身份的引用关系 ( 表2 ) 的写入与删除 .
+    5. 清理无头 chunk : 凡在表2 中 , 却在表1 中已不存在的 chunk ,
        其表2 的行与对应的 chunk 文件都应被清除 .
-    5. **是本 Repo 的 chunk 仓库路径的唯一持有者** . 上层若需知道 chunk 仓库在哪 ,
+    6. **是本 Repo 的 chunk 仓库路径的唯一持有者** . 上层若需知道 chunk 仓库在哪 ,
        一律经由本组件取得 , 不得自行保存 .
+    7. 提供备份会话 : 把 chunk 仓库与内存缓存收成一件 ,
+       交由 Version 在备份期间借给各 File .
     边界 :
-    1. **不写 chunk 文件** . 新 chunk 的写入由各 File 自行完成 ,
+    1. **备份过程中不写 chunk 文件** . 新 chunk 的写入由各 File 自行完成 ,
        写盘权由 version 备份期间的会话去重集裁决 , 保证只有一份 .
-    2. 不分配 id , 不触碰备份目标路径 , 不做目录遍历 .
-    3. 不认识 Version , 不认识 Repo , 不认识文件身份的含义 .
-    4. 不管理 chunk 文件仓库的写 , 只在清理无头 chunk 时删除文件 .
-    5. **不持有会话级去重集** . 它由 version 整体备份操作建立 ,
+       本组件持有 chunk 文件仓库 , 但只在清理无头 chunk 时用它删除文件 ,
+       并在备份期间经由会话把写入能力临时授予各 File .
+    2. **不切分 , 不投票** . 二者是 File 自身的机制 .
+    3. 不分配 id , 不触碰备份目标路径 , 不做目录遍历 .
+    4. 不认识 Version , 不认识 Repo , 不认识文件身份的含义 .
+    5. 不管理 chunk 文件仓库的写 , 只在清理无头 chunk 时删除文件 .
+    6. **不持有会话级去重集** . 它由 version 整体备份操作建立 ,
        只在本次备份期间存活 , 本组件不持有它 .
 */
 public final class ChunkRepository {
@@ -90,12 +120,6 @@ public final class ChunkRepository {
     /* chunk 文件仓库 . 本组件只在清理无头 chunk 时用它删除文件 . */
     private final ChunkFileRepository chunkFileRepository;
 
-    /* 切分器 . 备份时转交给各 File . */
-    private final Chunker chunker;
-
-    /* 内部文件身份投票器 . 备份时转交给各 File . */
-    private final IntnlFileIdVoter voter;
-
     /* 职责实现 :
         构造一个 chunk 引用关系管理组件 .
     */
@@ -109,15 +133,11 @@ public final class ChunkRepository {
         chunk 文件仓库由本组件依据路径自行创建 : 本组件是该路径的所有者 ,
         上层不需要也不应另行持有它 .
     */
-    public ChunkRepository(Long repoId, DataSource dataSource, Path chunkRepoPath,
-            ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
-            int targetChunkSize) {
+    public ChunkRepository(Long repoId, DataSource dataSource, Path chunkRepoPath) {
         this.repoId = java.util.Objects.requireNonNull(repoId, "repoId");
         this.dataSource = java.util.Objects.requireNonNull(dataSource, "dataSource");
         this.chunkRepoPath = java.util.Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.chunkFileRepository = new ChunkFileRepository(chunkRepoPath);
-        this.chunker = new Chunker(boundaryDetector, minChunkSize, maxChunkSize, targetChunkSize);
-        this.voter = new IntnlFileIdVoter();
         this.cacheInDB = new ChunkCacheInDB(dataSource, repoId);
         this.cacheInRAM = new ChunkCacheInRAM();
     }
@@ -131,13 +151,35 @@ public final class ChunkRepository {
     /* 接口职责 :
         本组件是**唯一**知道本 Repo 的 chunk 部件的组件 ,
         故会话的装配权也在它这里 .
-        本接口把切分器 , chunk 文件仓库 , 内存缓存与身份判定器收成一件 ,
+        本接口把 chunk 文件仓库与内存缓存收成一件 ,
         并**新建**一个会话去重集 , 交由 Version 借给各 File .
         会话的生命周期等于本次 version 整体备份操作 : 备份结束 , 它连同其去重集一并被丢弃 .
         原话 : "维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" .
+        **切分与投票不入会话** : 二者是 File 自身的机制 , 不经会话转交 .
     */
     public ChunkBackupSession openBackupSession() {
         throw new UnsupportedOperationException("备份会话开启实现待补");
+    }
+
+    /* 职责实现 :
+        从数据库加载本 Repo 的 chunk 缓存到内存 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        **在软件 Repo 完成实例化的同时执行** :
+        Repo 一旦被造出来 , 它就应当立刻拥有本 Repo 的全部 chunk 身份 ,
+        否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
+        本接口读出表2 的全量内容 , 以它为准重建内存缓存 ,
+        使内存镜像与表2 严格一致 .
+        原话 : "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" ;
+               "cacheInRAM.update() : make cacheInRAM's chunkHash - intnlFileId same as cacheInDB's" .
+        幂等 : 重复执行只是重新对齐 , 不产生额外影响 .
+        失败场景 : 数据库不可达 , 抛出 SQLException .
+    */
+    public void loadCacheFromDB() throws SQLException {
+        throw new UnsupportedOperationException("缓存加载实现待补");
     }
 
     /* 职责实现 :
@@ -153,35 +195,6 @@ public final class ChunkRepository {
     */
     public Path chunkRepoPath() {
         return chunkRepoPath;
-    }
-
-    /* 职责实现 :
-        取得本组件所持的切分器 .
-    */
-    /* 接口释意 :
-        无输入 , 输出切分器 .
-    */
-    /* 接口职责 :
-        **仅供本组件装配备份会话时使用** .
-        外部不应单独取走某个 chunk 部件 , 而应经由 openBackupSession 取得整件 ,
-        否则备份期间散落各处的部件 , 其生命周期便无从统一 .
-    */
-    Chunker chunker() {
-        return chunker;
-    }
-
-    /* 职责实现 :
-        取得本组件所持的身份判定器 .
-    */
-    /* 接口释意 :
-        无输入 , 输出身份判定器 .
-    */
-    /* 接口职责 :
-        **仅供本组件装配备份会话时使用** . 同上 ,
-        各 File 由会话取得它 , 依票数判定应沿用哪个内部身份 .
-    */
-    IntnlFileIdVoter voter() {
-        return voter;
     }
 
     public Long getRepoId() {

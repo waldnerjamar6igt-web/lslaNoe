@@ -16,12 +16,10 @@ import java.nio.file.Path;
         外部无从得知 chunk 仓库在磁盘上的位置 .
 */
 /* 持有的数据 :
-    一 , 切分器 . 各 File 用它把自身切成 chunk .
-    二 , chunk 文件仓库 . 各 File 用它写入新 chunk , 读回旧 chunk .
-    三 , chunk 内存缓存的**只读视图** . 各 File 用它统计身份命中 .
+    一 , chunk 文件仓库 . 各 File 用它写入新 chunk , 读回旧 chunk .
+    二 , chunk 内存缓存的**只读视图** . 各 File 用它统计身份命中 .
         它是上一次备份留下的身份快照 , 在本次备份期间不变 .
-    四 , 身份判定器 . 各 File 用它依票数判定应沿用哪个内部身份 .
-    五 , 会话去重集 . 本次备份期间新出现的 chunk 的原子认领凭据 .
+    三 , 会话去重集 . 本次备份期间新出现的 chunk 的原子认领凭据 .
 */
 /* 拥有的状态 :
     会话去重集的内容 . 它随备份进程不断增长 , 会话结束即整体废弃 .
@@ -40,17 +38,11 @@ import java.nio.file.Path;
 */
 public final class ChunkBackupSession {
 
-    /* 切分器 . */
-    private final Chunker chunker;
-
     /* chunk 文件仓库 . */
     private final ChunkFileRepository chunkFileRepository;
 
     /* chunk 内存缓存的只读视图 . 上一次备份留下的身份快照 . */
     private final ChunkCacheInRAM chunkCacheInRAM;
-
-    /* 身份判定器 . */
-    private final IntnlFileIdVoter voter;
 
     /* 会话去重集 . 本次备份专属 , 会话结束即整体废弃 . */
     private final ChunkDedupSet dedupSet = new ChunkDedupSet();
@@ -59,34 +51,21 @@ public final class ChunkBackupSession {
         构造一次备份的 chunk 会话 .
     */
     /* 接口释意 :
-        输入切分器 , chunk 文件仓库 , chunk 内存缓存与身份判定器 .
+        输入 chunk 文件仓库与 chunk 内存缓存 .
     */
     /* 接口职责 :
         把本次备份所需的 chunk 协作对象收在一处 , 使调用方无需逐个转交 .
         **会话去重集在此新建** , 不接受外部注入 :
         它必须与本次备份操作同生共死 , 注入一个跨备份存活的实例 ,
         恰恰违背它的性质 .
+        **切分器与身份判定器不在此列** : 二者是 File 自身的机制 ,
+        由 File 的静态方法自行承担 , 无须经由会话转交 .
     */
-    public ChunkBackupSession(Chunker chunker, ChunkFileRepository chunkFileRepository,
-            ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter) {
-        this.chunker = java.util.Objects.requireNonNull(chunker, "chunker");
+    public ChunkBackupSession(ChunkFileRepository chunkFileRepository,
+            ChunkCacheInRAM chunkCacheInRAM) {
         this.chunkFileRepository = java.util.Objects.requireNonNull(chunkFileRepository,
                 "chunkFileRepository");
         this.chunkCacheInRAM = java.util.Objects.requireNonNull(chunkCacheInRAM, "chunkCacheInRAM");
-        this.voter = java.util.Objects.requireNonNull(voter, "voter");
-    }
-
-    /* 职责实现 :
-        取得本次备份的切分器 .
-    */
-    /* 接口释意 :
-        无输入 , 输出切分器 .
-    */
-    /* 接口职责 :
-        供各 File 把自身切成 chunk .
-    */
-    public Chunker chunker() {
-        return chunker;
     }
 
     /* 职责实现 :
@@ -115,19 +94,6 @@ public final class ChunkBackupSession {
     */
     public ChunkCacheInRAM chunkCacheInRAM() {
         return chunkCacheInRAM;
-    }
-
-    /* 职责实现 :
-        取得身份判定器 .
-    */
-    /* 接口释意 :
-        无输入 , 输出身份判定器 .
-    */
-    /* 接口职责 :
-        供各 File 依票数判定应沿用哪个内部身份 .
-    */
-    public IntnlFileIdVoter voter() {
-        return voter;
     }
 
     /* 职责实现 :

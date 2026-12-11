@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo.chunk;
+package com.lsla.lslanoe.Domain.Repo.version;
 
 /* 组件释意 :
     内容定义切分 ( CDC , Content Defined Chunking ) 的边界检测契约 .
@@ -8,7 +8,8 @@ package com.lsla.lslanoe.Domain.Repo.chunk;
     从而使"同一份内容在任何一次备份中都切出同样的块"这一去重前提真正成立 .
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     本接口只描述"如何找切点" , 不规定使用哪一种滚动哈希算法 , 具体算法由实现方另行决定 .
-    它与 ChunkNaming 同为 chunk 机制对外共享的契约 , 故与 ChunkNaming 同在本包 .
+    它与 File 的切分机制同属一套 , 故同在 version 包 .
+    它与 ChunkNaming 一样是**对外共享的契约** : 实现方由外部提供 , 故为 public .
 */
 /* 持有的数据 :
     无 . 本接口不规定实现方持有何种数据 .
@@ -22,7 +23,7 @@ package com.lsla.lslanoe.Domain.Repo.chunk;
     1. 判定字节流中何处应切下一块 .
     2. 边界 : 纯计算 . 不触碰文件系统 , 不触碰数据库 , 不写任何 chunk .
     3. 边界 : 不认识 Version , 不认识 Repo , 不认识内部文件身份 .
-    4. 边界 : 不负责计算 chunk 的内容哈希 . 内容寻址是 Chunker 的职责 ,
+    4. 边界 : 不负责计算 chunk 的内容哈希 . 内容寻址是 File 切分机制的职责 ,
        二者是两回事 : 边界检测回答"在哪里切" , 内容哈希回答"这块叫什么" .
 */
 

@@ -13,13 +13,20 @@ import java.util.Objects;
     需要在内存中持续存在 , 直到 整个软件 在 用户要求 下 对 其影射的 目标目录 彻底停止维护(删除) , Repo才进行销毁 .
 */
 /* 持有的数据 :
-    一 , 自身的身份与目标
+    一 , 自身的身份与目标 .
         即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 .
         原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
 
-    二 , 本 Repo 的 chunk 机制子组件
+    二 , 本 Repo 的 chunk 机制子组件 chunkRepository 的操控权限 .
         即 ChunkRepository . 它是本 Repo 接触 chunk 机制的**唯一入口** ,
-        内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo .
+        内部持有 chunk 仓库 / 内存缓存 / 引用表组件 , 这些组件只服务于本 Repo .
+        **它只管三件事** : 缓存的刷新 , chunk 文件仓库的维护 ,
+        以及在 Repo 实例化时从数据库加载缓存到内存 .
+        **它不管切分 , 也不管投票** : 二者是 File 自身的机制 .
+        依据 : "chunkRepository本质上只是管理缓存的刷新 , 维护chunk文件仓库 ,
+                并且在软件Repo完成实例化的同时从数据库加载缓存到内存 ,
+                并且在Version 备份 , 删除的时候 刷新缓存的组件 ,
+                其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" .
         **本 Repo 不持有 chunk 仓库的路径** : 该路径归 ChunkRepository 独占 ,
         本 Repo 需要时经由它取得 .
         原话 : "在文件系统中其对应的chunk仓库的所有者" ;
@@ -27,7 +34,7 @@ import java.util.Objects;
         chunk 仓库组件是**唯一有权改写 chunk 缓存**的组件 : Version 与 File 只读缓存 ,
         备份结束后由本 Repo 把汇总结果交给它统一落库 .
 
-    三 , Version 生命周期管理组件
+    三 , Version 生命周期管理组件 的操控权限 
         即 VersionEngine . Version 的创建 , 懒加载 , 只读加载与卸载都由它负责 ,
         因为 Version 的生命周期较为复杂 , 集中到专门的组件里管理 , 比散落在本 Repo 中更清晰 .
         原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
@@ -77,6 +84,9 @@ import java.util.Objects;
        原话 : "其对于 chunk文件仓库 没有写的权限" .
     8. **本 Repo 不持有 chunk 仓库的路径** . 该路径归 ChunkRepository 独占 ,
        本 Repo 需要时经由它取得 .
+    9. **本 Repo 实例化的同时 , 其 chunk 缓存即被加载** :
+       否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
+       该加载由 ChunkRepository 完成 , 本 Repo 只在构造时触发它 .
 */
 
 
@@ -130,6 +140,10 @@ public class Repo {
         持久化抽象层的注入使本 Repo 能够自行读写自身在数据库中的数据 .
         **构造器不接收 chunk 仓库路径** : 该路径归 ChunkRepository 独占 ,
         本 Repo 无权自行指定它在磁盘上的位置 .
+        **构造的同时触发本 Repo 的 chunk 缓存加载** :
+        Repo 一旦被造出来 , 就应当立刻拥有本 Repo 的全部 chunk 身份 ,
+        否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
+        原话 : "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" .
     */
     public Repo(Long repoId, Path targetPath, ChunkRepository chunkRepository,
             Repository repository, VersionEngine versionEngine) {
@@ -139,6 +153,15 @@ public class Repo {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
+        /* 本 Repo 既然已经造出来 , 就必须立刻拥有本 Repo 的全部 chunk 身份 ,
+           否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
+           加载失败即意味着本 Repo 处于不完整状态 , 故令构造直接失败 ,
+           而不是造出一个"看似可用实则残缺"的实例 . */
+        try {
+            chunkRepository.loadCacheFromDB();
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("chunk 缓存加载失败: repo " + repoId, e);
+        }
     }
 
     public Long getRepoId() {

@@ -1,8 +1,10 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.chunk.ChunkBackupSession;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkCacheInRAM;
 import com.lsla.lslanoe.Domain.Repo.chunk.ChunkNaming;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
@@ -20,6 +22,11 @@ import java.util.Set;
     "扫描自身元数据 -> 切分 -> 投票定身份 -> 维护 chunk 仓库与引用"这一整套动作 .
     之所以把备份下沉到 File , 是因为切分与投票在本质上只能以单个文件为单位进行 ,
     且切分过程必须逐块串行 , 无法在文件之间并行 .
+    **切分与投票是 File 自身的机制** , 故以本类的静态方法承载 :
+    二者都是"一个文件如何完成自己的备份"的组成部分 ,
+    与"缓存怎么刷新" , "chunk 文件怎么存"互不相干 .
+    依据 : "切分和投票的机制可以做成File的静态函数方法" ;
+           "chunkRepository ... 其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" .
 */
 /* 持有的数据 :
     一 , 该文件在备份时刻的原文件属性
@@ -38,8 +45,8 @@ import java.util.Set;
 
     四 , 备份所需的协作对象
         **本类不持有任何 chunk 部件** .
-        切分器 , chunk 仓库 , 内存缓存 , 会话去重集与身份判定器 ,
-        都是在 init() 执行期间经由备份会话短暂借用 .
+        chunk 仓库 , 内存缓存 , 会话去重集 , 都是在 init() 执行期间经由备份会话短暂借用 ;
+        切分与投票则是本类自身的静态方法 , 无须向外部借 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限 , 其本质上不应该 持有 真正的缓存" .
         **"chunk 仓库的写入权限"在此理解为行为上的权限 , 而非字段上的持有** :
@@ -86,6 +93,18 @@ import java.util.Set;
 */
 public class File {
 
+    /* 默认最小块大小 : 64KB . 内容定义切分中 , 单块不得小于此值 . */
+    public static final int DEFAULT_MIN_CHUNK_SIZE = 64 * 1024;
+
+    /* 默认最大块大小 : 1MB . 内容定义切分中 , 单块不得大于此值 . */
+    public static final int DEFAULT_MAX_CHUNK_SIZE = 1024 * 1024;
+
+    /* 默认目标块大小 : 256KB . 实际块长由内容决定 , 但期望落在此值附近 . */
+    public static final int DEFAULT_TARGET_CHUNK_SIZE = 256 * 1024;
+
+    /* 阈值 : 命中数占比严格大于此值 , 才判定为已有文件的演进 . 原话 : "> 50 %" . */
+    private static final double EVOLUTION_THRESHOLD = 0.5;
+
     /* 该文件相对于备份目标根的相对路径 . 还原时据此把文件放回正确的位置 . */
     private final Path relativePath;
 
@@ -128,8 +147,8 @@ public class File {
     */
     /* 接口职责 :
         建立本文件的还原依据 . 内部身份此时尚未确定 , 待 init() 中的投票机制确立 .
-        **本构造器不接收任何 chunk 部件** : 切分器 , chunk 仓库 , 内存缓存 ,
-        会话去重集与身份判定器 , 都是在 init() 执行期间经由备份会话短暂借用的 .
+        **本构造器不接收任何 chunk 部件** : chunk 仓库 , 内存缓存 ,
+        会话去重集 , 都是在 init() 执行期间经由备份会话短暂借用的 .
         跨备份存活的去重凭据同样不由此传入 ,
         它由 version 整体备份操作持有 , 在 init() 期间短暂借用 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
@@ -225,6 +244,136 @@ public class File {
 
     public Long getVersionId() {
         return versionId;
+    }
+
+    /* 职责实现 :
+        切分一个文件 , 逐块交出其内容哈希与块内容 . 这是 File 的切分机制 .
+    */
+    /* 接口释意 :
+        输入待切分文件的路径 , 以及边界检测器 ;
+        再输入每一块切出后被调用的回调 .
+        输出该文件的 chunk 哈希顺序表 .
+    */
+    /* 接口职责 :
+        **本方法是静态的** : 切分是"如何把一个文件变成若干块"的纯计算 ,
+        不依赖任何 File 实例的状态 , 也不依赖任何 Repo .
+        切分是逐块串行进行的 , 故单次调用只处理一个文件 ;
+        但不同文件之间可以并行 , 各文件各自调用本方法 .
+        切分采用**内容定义切分 ( CDC )** : 切点由内容自身的特征决定 ,
+        而非按固定字节偏移 . 这是跨版本去重能够成立的前提 :
+        若按固定长度切 , 则在文件开头插入几个字节 ,
+        其后所有块的边界都会整体错位 , 同一份内容在不同备份中会切出完全不同的块 ,
+        去重随之失效 .
+        切分参数 ( 最小块长 , 最大块长 , 目标块长 ) 以区间而非单一值表达 ,
+        这正是内容定义切分与定长切分的根本差别 :
+        定长切分只有"块大小"一个数 , 内容定义切分则是"块大小的目标区间" ,
+        实际块长由内容决定 , 落在该区间之内 .
+        文件只读一遍 , 内存占用与单块大小同阶 , 与文件总长无关 .
+        回调抛出的异常应向上传递 , 由调用方决定是否中断本次切分 .
+        边界 : 不写 chunk 仓库 , 不投票 , 不触碰数据库 , 不认识版本 .
+        切点算法由外部注入 , 使切点判定与切分流程解耦 , 二者可各自独立演进 .
+    */
+    public static List<String> cutIntoChunks(Path filePath,
+            ChunkBoundaryDetector boundaryDetector, ChunkConsumer consumer)
+            throws java.io.IOException {
+        throw new UnsupportedOperationException("切分实现待补");
+    }
+
+    /* 职责实现 :
+        以回调方式逐块交出切分结果 , 使块内容不被整体驻留 .
+    */
+    /* 接口释意 :
+        输入待切分文件的路径 , 边界检测器 , 最小块长 , 最大块长 , 目标块长 ,
+        以及每一块切出后被调用的回调 .
+        输出该文件的 chunk 哈希顺序表 .
+    */
+    /* 接口职责 :
+        这是切分机制的主干 . cutIntoChunks 是它的简化形态 ,
+        适用于文件整体可驻留内存的场合 ;
+        大文件的切分应走本方法 , 由回调逐块接收 , 内存占用与单块大小同阶 ,
+        与文件总长无关 .
+        读取文件 , 依内容定义切分逐块切出 ,
+        每切出一块即刻以"内容哈希 + 块内容"调用回调 , 并把该块的哈希按顺序累积 ,
+        全部切完后交出该文件的 chunk 哈希顺序表 .
+        回调抛出的异常应向上传递 , 由调用方决定是否中断本次切分 .
+    */
+    public static List<String> forEachChunk(Path filePath,
+            ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
+            int targetChunkSize, ChunkConsumer consumer) throws java.io.IOException {
+        throw new UnsupportedOperationException("流式切分实现待补");
+    }
+
+    /* 职责实现 :
+        投票判定一个文件应沿用哪个内部身份 . 这是 File 的投票机制 .
+    */
+    /* 接口释意 :
+        输入本次切分的 chunk 哈希顺序表 , 本文件自身的 fileId , 以及内存缓存 ;
+        输出该文件应归属的内部文件身份 id .
+    */
+    /* 接口职责 :
+        **本方法是静态的** : 投票的输入是"本文件切出了哪些 chunk"与
+        "这些 chunk 在缓存中各自命中了哪些身份" , 两者都不依赖某个 File 实例 .
+        判据 : 统计各身份所得的票数 , 若最高票者占 chunk 总数的比例
+        **严格大于** 50 % , 则本文件是该身份文件的演进 , 沿用该身份 ;
+        否则本文件是全新文件 , 其内部身份取自身的 fileId .
+        原话 : "get the intnlFileId / if the intnlFileId ocred most frquently count /
+                versionFile's chunk count > 50 % , we thk this version file is evolved form that intnlFile .
+                else auto create a intnlFile" .
+        严格大于而非大于等于 , 依原话 "> 50 %" .
+        chunk 总数为 0 ( 空文件 ) 时无票可投 , 直接取自身的 fileId .
+        **计票在本方法内部完成** : 计票用的 VoteCounter 是本次投票的局部对象 ,
+        由调用线程独占 , 不跨线程共享 .
+        **本方法只读内存缓存 , 绝不改写它** :
+        它反映的是上一次备份留下的身份快照 , 在本次备份期间必须保持不变 ,
+        否则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        边界 : 不切分 , 不写 chunk 仓库 , 不触碰数据库 , 不认识版本 .
+    */
+    public static Long voteOutIntnlFileId(List<String> chunkHashList, Long fileId,
+            ChunkCacheInRAM chunkCacheInRAM) {
+        throw new UnsupportedOperationException("投票实现待补");
+    }
+
+    /* 职责实现 :
+        取得投票判定所用的阈值 .
+    */
+    /* 接口释意 :
+        无输入 , 输出阈值 .
+    */
+    /* 接口职责 :
+        供调用方了解判定口径 . 阈值为 0.5 , 即票数占比须严格大于它 .
+    */
+    public static double evolutionThreshold() {
+        return EVOLUTION_THRESHOLD;
+    }
+
+    /* 组件释意 :
+        单块切分结果的消费者 .
+        以回调形式承载"块已切出 , 请接收"这一动作 .
+    */
+    /* 持有的数据 :
+        无 . 只承载一个动作 .
+    */
+    /* 拥有的状态 :
+        无 .
+    */
+    /* 职责和边界 :
+        1. 接收一块的内容哈希与原始内容 .
+        2. 边界 : 不认识文件 , 不认识 chunk 仓库 , 不认识版本 .
+           接收方自行决定这批字节如何处置 .
+    */
+    @FunctionalInterface
+    interface ChunkConsumer {
+        /* 职责实现 :
+            接收一个切好的块 .
+        */
+        /* 接口释意 :
+            输入该块的内容哈希与该块的原始内容 .
+        */
+        /* 接口职责 :
+            供切分动作在每切出一块时调用 . 典型用途是立即写入 chunk 仓库 ,
+            使块内容不被长时间驻留 .
+        */
+        void accept(String chunkHash, byte[] content) throws IOException;
     }
 
     /* 职责实现 :

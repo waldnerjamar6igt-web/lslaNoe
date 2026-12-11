@@ -27,7 +27,7 @@ import java.util.Set;
        它只在一次备份操作内存活 , 与本组件的跨备份身份映射无关 .
 */
 /* 职责和边界 :
-    1. 回答"某个 chunk 哈希被哪些内部文件身份使用" , 供投票器统计 .
+    1. 回答"某个 chunk 哈希被哪些内部文件身份使用" , 供 File 的投票机制统计 .
     2. 登记新的 chunk 与身份的引用关系 .
     3. 在某个 chunk 于表2 中被级联删除时 , 同步移除该 chunk .
     4. 边界 : 不判断 chunk 是否还有版本需要 , 那是表1 的职责 .
@@ -56,7 +56,7 @@ public final class ChunkCacheInRAM {
         输入 chunk 哈希与内部文件身份 .
     */
     /* 接口职责 :
-        维护两张索引的一致性 , 使投票器能够据此统计命中 .
+        维护两张索引的一致性 , 使 File 的投票机制能够据此统计命中 .
     */
     public void record(String chunkHash, Long intnlFileId) {
         throw new UnsupportedOperationException("内存缓存写入实现待补");
@@ -69,7 +69,7 @@ public final class ChunkCacheInRAM {
         输入 chunk 哈希 , 输出使用它的内部文件身份集合 .
     */
     /* 接口职责 :
-        为投票器提供命中依据 . 集合为空表示该 chunk 在本 Repo 内尚无已知归属 .
+        为 File 的投票机制提供命中依据 . 集合为空表示该 chunk 在本 Repo 内尚无已知归属 .
     */
     public Set<Long> lookup(String chunkHash) {
         throw new UnsupportedOperationException("内存缓存查询实现待补");
