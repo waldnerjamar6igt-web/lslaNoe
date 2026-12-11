@@ -23,6 +23,10 @@ import java.util.Set;
         即这个目录叫什么 , 下面挂着哪些子目录 .
         原话 : "tree's struction and order are the folder's struction and order" .
         保留逐层的子节点对象 , 而不是拍平成一维的路径列表 , 是因为每个节点都必须持有自己的 metaData .
+
+    **根节点的相对路径为空** : 目标树扫描产出的根节点代表备份目标根本身 ,
+    它不是目标树中的某个子目录 , 而是被扫描的起点 .
+    其下各级子目录的相对路径以目标根本身为基准 , 不含目标根的目录名 .
 */
 /* 拥有的状态 :
     无 .
@@ -35,11 +39,14 @@ import java.util.Set;
     3. 把自身的目录结构输出到指定的路径下 . 这是它参与"整体 Version 还原"的方式 ,
        由 Version 先调用本类的输出接口 , 再逐个调用各 File 的输出接口 , 从而完成整个版本的还原 .
     边界 :
-    1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用以实现整体的版本还原 .
+    1. **本类的调用者是 Version** . 本类作为 Version 的子组件 ,
+       由 Version 的静态扫描方法产出 , 并被 Version 调用以实现整体的版本还原 .
     2. 本类的输出动作限于目录本身 . 它不写文件 , 也不触碰 chunk .
     3. 本类不读写数据库 , 不认识 Repo .
     4. 本类不认识 chunk , 不涉及 chunk 的引用与存储 .
     5. 本类不含文件 . 文件由 Version 与 File 承载 , 二者在还原时按相对路径对齐 .
+    6. 本类不负责扫描 . 它只承载扫描的结果 ,
+       遍历目标树并组装本结构是 Version 的静态扫描方法的职责 .
 */
 public class FolderStructure {
 

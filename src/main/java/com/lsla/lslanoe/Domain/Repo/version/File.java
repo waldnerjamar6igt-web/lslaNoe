@@ -134,6 +134,12 @@ public class File {
         它由 version 整体备份操作持有 , 在 init() 期间短暂借用 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限" .
+        **两种构造场合** :
+        一 , **扫描产出** : 由 Version 的静态扫描方法调用 ,
+            此时 chunk 哈希顺序表为空 , 文件尚未初始化 ;
+        二 , **从数据库加载** : 此时 chunk 哈希顺序表已有内容 ,
+            文件已经完成过备份 .
+        二者的差别只体现在 chunk 哈希顺序表上 , 故共用本构造器 .
     */
     public File(Path relativePath, long size, Instant lastModifiedTime,
             Set<PosixFilePermission> permissions, String owner, String group,
@@ -144,7 +150,7 @@ public class File {
         this.permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
         this.owner = owner;
         this.group = group;
-        this.chunkHashList.addAll(chunkHashList);
+        this.chunkHashList.addAll(chunkHashList == null ? List.of() : chunkHashList);
         this.fileId = Objects.requireNonNull(fileId, "fileId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
     }

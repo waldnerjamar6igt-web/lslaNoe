@@ -54,6 +54,10 @@ import java.util.Map;
     4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁对它的持有 .
     5. 供给 Version 的引用 : 让 Repo 取得当前所持 Version .
     6. 删除 Version : 删除一段历史 , 并交还该版本曾占用的 chunk 哈希清单 .
+    7. **驱动 Version 的状态迁移** : 本组件是 Version 生命周期的唯一管理者 ,
+       故状态迁移 ( 置可写 / 置只读 / 标记初始化 / 填充 / 清空 ) 一律由本组件发起 .
+       Version 与本组件分处两个包 , 这些状态迁移方法因此是 public ,
+       但其调用者只有本组件 .
     **本组件不提供备份与还原接口** : 那两者是 Version 自身的行为 ,
     由 Repo 取得 Version 实例后直接调用 .
     边界 :
@@ -80,6 +84,10 @@ import java.util.Map;
     6. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
     7. **本组件不持有任何 per-Repo 的部件** , 故可由全体 Repo 共用 ;
        尤其它不持有 chunk 引用关系管理组件 , 因为那按 repoId 分区 , 每个 repo 各有一套 .
+    8. **本组件不负责备份与还原的内容** . 它只管 Version 的生命周期 ;
+       备份如何切分 , 还原如何输出 , 都是 Version 自身的职责 .
+    9. **本组件不扫描目标树** . 扫描是 Version 的静态方法 ,
+       它不依赖任何实例状态 , 故由 Version 自己承担 .
 */
 /* 组件释意 :
     单个 repo 当前所持 Version 的记录 .
