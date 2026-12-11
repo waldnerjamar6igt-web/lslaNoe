@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo;
+package com.lsla.lslanoe.Domain.Repo.chunk;
 
 /* 组件释意 :
     内容定义切分 ( CDC , Content Defined Chunking ) 的边界检测契约 .

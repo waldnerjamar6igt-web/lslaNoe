@@ -2,37 +2,46 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Persistence.Repository;
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.RepoChunkSupport;
+import com.lsla.lslanoe.Domain.Repo.version.Version;
 
 import java.nio.file.Path;
+import java.util.Map;
 
 /* 组件释意 :
     Version 生命周期 管理组件 .
-    它是 Repo 的子组件 , 负责 Version 的**全部生命周期动作** :
-    创建 , 懒加载 , 只读加载 , 卸载 .
+    它负责 Version 的**全部生命周期动作** : 创建 , 懒加载 , 只读加载 , 卸载 .
     原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
             包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载 ,
             这些内容不能直接交给Repo管理 , 应该 创建一个 子组件 VersionEngine 来进行管理 ,
             其 持有 Version 本体 , 职责就是 创建 Version , 加载(将数据库中的持久化Version)实例化到内存中供给操作 ,
             供给Repo取出Version的引用 , 加载只读Version ,
             卸载 Version(将对于Version的更改写入数据库 , 并且 销毁对于 自身也就是VersionEngine对于Version应用的持有)" .
-    它是**每个 Repo 各持一份**的 : 因为 Version 归属于某个 Repo ,
-    而其装载 , 备份 , 还原所需的 chunk 仓库与引用关系也都局限于该 Repo 的作用域 .
-    做成全局单例会让不同 Repo 的 chunk 互相命中 , 违背不做全局去重的约束 .
+    **它是全体 Repo 共用的一个组件 , 不是每个 Repo 各持一份** .
+    但共用的前提是**严格隔离** : 本组件的每一个接口都要求调用方显式给出 repoId ,
+    本组件据此确保每个 Repo 只能加载 , 卸载 , 只读加载**属于自己的** Version ,
+    使 Repo 之间互不知晓对方的存在 , 互不看见对方的 Version .
+    原话 : "需要描述的是 versionEngine 这里不是一个单例 , 所有repo公用一个 versionEngine ,
+            但是versionEngine应该通过接口参数 确保 每个repo只能加载 和 卸载 以及 只读加载 属于自己的 version ,
+            让 repo 之间不知道 其他repo及其version的存在" .
+    隔离由两处共同保证 :
+    一 , **版本记录以 repoId 为归属** . 数据库中每个 Version 都记着它属于哪个 repo ,
+        任何按 versionId 的读取 , 都必须同时校验该 version 确实属于所给的 repoId ,
+        否则视为"该 repo 下不存在此版本" ;
+    二 , **内存中的持有按 repoId 分区** . 本组件持有的是"每个 repo 至多一个 Version" ,
+        而非"全局至多一个 Version" . 不同 repo 的 Version 各自独立 ,
+        一个 repo 的加载与卸载不会牵动另一个 repo .
 */
 /* 持有的数据 :
-    一 , 本组件所管理的那个 Version 本体 .
-        即当前在内存中持有的 Version . 同一时刻至多一个 .
-    二 , 通往持久化数据的通道 .
+    一 , 通往持久化数据的通道 .
         即创建 Version , 读取 Version , 把 Version 的变更写回数据库所依赖的抽象层 .
-    三 , 本 Repo 的 chunk 协作对象 .
-        即备份时各 File 所需的切分器 , chunk 仓库 , 引用表组件 , 内存缓存与身份判定器 .
-        备份时要把它们转交给 Version .
-    四 , 本组件所处的 Repo 的身份 .
-        即创建 Version 时要把它交给数据库 .
+    二 , 当前在内存中持有的 Version , **按 repoId 分区** .
+        即 repoId -> 该 repo 当前所持的 Version . 同一个 repo 至多持有一个 ,
+        不同 repo 各自独立 .
+        原话 : "Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
+                对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
 */
 /* 拥有的状态 :
-    当前所持 Version 的状态 . 即 VersionState 所述的三个阶段之一 .
+    各 repo 当前所持 Version 的状态 . 即 VersionState 所述的三个阶段之一 .
     本组件依据它决定放行哪些操作 , 并在装载与卸载之间保证状态与实际一致 .
 */
 /* 职责和边界 :
@@ -41,20 +50,23 @@ import java.nio.file.Path;
     2. 懒加载 Version : 把数据库中持久化的 Version 实例化到内存中 , 持有其引用 ,
        并以**可写**状态提供给调用方 .
     3. 只读加载 Version : 同上 , 但以**只读**状态提供 , 调用方不得对其写入 .
-    4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁本组件对它的持有 .
+    4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁对它的持有 .
     5. 供给 Version 的引用 : 让 Repo 取得当前所持 Version .
     边界 :
     1. **本组件是 Version 生命周期的唯一管理者** . 外部不得绕过本组件持有或操作 Version .
-    2. 本组件不实现备份的业务逻辑 . 备份由 Version 自身的 backUp 完成 ,
+    2. **所有接口都以 repoId 为第一参数** , 以此确保跨 repo 的隔离 :
+       一个 repo 无法加载 , 卸载 , 或只读加载另一个 repo 的 Version ;
+       它甚至无法得知另一个 repo 有哪些 Version .
+    3. 本组件不实现备份的业务逻辑 . 备份由 Version 自身的 backUp 完成 ,
        本组件只负责为它准备好一切协作对象 , 并在它完成后把结果落库 .
-    3. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
-    4. 本组件不分配 repoId ; repoId 由 Repository 分配 , 经构造注入 .
+    4. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
+    5. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
 */
 /* 组件释意 :
-    Version 的持有者 .
-    它把"当前持有哪个 Version , 它处于什么状态"这两件事收在一处 ,
+    单个 repo 当前所持 Version 的记录 .
+    它把"这个 repo 持有哪个 Version , 它处于什么状态"收在一处 ,
     使 VersionEngine 的其余部分不必各自维护这些过程状态 .
-    放在本包内 , 与 Version 同包 , 是因为它直接触碰 Version 的内部状态 .
+    放在本包内 , 与 VersionEngine 同包 , 是因为它直接触碰 Version 的内部状态 .
 */
 /* 持有的数据 :
     当前所持的 Version , 以及它的状态 .
@@ -66,7 +78,7 @@ import java.nio.file.Path;
     1. 记录当前所持 Version 与其状态 , 并在移交引用时一并交出 .
     2. 边界 : 不做任何业务动作 , 只承载状态 .
 */
-class VersionHolder {
+class VersionSlot {
 
     /* 当前所持的 Version . 未持有时为 null . */
     private Version version;
@@ -136,70 +148,75 @@ class VersionHolder {
 
 public class VersionEngine {
 
-    /* 本组件所管理的 Version 的持有者 . */
-    private final VersionHolder holder = new VersionHolder();
+    /* 各 repo 当前所持 Version 的记录 . 以 repoId 为键 , 实现跨 repo 的隔离 . */
+    private final Map<Long, VersionSlot> slots = new java.util.concurrent.ConcurrentHashMap<>();
 
     /* 持久化抽象层 . 本组件的一切持久化动作都经由它 . */
     private final Repository repository;
-
-    /* 本 Repo 的 id . 创建 Version 时要把它交给数据库 . */
-    private final Long repoId;
-
-    /* 本 Repo 的 chunk 协作对象 . 备份时转交给 Version . */
-    private final RepoChunkSupport chunkSupport;
 
     /* 职责实现 :
         构造一个 Version 生命周期管理组件 .
     */
     /* 接口释意 :
-        输入持久化抽象层 , 本 Repo 的 id , 以及本 Repo 的 chunk 协作对象 .
+        输入持久化抽象层 .
     */
     /* 接口职责 :
-        把本组件的作用域固定在某一个 Repo 上 : 它所管理的 Version 归属于该 Repo ,
-        其备份所需的 chunk 仓库与引用关系也局限于该 Repo .
+        把本组件与持久化层绑定 . 本组件**不持有任何 repo 专属的状态** ,
+        它的全部状态都以 repoId 为键分区存放 , 故可由全体 Repo 共用 .
     */
-    public VersionEngine(Repository repository, Long repoId, RepoChunkSupport chunkSupport) {
+    public VersionEngine(Repository repository) {
         this.repository = java.util.Objects.requireNonNull(repository, "repository");
-        this.repoId = java.util.Objects.requireNonNull(repoId, "repoId");
-        this.chunkSupport = java.util.Objects.requireNonNull(chunkSupport, "chunkSupport");
+    }
+
+    /* 职责实现 :
+        取得某个 repo 当前所持 Version 的槽位 , 必要时新建 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        各 repo 的持有状态彼此独立 : 一个 repo 的槽位被创建或释放 , 都不影响其他 repo .
+    */
+    private VersionSlot slotOf(Long repoId) {
+        return slots.computeIfAbsent(repoId, id -> new VersionSlot());
     }
 
     /* 职责实现 :
         创建一个新的 Version . 它此时处于未初始化状态 , 尚未完成备份 .
     */
     /* 接口释意 :
-        无输入 , 输出新建 Version 的 versionId .
+        输入所属的 repoId , 输出新建 Version 的 versionId .
     */
     /* 接口职责 :
         在数据库中创建一条 Version 记录 , 为其分配 versionId ,
-        并产出一个**处于未初始化状态**的 Version , 以可写状态持有 .
+        并产出一个**处于未初始化状态**的 Version , 以可写状态持有于该 repo 的槽位中 .
         该 Version 此时只有身份(归属 , 版本号 , 产生时刻) , 尚无文件夹结构与文件 ,
         也尚无内部身份 . 它必须再经由 backUp 才能成为一个完整的历史版本 .
         原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
                 此时Version处于一种未初始化状态 , 其初始化需要 .loadVersion();
                 返回VersionId , 然后 getVersion(versionId); 获取 , 然后调用Version.backUp()" .
-        失败场景 : 本组件已持有另一个 Version 时 , 视为无效 , 不重复创建 .
+        失败场景 : 该 repo 已持有另一个 Version 时 , 视为无效 , 不重复创建 .
     */
-    public Long generateVersion() {
+    public Long generateVersion(Long repoId) {
         throw new UnsupportedOperationException("Version 创建实现待补");
     }
 
     /* 职责实现 :
-        令当前所持的 Version 完成备份 .
+        令某个 repo 当前所持的 Version 完成备份 .
     */
     /* 接口释意 :
-        输入待备份的目标根路径 .
+        输入所属的 repoId 与待备份的目标根路径 .
     */
     /* 接口职责 :
-        取当前所持的 Version , 令其完成备份 : 它自行扫描目标树 ,
-        多线程地令各 File 切分与投票 , 并在全部文件完成后统一刷新 chunk 缓存 ;
-        备份完成后 , 把结果写回数据库 , 令其成为该 Repo 的一个历史版本 ;
+        取该 repo 所持的 Version , 令其完成备份 : 它自行扫描目标树 ,
+        多线程地令各 File 切分与投票 , 并在全部文件完成后产出汇总结果 ;
+        备份完成后 , 把结果写回数据库 , 令其成为该 repo 的一个历史版本 ;
         随后卸载该 Version , 结束其内存生命周期 .
         把"创建"与"备份"分为两步 , 是因为创建 Version 只需一个 versionId ,
         而备份需要知道备份的是哪个目标根路径 ; 两者的输入不同 , 拆开更清晰 .
-        失败场景 : 当前没有持有 Version 时 , 视为无效 .
+        失败场景 : 该 repo 未持有 Version 时 , 视为无效 .
     */
-    public void backUp(Path targetRootPath) {
+    public Version.BackUpSummary backUp(Long repoId, Path targetRootPath) {
         throw new UnsupportedOperationException("Version 备份实现待补");
     }
 
@@ -207,17 +224,18 @@ public class VersionEngine {
         懒加载一个已存在的 Version , 并以可写状态提供给调用方 .
     */
     /* 接口释意 :
-        输入要加载的 versionId .
+        输入所属的 repoId 与要加载的 versionId .
     */
     /* 接口职责 :
         把数据库中持久化的 Version 连同其文件夹结构 , 文件元信息与 chunk 顺序表一并实例化到内存 ,
-        以可写状态持有并返回其引用 .
+        以可写状态持有于该 repo 的槽位中并返回其引用 .
         加载期间 , 内存中的元信息与数据库中的元信息同时存在 ,
         后续的还原与备份只依赖内存中的这一份 .
-        本组件已持有另一个 Version 时 , 视为无效 , 不重复加载 .
-        失败场景 : 数据库中不存在该 versionId 时 , 抛出运行时异常 , 不返回 null .
+        **隔离** : 该 versionId 必须确实属于所给的 repoId , 否则视为不存在 .
+        该 repo 已持有另一个 Version 时 , 视为无效 , 不重复加载 .
+        失败场景 : 该 repo 下不存在该 versionId 时 , 抛出运行时异常 , 不返回 null .
     */
-    public Version loadVersion(Long versionId) {
+    public Version loadVersion(Long repoId, Long versionId) {
         throw new UnsupportedOperationException("Version 懒加载实现待补");
     }
 
@@ -225,7 +243,7 @@ public class VersionEngine {
         只读加载一个已存在的 Version , 并以只读状态提供给调用方 .
     */
     /* 接口释意 :
-        输入要加载的 versionId .
+        输入所属的 repoId 与要加载的 versionId .
     */
     /* 接口职责 :
         与懒加载相同 , 同样把数据库中的 Version 实例化到内存 ,
@@ -233,70 +251,93 @@ public class VersionEngine {
         也不得通过它把变更带回内存 .
         用于还原与查看这类不应产生任何变更的场合 ,
         以确保这些场合不会意外改动内存中的元信息 , 也不会把未预期的变更写回数据库 .
-        本组件已持有另一个 Version 时 , 视为无效 , 不重复加载 .
+        **隔离** : 该 versionId 必须确实属于所给的 repoId , 否则视为不存在 .
+        该 repo 已持有另一个 Version 时 , 视为无效 , 不重复加载 .
     */
-    public Version loadReadOnlyVersion(Long versionId) {
+    public Version loadReadOnlyVersion(Long repoId, Long versionId) {
         throw new UnsupportedOperationException("Version 只读加载实现待补");
     }
 
     /* 职责实现 :
-        取得当前所持 Version 的引用 .
+        取得某个 repo 当前所持 Version 的引用 .
     */
     /* 接口释意 :
-        无输入 , 输出当前所持的 Version .
+        输入所属的 repoId .
     */
     /* 接口职责 :
         供 Repo 取得 Version 的引用以完成备份 , 或完成还原 .
-        当前未持有 Version 时返回 null .
+        该 repo 未持有 Version 时返回 null .
+        **隔离** : 只能取得自己那个 repo 的 Version , 取不到别的 repo 的 .
     */
-    public Version getVersion() {
+    public Version getVersion(Long repoId) {
         throw new UnsupportedOperationException("Version 引用获取实现待补");
     }
 
     /* 职责实现 :
-        取得当前所持 Version 的状态 .
+        取得某个 repo 当前所持 Version 的状态 .
     */
     /* 接口释意 :
-        无输入 , 输出当前所持 Version 的状态 .
+        输入所属的 repoId .
     */
     /* 接口职责 :
         供调用方判断当前所持 Version 是否允许写入 .
-        当前未持有 Version 时返回 null .
+        该 repo 未持有 Version 时返回 null .
     */
-    public VersionState getVersionState() {
+    public VersionState getVersionState(Long repoId) {
         throw new UnsupportedOperationException("Version 状态获取实现待补");
     }
 
     /* 职责实现 :
-        卸载当前所持的 Version , 并把其变更写回数据库 .
+        卸载某个 repo 当前所持的 Version , 并把其变更写回数据库 .
     */
     /* 接口释意 :
-        无输入 .
+        输入所属的 repoId .
     */
     /* 接口职责 :
         把内存中 Version 的变更写回数据库 , 使运行时状态与数据库状态保持一致 ,
-        随后销毁本组件对它的持有 , 结束其内存生命周期 .
+        随后销毁对它的持有 , 结束其内存生命周期 .
         这是懒加载机制的收尾 : 每个操作加载了 Version 之后 , 都必须卸载 ,
         否则 Version 会活过操作结束 , 造成严重的内存泄漏 .
-        失败场景 : 当前没有 Version 处于持有状态时 , 算作幂等 , 不算失败 .
+        **隔离** : 只卸载该 repo 自己的 Version , 不牵动其他 repo .
+        失败场景 : 该 repo 没有 Version 处于持有状态时 , 算作幂等 , 不算失败 .
     */
-    public void unLoadVersion() {
+    public void unLoadVersion(Long repoId) {
         throw new UnsupportedOperationException("Version 卸载实现待补");
     }
 
     /* 职责实现 :
-        删除当前所持的 Version , 即删除一段历史 .
+        把某个 repo 的一个 Version 还原到指定路径下 .
     */
     /* 接口释意 :
-        输入要删除的 versionId .
+        输入所属的 repoId , 要还原的 versionId , 还原输出目录 , 以及本 repo 的 chunk 仓库路径 .
+    */
+    /* 接口职责 :
+        取该 repo 所持的 Version , 令其完成还原 .
+        还原是只读场合 , 故本接口要求该 Version 处于只读状态 ;
+        若当前所持的 Version 不是只读状态 , 则不予放行 .
+        Version 的还原接口不开放给外部 , 必经本组件 ,
+        以保证 chunk 仓库路径始终由其所有者掌握 , 且还原只可能落在本 repo 自己的 Version 上 .
+        **隔离** : 只能还原属于该 repo 的 Version .
+    */
+    public void restoreTo(Long repoId, Long versionId, Path targetPath, Path chunkRepoPath)
+            throws java.io.IOException {
+        throw new UnsupportedOperationException("版本还原实现待补");
+    }
+
+    /* 职责实现 :
+        删除某个 repo 的一个 Version , 即删除一段历史 .
+    */
+    /* 接口释意 :
+        输入所属的 repoId 与要删除的 versionId .
     */
     /* 接口职责 :
         删除该 Version 在数据库中的记录 , 并清理它在 chunk 引用关系表中的引用 ,
         随后结束其内存生命周期 .
-        删除一个 Version 后 , 本 Repo 的 chunk 仓库需相应清理 : 凡因此失去全部版本引用的 chunk ,
-        其物理文件也应被移除 . 该清理动作由 Repo 借 chunk 协作对象完成 .
+        删除一个 Version 后 , 该 repo 的 chunk 仓库需相应清理 : 凡因此失去全部版本引用的 chunk ,
+        其物理文件也应被移除 . 该清理动作由 Repo 借 chunk 引擎完成 .
+        **隔离** : 只能删除属于该 repo 的 Version .
     */
-    public void removeVersion(Long versionId) {
+    public void removeVersion(Long repoId, Long versionId) {
         throw new UnsupportedOperationException("Version 删除实现待补");
     }
 

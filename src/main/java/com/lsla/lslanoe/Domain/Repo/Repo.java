@@ -2,7 +2,8 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
 import com.lsla.lslanoe.Domain.Persistence.Repository;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.RepoChunkSupport;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkEngine;
+import com.lsla.lslanoe.Domain.Repo.version.Version;
 import java.nio.file.Path;
 import java.util.Objects;
 
@@ -16,10 +17,12 @@ import java.util.Objects;
         原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
 
     二 , 在文件系统中其对应的 chunk 仓库的所有者身份
-        即本 Repo 的 chunk 仓库在哪 , 以及通往 chunk 机制的门面 .
+        即本 Repo 的 chunk 仓库在哪 , 以及通往 chunk 机制的引擎 .
         原话 : "在文件系统中其对应的chunk仓库的所有者" ;
                "one repo's all version use one same chunkRepo" .
         同一个 Repo 的所有版本共用这一个 chunk 仓库 .
+        chunk 引擎是**唯一有权改写 chunk 缓存**的组件 : Version 与 File 只读缓存 ,
+        备份结束后由本 Repo 把汇总结果交给它统一落库 .
 
     三 , Version 生命周期管理组件
         即 VersionEngine . Version 的创建 , 懒加载 , 只读加载与卸载都由它负责 ,
@@ -62,6 +65,9 @@ import java.util.Objects;
        不转发备份与还原动作 . 使用者取得本 Repo 的引用后 , 直接调用 backUp / restoreVersionTo 即可 .
     5. 本 Repo 的职责限于 : 调用 Version 完成备份 , 以及维护本 Repo 仓库自身的状态 .
        备份的内在过程由 Version 完成 , 本 Repo 不代为编排 .
+    6. **本 Repo 是 chunk 缓存改写的发起方** : 备份结束后 ,
+       本 Repo 把 Version 产出的汇总结果交给 chunk 引擎 , 由它统一落库 .
+       Version 与 File 自身不改写缓存 .
 */
 
 
@@ -90,7 +96,7 @@ public class Repo {
 
     /* 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
        其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo . */
-    private final RepoChunkSupport chunkSupport;
+    private final ChunkEngine chunkEngine;
 
     /* 持久化抽象层 . 本 Repo 借它产生 version , 维护 version , 以及读写自身在数据库中的数据 . */
     private final Repository repository;
@@ -114,12 +120,12 @@ public class Repo {
         持久化抽象层的注入使本 Repo 能够自行读写自身及历史Version在数据库中的数据 ,
         从而实现 lazyLoad .
     */
-    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, RepoChunkSupport chunkSupport,
+    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, ChunkEngine chunkEngine,
             Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
-        this.chunkSupport = Objects.requireNonNull(chunkSupport, "chunkSupport");
+        this.chunkEngine = Objects.requireNonNull(chunkEngine, "chunkEngine");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
@@ -173,8 +179,17 @@ public class Repo {
             本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
-        versionEngine.generateVersion();
-        versionEngine.backUp(targetPath);
+        versionEngine.generateVersion(repoId);
+        Version.BackUpSummary summary = versionEngine.backUp(repoId, targetPath);
+        /* 备份完成后 , 由本 Repo 负责改写 chunk 缓存 :
+           Version 与 File 只读缓存 , 不改写它 .
+           汇总结果交由 chunk 引擎统一落库 : 补齐各文件的 chunk 身份 ,
+           登记 chunk 与本版本的引用 , 并使内存缓存与引用表对齐 . */
+        try {
+            chunkEngine.refreshCache(summary.fileRefs(), summary.versionId());
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException("缓存改写失败: repo " + repoId, e);
+        }
     }
 
     public RepoStatusChange maintainSelfStatus(){
@@ -214,15 +229,15 @@ public class Repo {
             文件型 Repo 在输出位置下直接写出该文件本身 .
         */
         try {
-            Version version = versionEngine.loadReadOnlyVersion(versionId);
+            Version version = versionEngine.loadReadOnlyVersion(repoId, versionId);
             if (version == null) {
                 throw new IllegalStateException("版本加载失败: " + versionId);
             }
-            version.restoreTo(resolveOutputRoot(path), chunkRepoPath);
+            versionEngine.restoreTo(repoId, versionId, resolveOutputRoot(path), chunkRepoPath);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("还原失败: version " + versionId, e);
         } finally {
-            versionEngine.unLoadVersion();
+            versionEngine.unLoadVersion(repoId);
         }
     }
 

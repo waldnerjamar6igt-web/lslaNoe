@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
+package com.lsla.lslanoe.Domain.Repo.chunk;
 
 import javax.sql.DataSource;
 import java.sql.SQLException;

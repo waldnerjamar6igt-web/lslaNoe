@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo;
+package com.lsla.lslanoe.Domain.Repo.version;
 
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;

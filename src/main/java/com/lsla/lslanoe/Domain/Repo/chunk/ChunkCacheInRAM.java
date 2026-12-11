@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
+package com.lsla.lslanoe.Domain.Repo.chunk;
 
 import java.util.HashMap;
 import java.util.HashSet;

@@ -1,11 +1,11 @@
-package com.lsla.lslanoe.Domain.Repo;
+package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInDB;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInRAM;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkRepo;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.Chunker;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.IntnlFileIdVoter;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkCacheInRAM;
+import com.lsla.lslanoe.Domain.Repo.chunk.FileRef;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.chunk.Chunker;
+import com.lsla.lslanoe.Domain.Repo.chunk.IntnlFileIdVoter;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -51,6 +51,10 @@ import java.util.Objects;
        但外部不得绕过 Repo 直接使用本类做任何事 , 尤其不得直接还原 .
     5. 输出的实质动作由子组件完成 : 目录结构由 FolderStructure 输出 , 文件由 File 输出 ,
        本类只负责编排它们的先后次序 .
+    6. **本类只读内存缓存 , 绝对不改写它** .
+       原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
+              就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
+       故本类的 backUp 只**产出**汇总结果 , 由调用方转交 chunk 引擎统一落库 .
 */
 
 public class Version {
@@ -218,37 +222,40 @@ public class Version {
     }
 
     /* 职责实现 :
-        完成本版本的备份 .
+        完成本版本的备份 , 并产出本次备份的汇总结果 .
     */
     /* 接口释意 :
         输入待备份的目标根路径 , 以及本 Repo 的 chunk 协作对象 .
+        输出本次备份的汇总结果 .
     */
     /* 接口职责 :
         本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
         它把此前分散在 Version 之上的初始化编排收纳进来 , 使"备份"这一动作
         在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 .
-        其内部包含三部分 :
+        其内部包含两部分 :
         一 , **扫描** : 遍历目标树 , 产出本版本的文件夹结构与全部 File .
                 此时的 File 均未初始化 : 它们已持有相对路径与文件身份 ,
                 但没有 chunk 哈希顺序表 , 也没有内部身份 .
         二 , **逐文件备份** : 多线程地调用各 File 的 init() , 使每个文件各自完成
                 切分 , 投票 , chunk 仓库维护与身份识别 .
                 文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
-                而并行之所以安全 , 是因为各 File 在此期间**只读**内存缓存 , 不刷新它 .
+                而并行之所以安全 , 是因为各 File 在此期间**只读**内存缓存 , 不改写它 .
                 投票所依据的始终是上一次备份留下的身份快照 , 结果不受线程调度影响 .
-        三 , **统一维护引用与缓存** : 全部 File 的 init() 结束之后 ,
-                收齐各文件的 chunk 哈希顺序表与内部身份 ,
-                为本次备份中新出现的 chunk 补上确定的身份 ,
-                把 chunk 与版本的引用登记进表1 , 并使内存缓存与表2 对齐 .
-                这一步必须等到全部文件都完成之后 : 若在某个文件 init() 内就刷新 ,
-                则一个文件刚登记的身份会立刻影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        **本接口不改写 chunk 缓存 , 也不写 chunk 的引用关系** :
+        那属于缓存与引用关系的维护 , 归 chunk 引擎承担 .
+        本接口只**产出**汇总结果 , 交由调用方转交 chunk 引擎统一落库 .
+        汇总结果含三部分 :
+        一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
+        二 , 本版本全部文件的 chunk 哈希顺序表**去重**后的集合 ;
+        三 , 本版本的 versionId .
+        去重后的集合供 chunk 引擎登记"这些 chunk 属于本版本"时使用 ;
+        若不先去重 , 同一个 chunk 被本版本的多个文件共用时会重复登记 .
         本接口只可在**可写**状态下调用 ; 处于只读状态的版本调用本接口将被拒绝 .
         本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
     */
-    void backUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
-            ChunkCacheInDB chunkCacheInDB, ChunkCacheInRAM chunkCacheInRAM,
-            IntnlFileIdVoter voter)
-            throws java.io.IOException, java.sql.SQLException {
+    BackUpSummary backUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
+            ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter)
+            throws java.io.IOException {
         if (!isWritable()) {
             throw new IllegalStateException(
                     "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
@@ -258,6 +265,26 @@ public class Version {
         }
         throw new UnsupportedOperationException("版本备份实现待补");
     }
+
+    /* 组件释意 :
+        一次备份的汇总结果 .
+    */
+    /* 持有的数据 :
+        一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 .
+        二 , 本版本全部文件的 chunk 哈希顺序表去重后的集合 .
+        三 , 本版本的 versionId .
+    */
+    /* 拥有的状态 :
+        无 . 不可变值对象 .
+    */
+    /* 职责和边界 :
+        1. 只承载一次备份的产出 , 供调用方转交 chunk 引擎统一落库 .
+        2. 边界 : 不触碰数据库与内存缓存 . 它只是数据的搬运 ,
+           真正改写缓存的动作由 chunk 引擎完成 .
+    */
+    public record BackUpSummary(List<FileRef> fileRefs, List<String> chunkHashList, Long versionId) {
+    }
+
 
     /* 职责实现 :
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)

@@ -1,10 +1,10 @@
-package com.lsla.lslanoe.Domain.Repo;
+package com.lsla.lslanoe.Domain.Repo.version;
 
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInDB;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInRAM;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkRepo;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.Chunker;
-import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.IntnlFileIdVoter;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkCacheInRAM;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkNaming;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.chunk.Chunker;
+import com.lsla.lslanoe.Domain.Repo.chunk.IntnlFileIdVoter;
 
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
@@ -64,10 +64,13 @@ import java.util.Set;
     3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
     4. 本类不认识 Repo . chunk 仓库与引用表组件均由 Version 注入 .
-    5. **本类在 init() 期间只读内存缓存 , 不刷新它** .
-       这是并发备份能够正确投票的前提 : 若各文件在 init() 内各自刷新缓存 ,
+    5. **本类只读内存缓存 , 绝对不改写它** .
+       原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
+              就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
+       这既出于职责边界 , 也出于正确性 : 若各文件在 init() 内各自改写缓存 ,
        则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
-       故缓存的刷新被推迟到全部文件 init() 结束之后 , 由 Version 统一完成 .
+       故投票所依据的始终是上一次备份留下的身份快照 ,
+       而缓存的改写被推迟到全部文件 init() 结束之后 , 由 chunk 引擎统一完成 .
     6. 本类不分配版本 id . 版本 id 由 Repository 分配 , 经 Version 传入 .
 */
 public class File {
@@ -112,10 +115,8 @@ public class File {
     /* 本 Repo 的 chunk 仓库 . 本文件切出的新 chunk 写入其中 . */
     private final ChunkRepo chunkRepo;
 
-    /* chunk 引用关系表组件 . 本文件用它登记 chunk 与身份的引用 . */
-    private final ChunkCacheInDB chunkCacheInDB;
-
-    /* chunk 内存缓存 . 本文件在切分时只读它 , 用于投票 . */
+    /* chunk 内存缓存 . 本文件在切分时**只读**它 , 用于投票 .
+       本文件**无权改写缓存** : 缓存的写入一律由 ChunkEngine 承担 . */
     private final ChunkCacheInRAM chunkCacheInRAM;
 
     /* 内部身份判定器 . 本文件在切分完毕后 , 由它依据票数判定应沿用哪个身份 . */
@@ -135,8 +136,7 @@ public class File {
             Set<PosixFilePermission> permissions, String owner, String group,
             List<String> chunkHashList, Long fileId, Long versionId,
             Chunker chunker, ChunkRepo chunkRepo,
-            ChunkCacheInDB chunkCacheInDB, ChunkCacheInRAM chunkCacheInRAM,
-            IntnlFileIdVoter voter) {
+            ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
         this.size = size;
         this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
@@ -148,7 +148,6 @@ public class File {
         this.versionId = Objects.requireNonNull(versionId, "versionId");
         this.chunker = chunker;
         this.chunkRepo = chunkRepo;
-        this.chunkCacheInDB = chunkCacheInDB;
         this.chunkCacheInRAM = chunkCacheInRAM;
         this.voter = voter;
     }
@@ -290,20 +289,20 @@ public class File {
             若该哈希在内存缓存中命中某个已有身份 , 则为该身份记一票 ,
             并**丢弃该块字节** —— 视作去重 , 该块已在 chunk 仓库中 , 无需重写 ;
             但该哈希**仍须写入 chunk 哈希顺序表** , 否则还原时无法复原该块 .
-            若该哈希未命中 , 则先把 (该哈希 , 空身份) 登记进引用表 ,
-            再把该块字节写入本 Repo 的 chunk 仓库 .
-            切分完毕后依票数判定内部身份 : 最高票占 chunk 总数的比例**严格大于** 50 % 时
-            沿用该身份 , 否则判定为新文件 , 以本文件自身的 fileId 作为其内部身份 .
+            若该哈希未命中 , 则该块是本次备份新出现的 chunk ,
+            把该块字节写入本 Repo 的 chunk 仓库 , 并把该哈希记入待补身份之列 .
         二 , chunk 仓库维护 : 新出现的 chunk 在此过程中被写入本 Repo 的 chunk 仓库 .
             chunk 仓库的维护只增不减 , 故各文件并行写入互不干扰 .
         三 , 身份识别 : 产出本文件的内部身份 , 并置为初始化完成 .
-        **本接口只读内存缓存 , 不刷新它** : 投票所依据的必须是上一次备份留下的身份 ,
-        若在此处刷新 , 一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
-        缓存的刷新由 Version 在全部文件 init() 结束之后统一完成 .
-        **本接口不写 chunk 与版本之间的引用** : 那属于版本层的事 ,
-        一个 chunk 属于哪个版本是整个版本共同的信息 , 由 Version 在收齐各文件结果后统一登记 .
+        **本接口只读内存缓存 , 不改写它** : 投票所依据的必须是上一次备份留下的身份 ,
+        若在此处改写 , 一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
+        缓存的改写由 ChunkEngine 在全部文件备份结束之后统一完成 .
+        **本接口不写 chunk 与版本之间的引用 , 也不写 chunk 与身份的引用** :
+        那属于缓存与引用关系的维护 , 同样归 ChunkEngine 承担 .
+        本接口的产出 ( 本文件的 chunk 哈希顺序表与内部身份 ) 交由调用方汇总 ,
+        由调用方转交 ChunkEngine 统一落库 .
     */
-    void init(Path sourceFilePath) throws java.io.IOException, java.sql.SQLException {
+    void init(Path sourceFilePath) throws java.io.IOException {
         throw new UnsupportedOperationException("文件备份初始化实现待补");
     }
 

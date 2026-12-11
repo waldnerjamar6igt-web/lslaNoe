@@ -1,6 +1,5 @@
-package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
+package com.lsla.lslanoe.Domain.Repo.chunk;
 
-import com.lsla.lslanoe.Domain.Repo.ChunkNaming;
 
 import java.io.IOException;
 import java.nio.file.Path;

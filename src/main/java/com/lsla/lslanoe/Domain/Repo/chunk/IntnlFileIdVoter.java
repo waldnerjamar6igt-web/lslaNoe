@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo.repoImplChildComponent;
+package com.lsla.lslanoe.Domain.Repo.chunk;
 
 /* 组件释意 :
     内部文件身份判定器 .

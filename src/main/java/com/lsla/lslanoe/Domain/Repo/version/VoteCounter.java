@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.Repo;
+package com.lsla.lslanoe.Domain.Repo.version;
 
 /* 组件释意 :
     投票计票器 .
