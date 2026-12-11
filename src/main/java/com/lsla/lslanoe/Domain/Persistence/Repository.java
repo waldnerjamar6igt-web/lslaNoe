@@ -53,6 +53,14 @@ public interface Repository {
         为新 repo 分配 repoId , 在备份库中建立以其命名的专属文件夹 ,
         构造出持有该 id 与目标路径的 Repo 并返回 .
         本方法由 RepoManageEngine 在创建 repo 时调用 .
+        **装配契约** : 实现本方法时 , 需为该 repo 装配好它的全部子组件 :
+        一 , chunk 协作对象 ( 切分器 / chunk 仓库 / 引用表组件 / 内存缓存 / 投票器 ) ,
+            它们的作用域严格限定在该 repo ;
+        二 , **VersionEngine** , 即该 repo 的 Version 生命周期管理组件 ,
+            它需要本持久化抽象层与该 repo 的 id ;
+        三 , 上述两者与该 repo 的 id , 一并注入 Repo .
+        由于 VersionEngine 需要本组件 , 而本组件在构造 Repo 时才把它装进去 ,
+        实现时传入本组件自身的引用即可 —— VersionEngine 只持有引用 , 不在构造期使用它 .
         原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
         将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
         将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .
@@ -68,7 +76,10 @@ public interface Repository {
     /* 接口职责 :
         为新 version 分配 versionId , 传出**已经分配Id但还未初始化**的 Version 对象 ,
         其数据本体目录为 备份库/<repoId>/<versionId>/ .
-        本方法由 Repo 在产生版本时调用 .
+        本方法由 **VersionEngine** 在产生版本时调用 , 而非由 Repo 直接调用 :
+        Version 的生命周期由 VersionEngine 统一管理 .
+        原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
+                此时Version处于一种未初始化状态" .
     */
     Version generateVersion(Long repoId);
 
@@ -96,7 +107,7 @@ public interface Repository {
         元信息以 FolderStructure 与 File 的形式承载 , 二者都是 Version 的子组件 .
         元信息的组装由 Version 自身完成 , 本组件只负责读出数据 .
         失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
-        本方法由 Repo 在懒加载版本时调用 .
+        本方法由 **VersionEngine** 在懒加载版本时调用 .
     */
     Version loadVersion(Long repoId, Long versionId);
 
@@ -109,9 +120,24 @@ public interface Repository {
     /* 接口职责 :
         把该 version 的文件夹结构 , 文件 metaData 与 chunk 顺序表持久化到数据库 ,
         使运行时状态与数据库状态保持一致 .
-        本方法由 Repo 在备份完成后调用 .
+        本方法由 **VersionEngine** 在备份完成或卸载版本时调用 .
     */
     void saveVersion(Version version);
+
+    /* 职责实现 :
+        删除一个 version 在数据库中的记录 .
+    */
+    /* 接口释意 :
+        输入所属 repoId 与要删除的 versionId .
+    */
+    /* 接口职责 :
+        把该 version 的元信息记录从数据库中移除 , 使其不再是一个历史版本 .
+        本组件只管元信息记录的删除 , **不管 chunk 引用关系的清理** :
+        后者属于 chunk 引用关系表组件的职责 , 且必须先删表1 中该版本的行 ,
+        再据此判断哪些 chunk 失去了全部版本引用 .
+        本方法由 VersionEngine 在删除版本时调用 .
+    */
+    void removeVersion(Long repoId, Long versionId);
 
     /* 职责实现 :
         实现Repository承诺的 repo 的刷新一致性 .

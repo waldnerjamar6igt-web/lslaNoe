@@ -21,21 +21,23 @@ import java.util.Objects;
                "one repo's all version use one same chunkRepo" .
         同一个 Repo 的所有版本共用这一个 chunk 仓库 .
 
-    三 , 懒持有 Version 备份产生的历史 Version
-        (因为性能考虑 , 故将Version拆分为Repo的子组件 , 在语言和思维逻辑上Version依然为Repo的一部分 ,
-        但是在代码上做了拆分(lazyLoad), Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
-        对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁) .
-        即当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 .
+    三 , Version 生命周期管理组件
+        即 VersionEngine . Version 的创建 , 懒加载 , 只读加载与卸载都由它负责 ,
+        因为 Version 的生命周期较为复杂 , 集中到专门的组件里管理 , 比散落在本 Repo 中更清晰 .
+        原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
+                包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载 ,
+                这些内容不能直接交给Repo管理 , 应该 创建一个 子组件 VersionEngine 来进行管理" .
+        本 Repo **不直接持有 Version** , 一律经由它取得 .
 
     四 , 通往持久化数据的通道
-        即产生 version , 维护 version , 读写自身数据所依赖的持久化抽象层 .
+        即读写自身数据所依赖的持久化抽象层 .
         原话 : "实例化Repo可以读写 自身及自身的历史Version在数据库中的数据" .
 */
 /* 拥有的状态 :
     isAbnormal : 如果为 true , 则表明 Repo的要备份的目标路径失效了 (无法找到或者无法访问) , 如果为 false 则表明目标路径可以访问 , 可以正常备份 .
 
-    另有一项由懒加载机制产生的过程状态 : 当前是否正持有已加载的 Version . 它不是对外暴露的业务状态 ,
-    只用于保证"一个操作结束后一定卸载" .
+    另有一项由懒加载机制产生的过程状态 : 当前是否正持有已加载的 Version . 该状态由 VersionEngine 维护 ,
+    它不是对外暴露的业务状态 , 只用于保证"一个操作结束后一定卸载" .
 */
 /* 职责和边界 :
     对于目标路径进行备份操作 , 备份产生并且维护Version . 维护自身(不可新创建自身但可以删除) .
@@ -50,13 +52,16 @@ import java.util.Objects;
     维护自身路径可达是否发生异常 , 并且提供检查后恢复异常的措施 .
 
     边界 :
-    1. **Version 的整个生命周期由本 Repo 负责** . 外部不接触 Version :
-       备份时由本 Repo 自行产生并填充 Version , 还原时由本 Repo 自行懒加载与卸载 .
-       Version 的还原接口不开放给外部 , 不存在绕过本 Repo 直接还原某个 Version 的路径 .
+    1. **Version 的整个生命周期由 VersionEngine 负责** . 外部不接触 Version :
+       备份与还原时 , 本 Repo 经由 VersionEngine 取得 Version 的引用 ,
+       操作完毕由 VersionEngine 卸载 . Version 的还原接口不开放给外部 ,
+       不存在绕过本 Repo 直接还原某个 Version 的路径 .
     2. 本 Repo 只管理自己的 chunk 仓库 , 无法察觉其他 Repo 的 chunk 仓库 , 也不做跨 Repo 的全局去重 .
     3. 本 Repo 不分配 repoId 与 versionId , 那由 Repository 负责 .
     4. 本 Repo 的创建与销毁经由 RepoManageEngine 进行 , 该引擎只管理本 Repo 的生命周期 ,
        不转发备份与还原动作 . 使用者取得本 Repo 的引用后 , 直接调用 backUp / restoreVersionTo 即可 .
+    5. 本 Repo 的职责限于 : 调用 Version 完成备份 , 以及维护本 Repo 仓库自身的状态 .
+       备份的内在过程由 Version 完成 , 本 Repo 不代为编排 .
 */
 
 
@@ -93,8 +98,9 @@ public class Repo {
     /* 目标路径是否失效 . 为 true 时表明无法找到或无法访问 , 不可备份 . */
     boolean isAbnormal ;
 
-    /* 当前在内存中持有(懒加载进来)的那个 Version . 同一时刻至多一个 , 操作结束必须卸载 . */
-    private Version loadedVersion;
+    /* Version 生命周期管理组件 . 本 Repo 的 Version 由它创建 , 加载与卸载 .
+       本 Repo 不直接持有 Version , 一律经由它取得 . */
+    private final VersionEngine versionEngine;
 
     /* 职责实现 :
         构造一个 Repo 投影 , 指定其身份 , 目标路径 , chunk 仓库路径 , chunk 支撑与持久化抽象层 .
@@ -109,12 +115,13 @@ public class Repo {
         从而实现 lazyLoad .
     */
     public Repo(Long repoId, Path targetPath, Path chunkRepoPath, RepoChunkSupport chunkSupport,
-            Repository repository) {
+            Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.chunkSupport = Objects.requireNonNull(chunkSupport, "chunkSupport");
         this.repository = Objects.requireNonNull(repository, "repository");
+        this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
     }
 
@@ -157,22 +164,17 @@ public class Repo {
             无输入 . Version 由本 Repo 自行产生 , 不向外部暴露 .
         */
         /* 接口职责 :
-            第一步向 Repository 申请一个已分配 id 但尚未初始化的 Version ;
-            第二步令该 Version 完成其备份初始化 : 由 Version 内部扫描目标树 ,
-            多线程地令各 File 各自完成切分与投票 , 并在全部文件完成后统一刷新 chunk 缓存 ;
-            第三步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 .
-            Version 的整个生命周期由本 Repo 负责 , 外部无需也无需接触 Version .
+            第一步经由 VersionEngine 创建一个新的 Version , 它此时尚未初始化 ;
+            第二步经由 VersionEngine 令该 Version 完成备份 : 由 Version 内部扫描目标树 ,
+            多线程地令各 File 各自完成切分与投票 , 并在全部文件完成后统一刷新 chunk 缓存 ,
+            随后把结果持久化 , 使其成为本 Repo 的一个历史版本 ;
+            第三步由 VersionEngine 卸载该 Version , 结束其内存生命周期 .
+            本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
+            本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
-        Version version = repository.generateVersion(repoId);
-        try {
-            version.initBackUp(targetPath, chunkSupport.chunker(), chunkSupport.chunkRepo(),
-                    chunkSupport.chunkCacheInDB(), chunkSupport.chunkCacheInRAM(),
-                    chunkSupport.voter());
-        } catch (java.io.IOException | java.sql.SQLException e) {
-            throw new IllegalStateException("备份失败: repo " + repoId, e);
-        }
-        repository.saveVersion(version);
+        versionEngine.generateVersion();
+        versionEngine.backUp(targetPath);
     }
 
     public RepoStatusChange maintainSelfStatus(){
@@ -204,14 +206,15 @@ public class Repo {
             输入要还原的版本 id 与还原输出位置 .
         */
         /* 接口职责 :
-            懒加载指定版本 , 依据其内存中的元信息与本 Repo 的 chunk 仓库将其还原到指定位置 ,
-            操作结束后必定卸载该版本 .
+            经由 VersionEngine 只读加载指定版本 , 依据其内存中的元信息与本 Repo 的 chunk 仓库
+            将其还原到指定位置 , 操作结束后必定卸载该版本 .
+            还原是只读场合 , 故以只读状态加载 : 确保还原过程不会改动内存中的元信息 ,
+            也不会把未预期的变更写回数据库 .
             目录型 Repo 在输出位置下建以原目录名命名的子目录 , 内含该目录树 ;
             文件型 Repo 在输出位置下直接写出该文件本身 .
         */
         try {
-            LazyLoadVersion(versionId);
-            Version version = loadedVersion;
+            Version version = versionEngine.loadReadOnlyVersion(versionId);
             if (version == null) {
                 throw new IllegalStateException("版本加载失败: " + versionId);
             }
@@ -219,7 +222,7 @@ public class Repo {
         } catch (java.io.IOException e) {
             throw new IllegalStateException("还原失败: version " + versionId, e);
         } finally {
-            unLoadVersion();
+            versionEngine.unLoadVersion();
         }
     }
 
@@ -259,58 +262,12 @@ public class Repo {
             输入要删除的版本 id .
         */
         /* 接口职责 :
-            将Version从数据库中实例化后,调用其删除操作 , 并且维护 chunk仓库 .
+            经由 VersionEngine 删除该版本 , 并维护本 Repo 的 chunk 仓库 :
+            凡因此失去全部版本引用的 chunk , 其物理文件应被移除 .
         */
         throw new UnsupportedOperationException("版本删除实现待补");
     }
 
-    private Version LazyLoadVersion(Long versionId) {
-        /* 职责实现 : 实现Repo Version的 lazyLoad
-
-        */
-        /* 接口释意 :
-            输入要加载的版本 id .
-        */
-        /* 接口职责 :
-            从持久化数据中把指定版本连同其文件夹结构 , 文件metaData 与 chunk顺序表一并加载进内存 ,
-            使其可以被还原 . 加载期间 , 内存中的元信息与数据库中的元信息同时存在 ,
-            还原只依赖内存中的这一份 .
-        */
-
-        /* 失败场景 :
-            1. 该Repo已经有 加载成功的 Version .
-            2. 不存在对应VersionId的 Version 在数据库中 , 无法实例化 .
-         */
-
-        if (loadedVersion != null) {
-            throw new IllegalStateException("本 Repo 已持有加载中的 Version: " + loadedVersion.getVersionId());
-        }
-        loadedVersion = repository.loadVersion(repoId, versionId);
-        if (loadedVersion == null) {
-            throw new IllegalStateException("版本不存在: repo " + repoId + " / version " + versionId);
-        }
-        return loadedVersion;
-    }
-
-
-    private void unLoadVersion() {
-        /* 职责实现 :
-            实现Repo Version的 lazyLoad 后卸载 .
-        */
-        /* 接口释意 :
-            在每个Repo内每个操作加载了Version后 , 在操作结束时 ,
-            一定要对Version进行卸载 , 以结束其生命周期 , 绝对不可以让Version 活到 操作结束之后 . 否则会违反Version的生命周期原则 ,
-            造成很严重的泄漏问题 .
-        */
-        /* 接口职责 :
-            将Repo当前持有的Version实例全部 持久化 卸载 销毁 . 确保Repo最终在操作完成后最终处于无Version懒加载状态
-        */
-        /* 失败场景 :
-            无 , 如果没有Version 处于 加载状态 , 那么算作是幂等 , 不算做是失败 .
-         */
-
-        loadedVersion = null;
-    }
 
 
 

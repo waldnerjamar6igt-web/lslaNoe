@@ -1,5 +1,6 @@
 package com.lsla.lslanoe.Domain.Repo;
 
+import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
 import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInDB;
 import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkCacheInRAM;
 import com.lsla.lslanoe.Domain.Repo.repoImplChildComponent.ChunkRepo;
@@ -72,6 +73,10 @@ public class Version {
     /* 本版本是否已经被初始化并填充过数据 . 未初始化的版本不得参与还原 . */
     private boolean initialized;
 
+    /* 本版本当前的状态 . 即未初始化 , 已加载可写 , 已加载只读 .
+       只读状态禁止一切写入 , 以确保还原与查看这类场合不会改动元信息 . */
+    private VersionState state = VersionState.UNINITIALIZED;
+
     /* 职责实现 :
         构造一个空壳版本对象 . 用于"已分配 id 但尚未初始化"的场合 .
     */
@@ -130,6 +135,52 @@ public class Version {
         return initialized;
     }
 
+    public VersionState getState() {
+        return state;
+    }
+
+    /* 职责实现 :
+        状态变更 : 置本版本为可写状态 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        供 VersionEngine 在懒加载一个版本时调用 , 表示该版本可以在内存中被写入 .
+        备份等会产生变更的场合走此状态 .
+    */
+    void markLoaded() {
+        this.state = VersionState.LOADED;
+    }
+
+    /* 职责实现 :
+        状态变更 : 置本版本为只读状态 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        供 VersionEngine 在只读加载一个版本时调用 , 表示该版本只可读取 , 不得写入 .
+        还原与查看这类不应产生变更的场合走此状态 .
+    */
+    void markReadOnly() {
+        this.state = VersionState.READ_ONLY;
+    }
+
+    /* 职责实现 :
+        检查本版本当前是否允许写入 .
+    */
+    /* 接口释意 :
+        无输入 , 输出是否允许写入 .
+    */
+    /* 接口职责 :
+        供本类的各写入动作在动作开始前自查 .
+        未初始化或处于只读状态时 , 均不允许写入 .
+    */
+    private boolean isWritable() {
+        return state == VersionState.LOADED;
+    }
+
     /* 职责实现 :
         状态变更 : 标记本版本已被初始化 .
     */
@@ -140,6 +191,10 @@ public class Version {
         由 Repo.backUp() 在开始填充数据前调用 , 表示本版本自此持有还原所需的全部元信息 .
     */
     void markInitialized() {
+        if (!isWritable()) {
+            throw new IllegalStateException(
+                    "version 当前状态不允许标记初始化: " + versionId + " , 状态: " + state);
+        }
         this.initialized = true;
     }
 
@@ -153,42 +208,55 @@ public class Version {
         由 Repo.backUp() 在扫描与切分完成后调用 , 使本版本具备还原能力 .
     */
     void fill(FolderStructure folderStructure, List<File> files) {
+        if (!isWritable()) {
+            throw new IllegalStateException(
+                    "version 当前状态不允许填充: " + versionId + " , 状态: " + state);
+        }
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
         this.initialized = true;
     }
 
     /* 职责实现 :
-        完成本版本的备份初始化 . 这是 Version 在未初始化状态下唯一可做的事 .
+        完成本版本的备份 .
     */
     /* 接口释意 :
-        输入备份目标根路径 , 以及本 Repo 的 chunk 协作对象 : 切分器 , chunk 仓库 ,
-        引用关系表组件 , 内存缓存与身份判定器 .
+        输入待备份的目标根路径 , 以及本 Repo 的 chunk 协作对象 .
     */
     /* 接口职责 :
-        本接口把"一个版本的备份"这件事在版本层编排完整 , 分四步 :
-        第一步 , 扫描目标树 , 产出文件夹结构与本版本下的全部 File .
-                此时的 File 均**未初始化** : 它们已持有相对路径与文件身份 ,
+        本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
+        它把此前分散在 Version 之上的初始化编排收纳进来 , 使"备份"这一动作
+        在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 .
+        其内部包含三部分 :
+        一 , **扫描** : 遍历目标树 , 产出本版本的文件夹结构与全部 File .
+                此时的 File 均未初始化 : 它们已持有相对路径与文件身份 ,
                 但没有 chunk 哈希顺序表 , 也没有内部身份 .
-        第二步 , **多线程**地调用各 File 的 init() , 使每个文件各自完成
-                "切分 -> 投票 -> 维护 chunk 仓库与引用" .
+        二 , **逐文件备份** : 多线程地调用各 File 的 init() , 使每个文件各自完成
+                切分 , 投票 , chunk 仓库维护与身份识别 .
                 文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
                 而并行之所以安全 , 是因为各 File 在此期间**只读**内存缓存 , 不刷新它 .
                 投票所依据的始终是上一次备份留下的身份快照 , 结果不受线程调度影响 .
-        第三步 , 全部 File 的 init() 结束之后 , **由本层统一刷新缓存** :
+        三 , **统一维护引用与缓存** : 全部 File 的 init() 结束之后 ,
                 收齐各文件的 chunk 哈希顺序表与内部身份 ,
                 为本次备份中新出现的 chunk 补上确定的身份 ,
                 把 chunk 与版本的引用登记进表1 , 并使内存缓存与表2 对齐 .
                 这一步必须等到全部文件都完成之后 : 若在某个文件 init() 内就刷新 ,
                 则一个文件刚登记的身份会立刻影响另一个文件的投票 , 投票结果将随线程调度而变 .
-        第四步 , 标记本版本初始化完成 , 使其具备还原能力 .
+        本接口只可在**可写**状态下调用 ; 处于只读状态的版本调用本接口将被拒绝 .
         本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
     */
-    void initBackUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
+    void backUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
             ChunkCacheInDB chunkCacheInDB, ChunkCacheInRAM chunkCacheInRAM,
             IntnlFileIdVoter voter)
             throws java.io.IOException, java.sql.SQLException {
-        throw new UnsupportedOperationException("版本备份初始化实现待补");
+        if (!isWritable()) {
+            throw new IllegalStateException(
+                    "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
+        }
+        if (initialized) {
+            throw new IllegalStateException("version 已完成备份, 不可重复备份: " + versionId);
+        }
+        throw new UnsupportedOperationException("版本备份实现待补");
     }
 
     /* 职责实现 :
@@ -210,6 +278,9 @@ public class Version {
         Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         if (!initialized) {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
+        }
+        if (state == VersionState.UNINITIALIZED) {
+            throw new IllegalStateException("version 尚未装载, 不能还原: " + versionId);
         }
         java.nio.file.Files.createDirectories(targetPath);
         if (folderStructure != null) {

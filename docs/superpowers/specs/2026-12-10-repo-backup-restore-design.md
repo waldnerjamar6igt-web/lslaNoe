@@ -368,9 +368,10 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
   │
-  └─► Version                          （懒加载；其子对象，同包）
-        ├─ FolderStructure             （文件夹结构投影）
-        └─ File                        （单个文件的投影，含 chunk 引用）
+  ├─► VersionEngine                     （per-Repo：Version 生命周期管理）
+  │     └─► Version                     （懒加载；其子对象，同包）
+  │           ├─ FolderStructure       （文件夹结构投影）
+  │           └─ File                  （单个文件的投影，含 chunk 引用）
 ```
 
 **`repoImplChildComponent` 包的定位**（用户本轮明确："chunker相关的内容本质上是为了实现repo的功能的子组件 , 只应该被Repo调用 , 所以应该放在 repoImplChildCoponent 下面"）：
@@ -400,46 +401,52 @@ Repo ──────────────► repoImplChildComponent 包   
 ```
 repo.backUp()
     ├─ 0. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
-    ├─ 1. 产生 Version：repository.generateVersion(repoId) → 已分配 versionId、未初始化的 Version
-    │        此时的 Version 只能做 initBackUp ，因为它尚未初始化
-    ├─ 2. version.initBackUp(targetPath, chunker, chunkRepo, cacheInDB, cacheInRAM, voter)
+    ├─ 1. versionEngine.generateVersion()
+    │        在数据库中创建 Version 记录 , 分配 versionId ,
+    │        产出处于未初始化状态的 Version , 以可写状态持有
+    ├─ 2. versionEngine.backUp(targetPath)
     │     │
-    │     ├─ 2.1 Version 扫描目标树 → FolderStructure + List<File>
-    │     │        每个 File 已持有 relativePath 与 fileId ，但**尚未初始化**：
-    │     │        无 chunk 哈希顺序表 ，无内部身份
-    │     │        （符号链接直接跳过：不跟随、不入清单）
+    │     ├─ 2.1 取当前所持 Version , 令其完成备份
+    │     │        └─ version.backUp(targetPath, chunker, chunkRepo, cacheInDB, cacheInRAM, voter)
+    │     │             │
+    │     │             ├─ a. **扫描** 目标树 → FolderStructure + List<File>
+    │     │             │        每个 File 已持有 relativePath 与 fileId ，但**尚未初始化**：
+    │     │             │        无 chunk 哈希顺序表 ，无内部身份
+    │     │             │        （符号链接直接跳过：不跟随、不入清单）
+    │     │             │
+    │     │             ├─ b. **多线程**调用各 File.init()  ← 文件间并行，文件内串行
+    │     │             │     │
+    │     │             │     └─ File.init(sourcePath)
+    │     │             │          ├─ CDC 串行切分，每切出一块：
+    │     │             │          │     ├─ sha256 → chunkHash
+    │     │             │          │     ├─ 查内存缓存（**只读**）
+    │     │             │          │     │    ├─ 命中已有身份 → 该身份记一票
+    │     │             │          │     │    │                  → **丢弃块字节**（去重），但 chunkHash 仍入顺序表
+    │     │             │          │     │    └─ 未命中 → claimPending 认领
+    │     │             │          │     │                  → writePendingFileChunk（身份暂为 NULL）
+    │     │             │          │     │                  → chunkRepo.store（写入本 Repo 的 chunk 仓库）
+    │     │             │          │     └─ chunkHash 入 chunkHashOrderList
+    │     │             │          ├─ 投票判定：最高票 / chunk 总数 > 50% → 沿用该身份
+    │     │             │          │      否则 → 内部身份 = 本文件的 fileId
+    │     │             │          └─ 置为初始化完成
+    │     │             │
+    │     │             └─ **统一维护引用与缓存**（全部文件完成后）
+    │     │                  ├─ cacheInDB.refreshIdentities(各 file 的 chunkHashList, intnlFileId)
+    │     │                  ├─ cacheInDB.writeInVersionChunk(chunkHash, versionId)（表1）
+    │     │                  └─ cacheInRAM 与表2 对齐
     │     │
-    │     ├─ 2.2 **多线程**调用各 File.init()  ← 文件间并行，文件内串行
-    │     │     │
-    │     │     └─ File.init(sourcePath)
-    │     │          ├─ a. CDC 串行切分，每切出一块：
-    │     │          │     ├─ sha256 → chunkHash
-    │     │          │     ├─ 查内存缓存（**只读**）
-    │     │          │     │    ├─ 命中已有身份 → 该身份记一票
-    │     │          │     │    │                  → **丢弃块字节**（去重），但 chunkHash 仍入顺序表
-    │     │          │     │    └─ 未命中 → claimPending 认领
-    │     │          │     │                  → writePendingFileChunk（身份暂为 NULL）
-    │     │          │     │                  → chunkRepo.store（写入本 Repo 的 chunk 仓库）
-    │     │          │     └─ chunkHash 入 chunkHashOrderList
-    │     │          ├─ b. 投票判定：最高票 / chunk 总数 > 50% → 沿用该身份
-    │     │          │      否则 → 内部身份 = 本文件的 fileId
-    │     │          └─ c. 置为初始化完成
-    │     │
-    │     ├─ 2.3 全部 File.init() 结束 —— **此刻才由 Version 层统一动缓存**
-    │     │     ├─ 收齐 ∀file: chunkHashOrderList 与 intnlFileId
-    │     │     ├─ cacheInDB.refreshIdentities(各 file 的 chunkHashList, intnlFileId)
-    │     │     │     把先前写入的 NULL 身份补成实际身份
-    │     │     ├─ cacheInDB.writeInVersionChunk(chunkHash, versionId) 逐条（表1）
-    │     │     └─ cacheInRAM 与表2 对齐
-    │     │
-    │     └─ 2.4 全部线程 join → 标记 Version 初始化完成
+    │     ├─ 2.2 repository.saveVersion(version) —— 落库 , 使其成为历史版本
+    │     └─ 2.3 versionEngine.unLoadVersion() —— 卸载 , 结束内存生命周期
     │
-    └─ 3. 持久化：repository.saveVersion(version)
+    └─ （返回）
 ```
 
 ### 6.2 关键细节
 
 - **step 1 的异常**：用户原话"repo.backUp()已经在执行途中发现路径不可达 直接抛出运行时异常 , 然后 异常处理器接收异常"。本单元实现抛出，异常处理器不在本单元范围。
+- **Version 的生命周期归 VersionEngine 管**：Version 的创建、懒加载、只读加载、卸载四类动作都由 `VersionEngine` 负责，`Repo` 不直接持有 `Version`，一律经由它取得。理由是 Version 的生命周期较长且阶段较多（未初始化 / 已加载可写 / 已加载只读），散落在 `Repo` 中不易看清。
+- **只读加载的用途**：还原与查看走 `loadReadOnlyVersion`，加载后的版本禁止一切写入，确保这些场合不会改动内存中的元信息，也不会把未预期的变更写回数据库。`Version` 自身的写入动作（`backUp` / `fill` / `markInitialized`）都会先检查自身状态，只读状态下调用将被拒绝。
+- **Repo 的职责收窄**：备份的内在过程全部下沉到 `Version.backUp()`，`Repo` 只负责"调用 Version 完成备份"以及维护本 Repo 仓库自身的状态。
 - **step 2.2 与 2.3 的分工（缓存刷新时机）**：各 `File.init()` 期间**只读内存缓存，不刷新它**。这是并发备份能够正确投票的前提 —— 若各文件在 `init()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故缓存刷新被推迟到全部文件完成后，由 `Version` 统一完成。
 - **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 `claimPending` 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
 - **投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支，内部身份取自身的 `fileId`。
@@ -519,6 +526,7 @@ src/main/java/com/lsla/lslanoe/
 │   │   ├── Enum/RepoStatusChange.java   （可选：补三态）
 │   │   ├── File.java                    （新：单个文件的内存投影）
 │   │   ├── FolderStructure.java         （新：文件夹结构的内存投影）
+│   │   ├── VersionEngine.java           （新：Version 生命周期管理）
 │   │   └── repoImplChildComponent/      （Repo 的实现子组件包）
 │   │       ├── RepoChunkSupport.java    （新：public 门面，唯一对外入口）
 │   │       ├── Chunker.java             （新：package-private）
