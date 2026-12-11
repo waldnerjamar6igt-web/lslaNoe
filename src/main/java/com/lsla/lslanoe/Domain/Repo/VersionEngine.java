@@ -17,6 +17,24 @@ import java.util.Map;
             其 持有 Version 本体 , 职责就是 创建 Version , 加载(将数据库中的持久化Version)实例化到内存中供给操作 ,
             供给Repo取出Version的引用 , 加载只读Version ,
             卸载 Version(将对于Version的更改写入数据库 , 并且 销毁对于 自身也就是VersionEngine对于Version应用的持有)" .
+
+    **创建 , 加载 , 卸载是三件分开的事** :
+    一 , **创建** ( generateVersion ) : 只在数据库中建立记录 , 预分配 versionId ,
+        **不加载** . 返回 versionId .
+    二 , **加载** ( loadVersion / loadReadOnlyVersion ) : 把数据库中的 Version
+        实例化到内存 , 返回其引用 . 由调用方显式发起 .
+    三 , **卸载** ( unLoadVersion ) : 把内存中 Version 的变更**持久化到数据库** ,
+        随后销毁对它的持有 .
+    备份流程即依此三步 :
+        generateVersion -> loadVersion -> Version.initBackUp -> unLoadVersion .
+    原话 : "versionEngine的generateVersion(RepoId) ... 其职责是 操作数据库 ,
+            在数据库中生成未初始化的Version , 完成versionId的预先分配 ... ;
+            .generateVersion(RepoId) 应该返回 versionId , 此时versionEngine只是在数据库中创建 ,
+            不对其进行加载 , 要求 调用者必须手动 调用
+            VersionEngine.loadVersion(repoId,versionId)进行加载 ;
+            .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp() ;
+            .initBackUp()不做数据库的写入 , 将Version备份产生的数据的持久化到数据库
+            由 versionEngine.unLoadVersion(repoId) 实现" .
     **它是全体 Repo 共用的一个组件 , 不是每个 Repo 各持一份** .
     但共用的前提是**严格隔离** : 本组件的每一个接口都要求调用方显式给出 repoId ,
     本组件据此确保每个 Repo 只能加载 , 卸载 , 只读加载**属于自己的** Version ,
@@ -40,18 +58,22 @@ import java.util.Map;
         不同 repo 各自独立 .
         原话 : "Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
                 对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
+        **注意** : 在数据库中创建了 Version ( generateVersion ) ,
+        并不等于内存里就有了它 . 创建只落库 , 加载才入内存 ;
+        二者之间隔着一次显式的 loadVersion 调用 .
 */
 /* 拥有的状态 :
     各 repo 当前所持 Version 的状态 . 即 VersionState 所述的三个阶段之一 .
     本组件依据它决定放行哪些操作 , 并在装载与卸载之间保证状态与实际一致 .
 */
 /* 职责和边界 :
-    1. 创建 Version : 在数据库中建立一条 Version 记录并分配其 versionId ,
-       产出一个处于未初始化状态的 Version , 供调用方继续初始化 .
+    1. 创建 Version : 在数据库中建立一条 Version 记录并预分配其 versionId ,
+       该记录处于未初始化状态 . **只操作数据库 , 不加载 , 返回 versionId** .
     2. 懒加载 Version : 把数据库中持久化的 Version 实例化到内存中 , 持有其引用 ,
        并以**可写**状态提供给调用方 .
     3. 只读加载 Version : 同上 , 但以**只读**状态提供 , 调用方不得对其写入 .
-    4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁对它的持有 .
+       未初始化的版本不可被只读加载 .
+    4. 卸载 Version : 把内存中 Version 的变更**持久化到数据库** , 并销毁对它的持有 .
     5. 供给 Version 的引用 : 让 Repo 取得当前所持 Version .
     6. 删除 Version : 删除一段历史 , 并交还该版本曾占用的 chunk 哈希清单 .
     7. **驱动 Version 的状态迁移** : 本组件是 Version 生命周期的唯一管理者 ,
@@ -73,13 +95,14 @@ import java.util.Map;
               然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
        本组件只管 Version 的生命周期 : 创建 , 加载 , 只读加载 , 卸载 , 删除 .
     4. **Version 的创建只能经由本组件** . 持久化层 ( Repository ) 只是操作数据的抽象工具 ,
-       它虽提供"建记录 + 分配 id"这一项底层操作 , 但由本组件调用 ;
-       本组件据此组装出处于未初始化状态的 Version 并持有之 .
+       它虽提供"建记录 + 分配 id"这一项底层操作 , 但由本组件调用 .
        原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
               version的创建必须通过versionEngine进行" .
        理由 : Version 的生命周期由本组件统一管理 ,
        若持久化层能直接造出 Version , 就等于开了一条绕过生命周期管理的旁路 ,
        会出现无人持有 , 无人卸载 , 无人写回的 Version .
+       **创建只落库 , 不入内存** : 创建后的 Version 记录处于未初始化状态 ,
+       必须再经一次显式的 loadVersion 才会有实例 .
     5. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
     6. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
     7. **本组件不持有任何 per-Repo 的部件** , 故可由全体 Repo 共用 ;
@@ -88,12 +111,22 @@ import java.util.Map;
        备份如何切分 , 还原如何输出 , 都是 Version 自身的职责 .
     9. **本组件不扫描目标树** . 扫描是 Version 的静态方法 ,
        它不依赖任何实例状态 , 故由 Version 自己承担 .
+    10. **本组件承担 Version 的持久化** : 备份产生的一切数据 ,
+        由本组件在卸载时落库 . Version 自身不写数据库 .
+        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据的持久化到数据库
+                由 versionEngine.unLoadVersion(repoId) 实现" .
+        理由 : 备份的产出是一批"尚未落库"的数据 ,
+        若在备份过程中就写库 , 一旦后续的缓存刷新失败 ,
+        库里就留下一个与 chunk 仓库不一致的版本 ;
+        分开之后 , 卸载时才统一落库 , 内存与数据库的边界因而清晰 .
 */
 /* 组件释意 :
     单个 repo 当前所持 Version 的记录 .
     它把"这个 repo 持有哪个 Version , 它处于什么状态"收在一处 ,
     使 VersionEngine 的其余部分不必各自维护这些过程状态 .
     放在本包内 , 与 VersionEngine 同包 , 是因为它直接触碰 Version 的内部状态 .
+    **它只记录内存中的持有** : 数据库里已经存在却尚未加载的 Version ,
+    不在本记录之内 —— 那种 Version 此刻没有实例 , 无从记录状态 .
 */
 /* 持有的数据 :
     当前所持的 Version , 以及它的状态 .
@@ -121,6 +154,8 @@ class VersionSlot {
     */
     /* 接口职责 :
         记录当前所持的 Version 及其状态 . 重复持有时视作无效 .
+        本方法只在**加载**时调用 . 在数据库中创建 Version 不经过本方法 ,
+        因为那时尚无实例 .
     */
     void hold(Version version, VersionState state) {
         if (this.version != null) {
@@ -209,25 +244,37 @@ public class VersionEngine {
     }
 
     /* 职责实现 :
-        创建一个新的 Version . 它此时处于未初始化状态 , 尚未完成备份 .
+        在数据库中创建一个新的 Version 记录 , 并预分配其 versionId .
+        它**不加载**这个 Version .
     */
     /* 接口释意 :
         输入所属的 repoId , 输出新建 Version 的 versionId .
     */
     /* 接口职责 :
-        在数据库中创建一条 Version 记录 , 为其分配 versionId ,
-        并产出一个**处于未初始化状态**的 Version , 以可写状态持有于该 repo 的槽位中 .
-        该 Version 此时只有身份(归属 , 版本号 , 产生时刻) , 尚无文件夹结构与文件 ,
-        也尚无内部身份 . 它必须再经由 initBackUp 才能成为一个完整的历史版本 .
-        原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
-                此时Version处于一种未初始化状态 , 其初始化需要 .loadVersion();
-                返回VersionId , 然后 getVersion(versionId); 获取 , 然后调用Version.initBackUp()" .
-        本接口只管"创建" , 不管"备份" : 备份是 Version 自身的行为 ,
-        由 Repo 取得 Version 实例后调用其 initBackUp 来完成 .
+        **本接口只操作数据库** : 在数据库中建立一条 Version 记录 ,
+        为其预分配 versionId , 该记录此时处于**未初始化状态** .
+        原话 : "versionEngine的generateVersion(RepoId); 我得明确一下 ,
+                其职责是 操作数据库 , 在数据库中生成未初始化的Version ,
+                完成versionId的预先分配 , 此时数据库中的version还处于未初始化状态 ,
+                对其进行 只读load是不合法的" .
+        **本接口不加载这个 Version** :
+        它返回 versionId , 调用者必须**手动**调用 loadVersion(repoId, versionId) 才能取得实例 .
+        原话 : ".generateVersion(RepoId) 应该返回 versionId ,
+                此时versionEngine只是在数据库中创建 , 不对其进行加载 ,
+                要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载" .
+        **为什么把加载与创建分开** :
+        一 , 创建是一次性的数据库写入 , 加载是一次性的内存实例化 ,
+            二者发生在备份流程的不同位置 , 本不该捆在一个接口里 ;
+        二 , 未初始化的版本**不能被只读加载** : 它没有文件夹结构 , 没有文件 ,
+            没有 chunk 顺序表 , 加载它只会得到一个空壳 , 徒增误解 ;
+        三 , 分开之后 , "什么时候把一个版本装进内存"这件事由调用方显式决定 ,
+            版本的生命周期因而清晰可见 .
         **这是 Version 创建的唯一路径** : 持久化层虽提供"建记录 + 分配 id"这一项底层操作 ,
-        但由本组件调用 ; 本组件据此组装出空壳 Version 并持有之 .
+        但由本组件调用 .
         原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
                 version的创建必须通过versionEngine进行" .
+        本接口只管"创建" , 不管"加载" , 更不管"备份" :
+        备份是 Version 自身的行为 , 由 Repo 加载出实例后调用其 initBackUp 来完成 .
         失败场景 : 该 repo 已持有另一个 Version 时 , 视为无效 , 不重复创建 .
     */
     public Long generateVersion(Long repoId) {
@@ -245,6 +292,10 @@ public class VersionEngine {
         以可写状态持有于该 repo 的槽位中并返回其引用 .
         加载期间 , 内存中的元信息与数据库中的元信息同时存在 ,
         后续的还原与备份只依赖内存中的这一份 .
+        **这是取得 Version 实例的唯一途径** :
+        generateVersion 只在数据库中创建 , 不加载 ; 必须由调用方显式调用本接口 .
+        原话 : "要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载 ,
+                .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp()" .
         **隔离** : 该 versionId 必须确实属于所给的 repoId , 否则视为不存在 .
         该 repo 已持有另一个 Version 时 , 视为无效 , 不重复加载 .
         失败场景 : 该 repo 下不存在该 versionId 时 , 抛出运行时异常 , 不返回 null .
@@ -265,6 +316,10 @@ public class VersionEngine {
         也不得通过它把变更带回内存 .
         用于还原与查看这类不应产生任何变更的场合 ,
         以确保这些场合不会意外改动内存中的元信息 , 也不会把未预期的变更写回数据库 .
+        **未初始化的版本不可被只读加载** :
+        尚未完成备份的版本没有文件夹结构 , 没有文件 , 没有 chunk 顺序表 ,
+        把它加载出来只会得到一个空壳 , 且还原无从下手 .
+        原话 : "此时数据库中的version还处于未初始化状态 , 对其进行 只读load是不合法的" .
         **隔离** : 该 versionId 必须确实属于所给的 repoId , 否则视为不存在 .
         该 repo 已持有另一个 Version 时 , 视为无效 , 不重复加载 .
     */
@@ -279,7 +334,10 @@ public class VersionEngine {
         输入所属的 repoId .
     */
     /* 接口职责 :
-        供 Repo 取得 Version 的引用以完成备份 , 或完成还原 .
+        取得**已经加载进内存**的那个 Version 的引用 .
+        **本接口不加载** : 若该 repo 当前没有持有 Version , 返回 null ;
+        它绝不会为了回答这个问题而去数据库取一个出来 .
+        加载是 loadVersion 的事 , 二者不可混同 .
         该 repo 未持有 Version 时返回 null .
         **隔离** : 只能取得自己那个 repo 的 Version , 取不到别的 repo 的 .
     */
@@ -308,10 +366,16 @@ public class VersionEngine {
         输入所属的 repoId .
     */
     /* 接口职责 :
-        把内存中 Version 的变更写回数据库 , 使运行时状态与数据库状态保持一致 ,
+        **把内存中 Version 的变更持久化到数据库** , 使运行时状态与数据库状态保持一致 ,
         随后销毁对它的持有 , 结束其内存生命周期 .
+        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
+                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
+                的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
+        **持久化的内容** : 该版本的文件夹结构 , 全部文件的基本信息 ,
+        文件的历史身份 ( fileId 与 intnlFileId ) , 以及各文件的 chunk 哈希顺序表 .
         这是懒加载机制的收尾 : 每个操作加载了 Version 之后 , 都必须卸载 ,
-        否则 Version 会活过操作结束 , 造成严重的内存泄漏 .
+        否则 Version 会活过操作结束 , 造成严重的内存泄漏 ;
+        而不卸载 , 备份产生的数据就永远留在内存里 , 没有进数据库 .
         **隔离** : 只卸载该 repo 自己的 Version , 不牵动其他 repo .
         失败场景 : 该 repo 没有 Version 处于持有状态时 , 算作幂等 , 不算失败 .
     */

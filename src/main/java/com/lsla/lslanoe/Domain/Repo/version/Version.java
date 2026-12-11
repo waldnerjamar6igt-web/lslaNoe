@@ -77,6 +77,14 @@ import java.util.Objects;
     10. **扫描由本类的静态方法承担** , 产出本版本的文件夹结构与全部未初始化的 File .
         扫描只读目标树 , 不写任何东西 ; 它不切分文件 , 不写 chunk 仓库 , 不改写缓存 ,
         不触碰数据库 . 这些是各 File 自身的职责 .
+    11. **本类不写数据库** :
+        本包 ( version ) 根本不导入任何持久化相关的类型 ,
+        数据库的访问路径对本包不存在 , 而非"存在但不使用" .
+        备份产生的数据由 VersionEngine 在卸载时持久化 ,
+        备份过程中的 chunk 引用由 chunk 仓库组件统一落库 .
+        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
+                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
+                的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
 */
 
 public class Version {
@@ -317,6 +325,21 @@ public class Version {
         本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
         它把此前分散在 Version 之上的初始化编排收纳进来 , 使"备份"这一动作
         在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 .
+
+        **本接口只做内存中的初始化 , 不写数据库** :
+        它把本版本实例化出来 , 扫描目标树 , 令各 File 完成切分与投票 ,
+        把新 chunk 写入 chunk 仓库 , 并产出待刷新的缓存数据 .
+        本版本备份产生的一切数据 ( 文件夹结构 , 全部文件的基本信息 ,
+        文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
+        由 VersionEngine.unLoadVersion(repoId) 完成** .
+        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
+                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
+                的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
+        之所以如此分工 : 本接口的产出是一批"尚未落库"的数据 ,
+        若在此处就写库 , 那么一旦后续的缓存刷新失败 , 库里就留下一个
+        与 chunk 仓库不一致的版本 ; 分开之后 , 卸载时才统一落库 ,
+        内存与数据库的边界因而清晰 .
+
         其内部包含三部分 :
         一 , **扫描** : 调用本类的静态方法 scanTargetTree , 遍历目标树 ,
             产出本版本的文件夹结构与全部 File .
@@ -340,6 +363,8 @@ public class Version {
         **本接口不改写 chunk 缓存 , 也不写 chunk 的引用关系** :
         那属于缓存与引用关系的维护 , 归 chunk 仓库组件承担 .
         本接口只**产出**汇总结果 , 交由调用方转交 chunk 仓库组件统一落库 .
+        **本接口写入 chunk 仓库** : 备份过程中新出现的 chunk ,
+        由各 File 写入本 Repo 的 chunk 文件仓库 . 这不是数据库写入 , 不违反上述分工 .
         汇总结果含三部分 :
         一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
         二 , 本版本全部文件的 chunk 哈希顺序表**去重**后的集合 ;

@@ -140,9 +140,18 @@ public interface Repository {
         输入已被 Repo 备份填充的 version .
     */
     /* 接口职责 :
-        把该 version 的文件夹结构 , 文件 metaData 与 chunk 顺序表持久化到数据库 ,
+        把该 version 备份产生的一切数据持久化到数据库 :
+        一 , 该版本的文件夹结构 ;
+        二 , 全部文件的基本信息 ( 相对路径 , 大小 , 修改时间 , 权限 , 属主属组 ) ;
+        三 , 每个文件的历史身份 ( fileId 与 intnlFileId ) ;
+        四 , 每个文件的 chunk 哈希顺序表 .
         使运行时状态与数据库状态保持一致 .
-        本方法由 **VersionEngine** 在备份完成或卸载版本时调用 .
+        **本方法由 VersionEngine 在卸载版本时调用** :
+        Version 的备份动作 ( initBackUp ) 自身不写数据库 ,
+        备份产生的数据统一在卸载时落库 .
+        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
+                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
+                的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
     */
     void saveVersion(Version version);
 

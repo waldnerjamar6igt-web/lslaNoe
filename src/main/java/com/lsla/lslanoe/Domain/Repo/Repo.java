@@ -213,24 +213,34 @@ public class Repo {
             无输入 . Version 由本 Repo 自行产生 , 不向外部暴露 .
         */
         /* 接口职责 :
-            第一步经由 VersionEngine 创建一个新的 Version , 它此时尚未初始化 ;
-            第二步取得该 Version 的实例 , 调用其 initBackUp 完成备份 :
+            第一步经由 VersionEngine 在**数据库中**创建一个新的 Version ,
+            预分配其 versionId , 该记录此时处于未初始化状态 ;
+            第二步**显式加载**该 Version , 取得其实例 ,
+            调用其 initBackUp 完成备份 :
             由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ,
             并产出本次备份的汇总结果 ;
             第三步把汇总结果交给 chunk 仓库统一落库 , 并使内存缓存与引用表对齐 ;
-            第四步把该 Version 持久化 , 使其成为本 Repo 的一个历史版本 ;
-            第五步由 VersionEngine 卸载该 Version , 结束其内存生命周期 .
-            原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
-                    versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
-                    然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+            第四步由 VersionEngine 卸载该 Version ,
+            **卸载时把本次备份产生的数据持久化到数据库** , 使其成为本 Repo 的一个历史版本 .
+            原话 : "versionEngine的generateVersion(RepoId) ... 其职责是 操作数据库 ,
+                    在数据库中生成未初始化的Version , 完成versionId的预先分配 ;
+                    .generateVersion(RepoId) 应该返回 versionId , 此时versionEngine只是在数据库中创建 ,
+                    不对其进行加载 , 要求 调用者必须手动 调用
+                    VersionEngine.loadVersion(repoId,versionId)进行加载 ;
+                    .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp() ;
+                    .initBackUp()不做数据库的写入 , 将Version备份产生的数据的持久化到数据库
+                    由 versionEngine.unLoadVersion(repoId) 实现" .
+            **数据库写入只发生在两处** : 第一步的建记录 , 与第四步的卸载持久化 .
+            initBackUp 自身**不写数据库** , 它只在内存中完成初始化 ,
+            并把新 chunk 写入 chunk 仓库 , 产出待刷新的缓存数据 .
             本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
             本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
         */
-        versionEngine.generateVersion(repoId);
-        Version version = versionEngine.getVersion(repoId);
+        Long versionId = versionEngine.generateVersion(repoId);
+        Version version = versionEngine.loadVersion(repoId, versionId);
         if (version == null) {
-            throw new IllegalStateException("版本创建失败: repo " + repoId);
+            throw new IllegalStateException("版本加载失败: repo " + repoId + " , version " + versionId);
         }
         Version.BackUpSummary summary;
         try {
@@ -247,6 +257,9 @@ public class Repo {
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException("缓存改写失败: repo " + repoId, e);
         }
+        /* 卸载该 Version : 它同时把本次备份产生的数据持久化到数据库 ,
+           使其成为本 Repo 的一个历史版本 . */
+        versionEngine.unLoadVersion(repoId);
     }
 
     public RepoStatusChange maintainSelfStatus(){

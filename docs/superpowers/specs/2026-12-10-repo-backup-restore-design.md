@@ -439,10 +439,10 @@ Repo ──────────────► repoImplChildComponent 包   
 ```
 repo.backUp()
     ├─ 0. 前置校验：isAbnormal 为 true → 拒绝；targetPath 不可达 → 抛运行时异常
-    ├─ 1. versionEngine.generateVersion(repoId)
-    │        在数据库中创建 Version 记录 , 分配 versionId ,
-    │        产出处于未初始化状态的 Version , 以可写状态持有
-    ├─ 2. version = versionEngine.getVersion(repoId) → 调 version.initBackUp(...)
+    ├─ 1. versionId = versionEngine.generateVersion(repoId)
+    │        只在数据库中创建 Version 记录 , 预分配 versionId ,
+    │        该记录处于未初始化状态 . **不加载 , 不持有实例**
+    ├─ 2. version = versionEngine.loadVersion(repoId, versionId) → 调 version.initBackUp(...)
     │     │
     │     ├─ 2.1 Version 自行完成备份
     │     │        └─ version.initBackUp(targetPath, chunker, chunkFileRepo, cacheInRAM, voter)
@@ -483,8 +483,9 @@ repo.backUp()
     │     │                  ├─ cacheInDB.writeInVersionChunk(chunkHash, versionId)（表1）
     │     │                  └─ cacheInRAM 与表2 对齐
     │     │
-    │     ├─ 2.2 repository.saveVersion(version) —— 落库 , 使其成为历史版本
-    │     └─ 2.3 versionEngine.unLoadVersion() —— 卸载 , 结束内存生命周期
+    │     ├─ 2.2 chunkRepository.backUpCacheFresh(...) —— 待刷新的缓存落库
+    │     └─ 2.3 versionEngine.unLoadVersion(repoId) —— **持久化本版本备份产生的一切数据**
+    │                                    (文件夹结构/文件基本信息/历史身份/chunk顺序表) , 然后卸载
     │
     └─ （返回）
 ```
@@ -509,6 +510,10 @@ repo.backUp()
 - **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、内存缓存、会话去重集与身份判定器，全部是在 `init()` 执行期间经由**备份会话**短暂借用的，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
 - **`ChunkBackupSession` 的存在意义**：它回答"谁在什么时刻持有谁"。切分器与 chunk 仓库等部件由 `ChunkRepository` 独占（它也是 chunk 仓库路径的所有者），备份时收成一件交给 `Version`，由 `Version` 借给各 `File`；会话去重集则随会话而生、随会话而灭，无人能把它带出这次备份。
 - **`ChunkRepository` 是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径，需要时经由 `ChunkRepository` 取得。`ChunkRepository` 的 `chunker()` / `voter()` / `cacheInRAM()` / `chunkFileRepository()` 已收窄为 package-private，外部要拿 chunk 部件只能整件取走会话。
+- **创建 / 加载 / 卸载是三件分开的事**：`generateVersion(repoId)` 只在数据库中建记录并预分配 versionId，**不加载**，返回 versionId；`loadVersion(repoId, versionId)` 显式加载并返回 Version 引用；`unLoadVersion(repoId)` **把内存中 Version 的变更持久化到数据库**后销毁持有。
+  - **未初始化的版本不能被只读加载** —— 它没有文件夹结构、没有文件、没有 chunk 顺序表。
+  - 备份流程：`generateVersion` → `loadVersion` → `Version.initBackUp` → `backUpCacheFresh` → `unLoadVersion`。
+  - **数据库写入只发生在两处**：建记录，与卸载持久化。`initBackUp` 自身**不写数据库**。
 - **切分与投票归 `File` 的静态方法**：`File.cutIntoChunks(...)` / `File.forEachChunk(...)` / `File.voteOutIntnlFileId(...)`。原独立的 `Chunker` 与 `IntnlFileIdVoter` 已并入 `File` 并删除。依据："切分和投票的机制可以做成File的静态函数方法"、"chunkRepository本质上只是管理缓存的刷新，维护chunk文件仓库，并且在软件Repo完成实例化的同时从数据库加载缓存到内存，并且在Version 备份，删除的时候 刷新缓存的组件，其职责紧密依附于其持有的数据，而不管 chunk的切分 和 投票"。
 - **`ChunkRepository` 只做四件事**：加载缓存（Repo 实例化时）、刷新缓存（备份完成 / 版本删除时）、维护 chunk 文件仓库、提供备份会话。它不切分、不投票。
 - **扫描器归 `Version` 的静态方法**：`Version.scanTargetTree(Path targetRootPath, Long versionId)` 返回 `ScanResult(FolderStructure, List<File>)`。它是 static 的，因为结果只取决于"目标树长什么样"与"这批文件属于哪个版本"，与具体实例无关；它归 `Version` 而非独立组件，因为扫描的产物正是"一个版本的全貌"。
