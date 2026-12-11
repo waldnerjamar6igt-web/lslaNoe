@@ -8,7 +8,8 @@ import java.util.Set;
 
 /* 组件释意 :
     chunk 缓存快照 .
-    它是 ChunkEngine 在某一时刻的内容的一份**不可变拷贝** .
+    它是 ChunkManager 在某一时刻的内容的一份**不可变拷贝** ,
+    通常由 ChunkManager 在开启窗口时交给该窗口 , 随窗口一同发出 .
     原话 : "其应该设计一个接口 , 这个接口的返回值是返回当前时刻的缓存快照 ,
             这个快照是record , file,initBackUp的 真实身份识别投票 需要 用到 这个 缓存快照" .
     **它是备份流程中"身份识别投票"的唯一依据** :
@@ -36,7 +37,7 @@ import java.util.Set;
 /* 职责和边界 :
     1. 提供"某个 chunk 哈希命中了哪些内部文件身份"这一查询 .
     2. 边界 : 不触碰数据库 , 不触碰文件系统 , 不改写任何东西 .
-    3. 边界 : 不判断 chunk 是否还有版本需要 , 那是表1 与 ChunkEngine 的职责 .
+    3. 边界 : 不判断 chunk 是否还有版本需要 , 那是表1 与 ChunkManager 的职责 .
     4. 边界 : 不做投票统计 , 那是 File 的投票机制的职责 .
 */
 public record ChunkCacheSnapshot(Map<String, Set<Long>> chunkToIntnlFileIds) {

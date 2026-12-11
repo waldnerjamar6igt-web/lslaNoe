@@ -45,7 +45,7 @@ import java.util.List;
        路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
     2. 不管理目标路径文件和历史版本文件 — 那是 Repo 与 Version 运行时对象的职责 .
     3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
-    4. 不操作 chunk 引用关系表 — 那是共用的 chunk 引擎 ChunkEngine 的职责 .
+    4. 不操作 chunk 引用关系表 — 那是 Repo 的子组件 ChunkManager 的职责 .
     5. 不负责系统日志 .
     6. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
        Version 的创建必须经由 VersionEngine .
@@ -70,20 +70,20 @@ public interface Repository {
         构造出持有该 id 与目标路径的 Repo 并返回 .
         本方法由 RepoManageEngine 在创建 repo 时调用 .
         **装配契约** : 实现本方法时 , 需为该 repo 装配好它的全部子组件 :
-        一 , **ChunkEngine** , 即**全体 repo 共用**的 chunk 引擎 ,
-            它持有 chunk 版本引用关系与 chunk 文件引用关系 ,
-            以及各 repo 的 chunk 仓库路径与并发写入缓存 ,
-            内部按 repoId 分区 , 使各 repo 互不可见 ;
+        一 , **ChunkManager** , 即该 repo 专属的 chunk 管理器 ,
+            它是该 repo 的整个 chunk 文件仓库 , 版本 chunk 引用表 ,
+            与 file 历史身份快速识别缓存的**绝对掌控者** ;
         二 , **VersionEngine** , 即该 repo 的 Version 生命周期管理组件 ,
             它需要本持久化抽象层与该 repo 的 id ;
         三 , 上述两者与该 repo 的 id , 一并注入 Repo ,
-            并把该 repo 的 chunk 仓库路径交给 ChunkEngine 登记 .
+            并把该 repo 的 chunk 仓库路径交给 ChunkManager .
         由于 VersionEngine 需要本组件 , 而本组件在构造 Repo 时才把它装进去 ,
         实现时传入本组件自身的引用即可 —— VersionEngine 只持有引用 , 不在构造期使用它 .
-        **chunk 仓库路径不由本组件交给 Repo 持有** : 它归 ChunkEngine 独占 ,
+        **chunk 仓库路径不由本组件交给 Repo 持有** : 它归 ChunkManager 独占 ,
         Repo 只是转交 , 自身不持有 , 也不对该路径作任何操作 .
-        **ChunkEngine 与 VersionEngine 一样是共用的** :
-        原话 : "其不是作为一个 单例的 , 他不是每个Repo都对应一个 , 其是 多个 repo共享的 组件" .
+        原话 : "我对其设计成一个 每个repo都有的一个组件对象 ,
+                是一个 非常底层的 , 和当前 Repo Version的 深度定制化
+                备份和还原机制 深度耦合在一起的 一个 技术实现 部件" .
         原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
         将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
         将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .
@@ -194,7 +194,7 @@ public interface Repository {
     /* 接口职责 :
         把该 version 的元信息记录从数据库中移除 , 使其不再是一个历史版本 .
         本组件只管元信息记录的删除 , **不管 chunk 引用关系的清理** :
-        后者属于 chunk 引用关系表组件的职责 , 且必须先删表1 中该版本的行 ,
+        后者属于 chunk 管理器的职责 , 且必须先删表1 中该版本的行 ,
         再据此判断哪些 chunk 失去了全部版本引用 .
         本方法由 VersionEngine 在删除版本时调用 .
     */

@@ -1,8 +1,8 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkEngine;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManageWindow;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.FileRef;
 
 import java.nio.file.Path;
@@ -27,11 +27,11 @@ import java.util.Objects;
 */
 /* 持有的数据 :
     持有其所对应的历史下的 文件结构 , 文件的基本数据metaData , 并且持有每个文件切片后的chunk顺序表,因此具有将其还原的能力 ,
-    但因为同一个Repo下的不同Version共用同一个chunk仓库(该仓库由 ChunkEngine 独占) , 所有Version的还原得借助Repo .
+    但因为同一个Repo下的不同Version共用同一个chunk仓库(该仓库由 ChunkManager 独占) , 所有Version的还原得借助Repo .
 
     五 , 它的备份目标根路径
         即**它备份的是哪棵树** . 这条路径在版本创建时便已确定 , 随版本一同落库 .
-        **本类不持有 chunk 仓库路径** : 那条路径归 ChunkEngine 独占 ,
+        **本类不持有 chunk 仓库路径** : 那条路径归 ChunkManager 独占 ,
         由外部以组件引用的形式传入 , 而非由本类留存 .
         依据 : "最好的方法是让 chunk文件仓库路径被 chunkEngine持有" ;
                "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
@@ -76,15 +76,15 @@ import java.util.Objects;
     6. **本类只读内存缓存 , 绝对不改写它** .
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
-       故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交 chunk 仓库组件统一落库 .
-    7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 引擎与缓存快照 ,
+       故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交 chunk 管理器统一落库 .
+    7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 管理窗口 ,
        一律由外部以参数传入 , 本类只是向下转交 , 自身不留存 ;
        切分与投票是 File 自身的机制 , 不经本类转交 .
        原话 : "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
-                直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" .
-       **该引擎是全体 repo 共用的** , 本类调用它时一律带上自己的 repoId ,
-       使各 repo 的 chunk 仓库互不串味 .
-       **本类也不持有 chunk 相关的状态** : 各 repo 的状态在引擎内部按 repoId 分区 .
+                直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" ;
+               "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
+       **本类也不持有 chunk 相关的状态** :
+       窗口是备份期间的暂存区 , 仓库本身归 ChunkManager 掌握 .
     8. **本类不自行创建 Version** . 它的创建必须经由 VersionEngine ,
        因为 Version 的生命周期由 VersionEngine 统一管理 .
     9. **本类不自行删除自己** . 它的销毁随 VersionEngine 的卸载与删除一并发生 .
@@ -95,7 +95,7 @@ import java.util.Objects;
         本包 ( version ) 根本不导入任何持久化相关的类型 ,
         数据库的访问路径对本包不存在 , 而非"存在但不使用" .
         备份产生的数据由 VersionEngine 在卸载时持久化 ,
-        备份过程中的 chunk 引用由 chunk 仓库组件统一落库 .
+        备份过程中的 chunk 引用由 chunk 管理器统一落库 .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
@@ -147,7 +147,7 @@ public class Version {
         不该等到备份那一刻才去查 .
         依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" .
-        **本构造器不接收 chunk 仓库路径** : 那条路径归 ChunkEngine 独占 ,
+        **本构造器不接收 chunk 仓库路径** : 那条路径归 ChunkManager 独占 ,
         需要时由外部把该组件的引用传进来 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime, Path targetPath) {
@@ -167,7 +167,7 @@ public class Version {
     /* 接口职责 :
         使本版本一经构造即持有还原所需的全部元信息 , 自此处于已初始化状态 ,
         可以直接参与还原 . 元信息的组装收在本类内部 , 使调用方只需提供数据而无须触碰本类的内部状态 .
-        **chunk 仓库路径不在其中** : 还原所需的是 chunk 引擎 ,
+        **chunk 仓库路径不在其中** : 还原所需的是 chunk 管理器 ,
         它在还原时由调用方传入 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime,
@@ -247,8 +247,8 @@ public class Version {
         文件身份由 FileIdGenerator 依"当前时刻 + 相对路径"生成 , 无需协调即可唯一 ,
         故本方法无须向数据库取号 .
         **产出的每个 File 都带有本 repo 的 id** :
-        chunk 引擎是多个 repo 共用的 , File 须凭自己的 repoId 才能在引擎中
-        就"这是哪个 repo 的 chunk"发问 , 而不致写到别人的 chunk 仓库里去 .
+        它与 versionId 同类 , 二者共同标定本文件的归属 ,
+        使本文件在备份期间的每一次 chunk 读写都明确地落在本 repo 上 .
         **符号链接直接跳过** : 不跟随 , 也不入清单 . 跟随链接会使同一份内容
         以多条路径重复入账 , 且可能绕出目标根 , 破坏"备份范围 = 目标根"的约定 .
         **本方法只读目标树 , 不写任何东西** :
@@ -343,7 +343,7 @@ public class Version {
         完成本版本的备份 , 并产出本次备份的汇总结果 .
     */
     /* 接口释意 :
-        输入共用的 chunk 引擎的引用 , 以及当前时刻的 chunk 缓存快照 ;
+        输入本次备份的 chunk 管理窗口 ;
         输出本次备份的汇总结果 .
     */
     /* 接口职责 :
@@ -370,30 +370,31 @@ public class Version {
             产出本版本的文件夹结构与全部 File .
             此时的 File 均未初始化 : 它们已持有相对路径与文件身份 ,
             但没有 chunk 哈希顺序表 , 也没有内部身份 .
-        二 , **向各 File 转交两个协作对象** :
-            本接口收到的 chunk 引擎 ( ChunkEngine ) 与缓存快照 ( ChunkCacheSnapshot ) ,
+        二 , **向各 File 转交窗口** :
+            本接口收到的 chunk 管理窗口 ( ChunkManageWindow ) ,
             原封不动地向下传给各 File 的 initBackUp() .
-            前者供各 File 写入新 chunk 与原子去重 ,
-            后者供各 File 作身份识别投票 .
+            窗口供各 File 写入新 chunk , 原子去重 , 与身份识别投票 ,
+            并在各自完成前预先登记身份 .
             原话 : "version的 initBackUp接口, 直接需要 chunkEngine作为 参数 ,
                     直接把 chunkEngine这个子组件的引用传进去 , 让version可以对其进行调用" ;
-                   "也就是说 version.initBackUp() 这个接口 应该 传入 chunkEngine 和 缓存快照" .
-            **缓存快照必须是在备份开始前取得的** :
-            它反映的是上一次备份留下的身份分布 ,
-            若在备份中途取得 , 刚登记的身份会影响后续文件的投票 ,
+                   "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
+            **窗口携带的身份快照必须是在备份开始前定格的** :
+            它反映的是本次备份开始之前的身份分布 ,
+            若在备份中途才定格 , 刚登记的身份会影响后续文件的投票 ,
             投票结果将随线程调度而变 .
         三 , **逐文件备份** : 多线程地调用各 File 的 initBackUp() , 使每个文件各自完成
                 切分 , 投票 , chunk 仓库维护与身份识别 .
                 文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
-                而并行之所以安全 , 是因为各 File 在此期间**只读**缓存快照 , 不改写它 ,
-                且各 File 就"谁写这块 chunk"的争夺被 ChunkEngine 的并发缓存原子地裁决 ,
+                而并行之所以安全 , 是因为各 File 在此期间**只读**窗口的身份快照 , 不改写它 ,
+                且各 File 就"谁写这块 chunk"的争夺被窗口的并发集合原子地裁决 ,
                 不依赖线程调度 .
                 投票所依据的始终是上一次备份留下的身份分布 , 结果不受线程调度影响 .
         **本接口不改写 chunk 缓存 , 也不写 chunk 的引用关系** :
         那属于缓存与引用关系的维护 , 归 ChunkCacheInRAM 承担 .
         本接口只**产出**汇总结果 , 交由调用方转交 ChunkCacheInRAM 统一落库 .
         **本接口写入 chunk 仓库** : 备份过程中新出现的 chunk ,
-        由各 File 经 ChunkEngine 写入本 Repo 的 chunk 文件仓库 . 这不是数据库写入 , 不违反上述分工 .
+        由各 File 经窗口暂存 , 待窗口提交时才真正写入本 Repo 的 chunk 文件仓库 .
+        这不是数据库写入 , 不违反上述分工 .
         汇总结果含三部分 :
         一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
         二 , 本版本全部文件的 chunk 哈希顺序表**去重**后的集合 ;
@@ -410,8 +411,7 @@ public class Version {
                "现在 version的 initBackUp接口, 直接需要 chunkEngine作为 参数" .
         本接口只可在**尚未初始化**时调用 ; 已完成备份的版本调用本接口将被拒绝 .
     */
-    public BackUpSummary initBackUp(ChunkEngine chunkEngine, ChunkCacheSnapshot cacheSnapshot)
-            throws java.io.IOException {
+    public BackUpSummary initBackUp(ChunkManageWindow window) throws java.io.IOException {
         if (!isWritable()) {
             throw new IllegalStateException(
                     "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
@@ -434,7 +434,7 @@ public class Version {
         无 . 不可变值对象 .
     */
     /* 职责和边界 :
-        1. 只承载一次备份的产出 , 供调用方转交 chunk 仓库组件统一落库 .
+        1. 只承载一次备份的产出 , 供调用方转交 chunk 管理器统一落库 .
         2. 边界 : 不触碰数据库与内存缓存 . 它只是数据的搬运 ,
            真正改写缓存的动作由 chunk 仓库组件完成 .
     */
@@ -446,13 +446,13 @@ public class Version {
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)
     */
     /* 接口释意 :
-        输入还原输出目录 , 以及共用的 chunk 引擎的引用 .
+        输入还原输出目录 , 以及本 Repo 的 chunk 管理器 .
     */
     /* 接口职责 :
         整体还原的编排 : 第一步输出本版本的文件夹结构 ;
         第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的文件夹结构中定位 ;
         第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
-        **chunk 引擎由调用方传入** , 交给各 File ,
+        **chunk 管理器由调用方传入** , 交给各 File ,
         由它们自行依 chunk 哈希顺序表读出内容并写出 .
         本版本自身不持有 chunk 仓库路径 , 故须由调用方把该组件传进来 .
         依据 : "最好的方法是让 chunk文件仓库路径被 chunkEngine持有" .
@@ -462,10 +462,10 @@ public class Version {
                 versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
                 然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
     */
-    public void restoreTo(Path targetPath, ChunkEngine chunkEngine)
+    public void restoreTo(Path targetPath, ChunkManager chunkManager)
             throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
-        Objects.requireNonNull(chunkEngine, "chunkEngine");
+        Objects.requireNonNull(chunkManager, "chunkManager");
         if (!initialized) {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
         }
@@ -477,7 +477,7 @@ public class Version {
             folderStructure.outPutFolderStructureTo(targetPath);
         }
         for (File file : files) {
-            file.outPutFileToFolder(targetPath, chunkEngine);
+            file.outPutFileToFolder(targetPath, chunkManager);
         }
         if (folderStructure != null) {
             folderStructure.outPutFolderMetaData(targetPath);
