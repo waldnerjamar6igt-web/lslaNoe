@@ -24,10 +24,14 @@ package com.lsla.lslanoe.Domain.Repo.chunk;
 */
 /* 职责和边界 :
     1. 依据票数占比 , 判定本次文件应沿用既有身份还是另起新身份 .
-    2. 边界 : 不计票 . 计票由 File 在切分过程中完成 .
+    2. 边界 : 不计票 . 计票由 File 在切分过程中完成 ,
+       计数用的 VoteCounter 是该文件切分过程中的局部对象 , 由该线程独占 .
     3. 边界 : 不查内存缓存 . 命中与否的判断由 File 完成 , 本组件只接收结果 .
     4. 边界 : 不分配 id . 新身份的候选 id 由调用方提供 .
     5. 边界 : 不触碰文件系统与数据库 .
+    6. 边界 : **无状态 , 线程安全** . 它只做一次纯计算 ,
+       各文件可并发使用同一实例 .
+    7. 它由 ChunkRepository 持有 ( per-Repo ) , 备份时经由备份会话交给各 File .
 */
 public final class IntnlFileIdVoter {
 

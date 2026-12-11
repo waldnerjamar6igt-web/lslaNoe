@@ -3,9 +3,10 @@ package com.lsla.lslanoe.Domain.Repo.chunk;
 /* 组件释意 :
     chunk 文件的命名约定 .
     这不是一个业务组件 , 而是一个被两处共用的约定持有者 :
-        一处是 chunk 仓库 ( chunk.ChunkFileRepository ) 负责按此约定写出 chunk 文件 ;
-        一处是 Version 负责按此约定读回 chunk 文件 .
+        一处是 chunk 文件仓库 ( ChunkFileRepository ) 负责按此约定写出 chunk 文件 ;
+        一处是 File 负责按此约定读回 chunk 文件 .
     抽出来是为了让这个约定只有一份 , 避免两处各写各的 .
+    原话 : "我认为应该让切出来的chunk的文件名 直接就是 chunkHash 而不需要后缀了" .
 */
 /* 持有的数据 :
     无 . 只持有常量与方法 .

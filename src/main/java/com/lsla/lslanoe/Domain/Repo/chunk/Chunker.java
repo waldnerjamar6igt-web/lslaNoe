@@ -15,6 +15,8 @@ import java.util.List;
     其后所有块的边界都会整体错位 , 同一份内容在不同备份中会切出完全不同的块 , 去重随之失效 .
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     它与边界检测组件是分工关系 : 本组件负责读文件与算内容哈希 , 切点在哪里由检测组件决定 .
+    它由 ChunkRepository 持有 ( per-Repo ) , 备份时经由备份会话交给各 File 使用 ,
+    各 File 只在备份期间短暂借用它 .
 */
 /* 持有的数据 :
     切分行为所需的参数 : 边界检测器 , 以及切分参数的上下界 .
@@ -28,14 +30,17 @@ import java.util.List;
 */
 /* 职责和边界 :
     1. 读取一个文件的内容 , 切分为若干 chunk , 逐块计算内容哈希 , 产出"哈希顺序表 + 各块内容" .
-    2. 边界 : 不写 chunk 仓库 . 写盘是 ChunkFileRepository 的职责 .
+    2. 边界 : 不写 chunk 仓库 . 写盘是 ChunkFileRepository 的职责 ,
+       而"这一块该不该写盘"的裁决是会话级去重集的职责 .
     3. 边界 : 不分配任何 id , 不认识 Version , 不认识 Repo .
-    4. 边界 : 不做内容寻址去重的判断 . "这个 chunk 是否已经存在"是 ChunkFileRepository 的判断 .
+    4. 边界 : 不做内容寻址去重的判断 . "这个 chunk 是否已经存在"由调用方
+       依内存缓存与会话去重集判断 , 本组件只负责切分与算哈希 .
     5. 边界 : 不自己实现滚动哈希 . 如何判定切点由 ChunkBoundaryDetector 决定 ,
        本组件只使用其判定结果 .
     6. 边界 : 以回调方式交出每一块 , 不把全部块内容同时驻留内存 .
        内容定义切分的块长远小于定长切分 , 块数可达数十倍 ,
        若全部驻留 , 一个大文件会占满内存 . 交出即用 , 用完即弃 .
+    7. 边界 : 不持有身份 , 不投票 , 不触碰数据库 .
 */
 
 public final class Chunker {

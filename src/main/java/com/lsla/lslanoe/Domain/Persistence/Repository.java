@@ -18,8 +18,15 @@ import java.util.List;
 
     它不是一个独立的业务部件 , 而是 **RepoManageEngine 与 Repo 共同依赖的下级组件** :
         一方面 , RepoManageEngine 借它创建 repo ( 分配 repoId 与存储结构 ) 与销毁 repo ;
-        另一方面 , Repo 借它产生 version , 维护 version , 以及维护自身 .
+        另一方面 , Repo 借它读写自身与自身历史版本在数据库中的数据 .
     因此它不独立对使用者暴露 , 只被上述二者依赖 .
+
+    **它是操作数据的抽象工具 , 不是业务决策者** :
+    它只回答"数据在数据库里是什么样 , 怎么写进去 , 怎么读出来" ,
+    不回答"这份数据该不该存在 , 该由谁持有 , 该在什么状态下存在" .
+    故 Version 的创建必须经由 VersionEngine , 而非由本组件自行决定 .
+    原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
+            version的创建必须通过versionEngine进行" .
 */
 /* 持有的数据 :
     本组件自身不持有业务数据 , 只持有数据库连接等基础设施 . 业务数据在数据库中 .
@@ -28,7 +35,7 @@ import java.util.List;
     无 ( 除数据库自身状态外 , 本组件不维护任何运行时业务状态 ) .
 */
 /* 职责和边界 :
-    1. 在 repo 与 version 创建时分配 Id 与相应的存储结构 .
+    1. 在 repo 创建时分配 Id 与相应的存储结构 .
     2. 在软件启动时从数据库中获取全部 repo .
     3. 在需要还原时从数据库中获得 version ( 主要是文件夹结构 , 文件metaData 与 chunk顺序表 ) .
     4. 提供 repo 与 version 的刷新一致性接口 .
@@ -40,6 +47,15 @@ import java.util.List;
     3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
     4. 不操作 chunk 引用关系表 — 那是 Repo 的子组件 ChunkCacheInDB 的职责 .
     5. 不负责系统日志 .
+    6. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
+       Version 的创建必须经由 VersionEngine .
+       原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
+              version的创建必须通过versionEngine进行" .
+       原因在于 Version 的生命周期由 VersionEngine 统一管理 ,
+       持久化层若能直接造出 Version , 就等于开了一条绕过生命周期管理的旁路 ,
+       会出现无人持有 , 无人卸载 , 无人写回的 Version .
+       本组件在本件事上只提供"建立 Version 的数据库记录并分配其 versionId"这一项底层操作 ,
+       由 VersionEngine 调用 ; 本组件自身不组装 Version 对象 , 也不决定其状态 .
 */
 public interface Repository {
 
@@ -74,12 +90,18 @@ public interface Repository {
         输入所属的 repoId .
     */
     /* 接口职责 :
-        为新 version 分配 versionId , 传出**已经分配Id但还未初始化**的 Version 对象 ,
+        为新 version 在数据库中建立记录并分配其 versionId ,
+        传出**已经分配Id但还未初始化**的 Version 对象 ,
         其数据本体目录为 备份库/<repoId>/<versionId>/ .
-        本方法由 **VersionEngine** 在产生版本时调用 , 而非由 Repo 直接调用 :
-        Version 的生命周期由 VersionEngine 统一管理 .
+        **本方法只能由 VersionEngine 调用** , 而非由 Repo 直接调用 :
+        Version 的创建是 Version 生命周期的一个阶段 ,
+        而 Version 的生命周期由 VersionEngine 统一管理 .
         原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
-                此时Version处于一种未初始化状态" .
+                此时Version处于一种未初始化状态" ;
+               "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
+                version的创建必须通过versionEngine进行" .
+        本组件在此只提供"建记录 + 分配 id + 组装空壳 Version"这一项底层操作 ,
+        它不决定 Version 的后续状态 , 也不知道它将被如何使用 .
     */
     Version generateVersion(Long repoId);
 

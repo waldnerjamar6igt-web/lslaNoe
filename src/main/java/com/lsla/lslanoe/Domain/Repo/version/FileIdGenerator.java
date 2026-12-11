@@ -8,6 +8,8 @@ import java.nio.file.Path;
     ChunkNaming 约定"chunk 文件叫什么" , 本类约定"文件身份 id 是什么" .
     抽出来是为了让这个约定只有一份 , 避免各处各写各的 .
     原话 : "sfcFileId : auto create" .
+    注 : 原话中的 sfcFileId , 在当前设计中即 File 所持有的 fileId ,
+    该字段名已由 sfcFileId 改名为 fileId .
 */
 /* 持有的数据 :
     无 . 只持有常量与方法 .
@@ -27,10 +29,6 @@ import java.nio.file.Path;
     4. 边界 : 不做任何文件系统操作 , 不分配数据库序列 , 不涉及版本 .
 */
 
-/* 组件释意 :
-    文件身份 id 的生成约定 .
-    见上方说明 .
-*/
 public final class FileIdGenerator {
 
     /* 时间部分占用的位数 : 32 位 . 以秒为单位 , 至 2106 年前不会溢出 . */

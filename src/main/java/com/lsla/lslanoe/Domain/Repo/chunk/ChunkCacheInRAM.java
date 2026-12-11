@@ -36,6 +36,10 @@ import java.util.Set;
        那是会话级去重集的职责 ; 本组件只在备份全部结束后被刷新 ,
        拿它判断新 chunk 会使本次备份中刚写盘的 chunk 对其他文件不可见 .
        原话 : "判断chunk是否要新增不能靠等version备份完成后才刷新的 chunkHash 缓存" .
+    7. **在备份期间 , 各 File 对本组件只有只读义务** :
+       备份期间本组件的内容必须保持不变 ,
+       否则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
+       写入只发生在全部文件备份结束之后 , 由 ChunkRepository 统一完成 .
 */
 public final class ChunkCacheInRAM {
 

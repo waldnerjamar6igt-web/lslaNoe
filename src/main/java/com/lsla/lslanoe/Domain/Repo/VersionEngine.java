@@ -53,6 +53,7 @@ import java.util.Map;
     3. 只读加载 Version : 同上 , 但以**只读**状态提供 , 调用方不得对其写入 .
     4. 卸载 Version : 把内存中 Version 的变更写回数据库 , 并销毁对它的持有 .
     5. 供给 Version 的引用 : 让 Repo 取得当前所持 Version .
+    6. 删除 Version : 删除一段历史 , 并交还该版本曾占用的 chunk 哈希清单 .
     **本组件不提供备份与还原接口** : 那两者是 Version 自身的行为 ,
     由 Repo 取得 Version 实例后直接调用 .
     边界 :
@@ -67,8 +68,18 @@ import java.util.Map;
               versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
               然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
        本组件只管 Version 的生命周期 : 创建 , 加载 , 只读加载 , 卸载 , 删除 .
-    4. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
-    5. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
+    4. **Version 的创建只能经由本组件** . 持久化层 ( Repository ) 只是操作数据的抽象工具 ,
+       它虽提供"建记录 + 分配 id"这一项底层操作 , 但由本组件调用 ;
+       本组件据此组装出处于未初始化状态的 Version 并持有之 .
+       原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
+              version的创建必须通过versionEngine进行" .
+       理由 : Version 的生命周期由本组件统一管理 ,
+       若持久化层能直接造出 Version , 就等于开了一条绕过生命周期管理的旁路 ,
+       会出现无人持有 , 无人卸载 , 无人写回的 Version .
+    5. 本组件不认识 RepoManageEngine , 不管理 Repo 的生命周期 .
+    6. 本组件不分配 repoId ; repoId 由 Repository 分配 , 由调用方给出 .
+    7. **本组件不持有任何 per-Repo 的部件** , 故可由全体 Repo 共用 ;
+       尤其它不持有 chunk 引用关系管理组件 , 因为那按 repoId 分区 , 每个 repo 各有一套 .
 */
 /* 组件释意 :
     单个 repo 当前所持 Version 的记录 .
@@ -205,6 +216,10 @@ public class VersionEngine {
                 返回VersionId , 然后 getVersion(versionId); 获取 , 然后调用Version.initBackUp()" .
         本接口只管"创建" , 不管"备份" : 备份是 Version 自身的行为 ,
         由 Repo 取得 Version 实例后调用其 initBackUp 来完成 .
+        **这是 Version 创建的唯一路径** : 持久化层虽提供"建记录 + 分配 id"这一项底层操作 ,
+        但由本组件调用 ; 本组件据此组装出空壳 Version 并持有之 .
+        原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
+                version的创建必须通过versionEngine进行" .
         失败场景 : 该 repo 已持有另一个 Version 时 , 视为无效 , 不重复创建 .
     */
     public Long generateVersion(Long repoId) {

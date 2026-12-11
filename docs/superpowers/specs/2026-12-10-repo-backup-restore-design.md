@@ -224,6 +224,18 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **实现要点**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间；`claimNewChunk` 依赖其原子的 `add` 语义。
 - **为什么不在 `ChunkCacheInRAM` 里**：内存缓存是**跨备份存活**的身份快照，而去重凭据必须是**仅本次存活**的临时状态。放在一处会使后者跨备份留存，那就与它的性质不符了。
 
+### 5.3.2 `ChunkBackupSession`（一次备份的 chunk 会话）
+
+- **组件定位**：服务于**某一次 version 整体备份操作**的临时对象。备份开始时建立，随备份结束整体丢弃。
+- **持有数据**：切分器 / chunk 文件仓库 / chunk 内存缓存的**只读视图** / 身份判定器 / 会话去重集。
+- **职责**：把"本次备份期间所需的全部 chunk 协作对象"捆成一件，一次性交给 `Version`，由 `Version` 借给各 `File`。
+- **它解决的是"谁在什么时刻持有谁"**：
+  - 一，`File` 因此不必持有任何 chunk 部件，它在 `init()` 期间经由本会话短暂借用；
+  - 二，会话去重集由本会话**新建**（不接受外部注入），生命周期恰好等于本次备份操作；
+  - 三，chunk 仓库路径不出现在本会话中 —— 它由 `ChunkRepository` 独占。
+- **边界**：由 `ChunkRepository` 产出（只有它知道本 Repo 的 chunk 部件）；不跨版本复用；不触碰数据库；不认识 `Version` 与 `Repo`。
+- **接口**：`chunker()` / `chunkFileRepository()` / `chunkCacheInRAM()` / `voter()` / `dedupSet()` / `newChunkCount()`。
+
 
 ### 5.4 `ChunkCacheInDB`（数据库缓存表组件）
 
@@ -386,10 +398,15 @@ Repo ──────────────► repoImplChildComponent 包   
   │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
   │
-  ├─► 会话级去重集 ChunkDedupSet       （**每次 version 备份期间临时存在**）
-  │     └─ ConcurrentHashMap.newKeySet()：并发安全的"这块是不是新 chunk"判据
-  │        备份结束即整体废弃，不跨版本留存
+  └─► 备份会话 ChunkBackupSession        （**每次 version 备份期间临时存在**）
+        ├─ 切分器 / chunk 文件仓库 / 内存缓存只读视图 / 身份判定器
+        └─ ChunkDedupSet   ConcurrentHashMap.newKeySet()：并发安全的
+                           "这块是不是新 chunk"判据
+                           备份结束即整体废弃，不跨版本留存
   │
+  ★ ChunkRepository 是 chunk 仓库路径（备份库/<repoId>/chunks/）的唯一持有者
+    Repo / Version / File 均不持有该路径，需要时经由它取得
+
   ├─► VersionEngine                     （per-Repo：Version 生命周期管理）
   │     └─► Version                     （懒加载；其子对象，同包）
   │           ├─ FolderStructure       （文件夹结构投影）
@@ -436,13 +453,15 @@ repo.backUp()
     │     │             │        无 chunk 哈希顺序表 ，无内部身份
     │     │             │        （符号链接直接跳过：不跟随、不入清单）
     │     │             │
-    │     │             ├─ b. **建立会话去重集** ChunkDedupSet
-    │     │             │        本次备份期间存活的临时集合 , 并发安全 ,
+    │     │             ├─ b. **建立备份会话** ChunkBackupSession
+    │     │             │        承载切分器 / chunk 仓库 / 缓存只读视图 / 判定器 ,
+    │     │             │        并**新建**会话去重集 ChunkDedupSet
+    │     │             │        会话生命周期 = 本次 version 整体备份操作 ,
     │     │             │        备份结束即整体废弃 , 不跨版本留存
     │     │             │
     │     │             ├─ c. **多线程**调用各 File.init()  ← 文件间并行，文件内串行
     │     │             │     │
-    │     │             │     └─ File.init(sourcePath, cacheInRAM, dedupSet)
+    │     │             │     └─ File.init(sourcePath, session)
     │     │             │          ├─ CDC 串行切分，每切出一块：
     │     │             │          │     ├─ sha256 → chunkHash
     │     │             │          │     ├─ 查内存缓存（**只读**，且是上一次备份的身份快照）
@@ -485,7 +504,10 @@ repo.backUp()
 - **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由**会话去重集 `ChunkDedupSet`** 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
 - **`ChunkDedupSet` 为什么必须独立于内存缓存**：内存缓存 `ChunkCacheInRAM` 是上一次备份结束后留下的身份快照，它在整个本次备份期间**不变**。拿它判断"这块是不是新出现的"，本次备份中刚写盘的 chunk 对其他文件就不可见，同一份内容会被重复写盘，写盘先后取决于线程调度。故本次备份期间另设一个会话级的并发哈希集合作为"是不是新 chunk"的判据：备份开始时建立，随备份结束整体废弃，绝不跨备份存活。
 - **`ChunkDedupSet` 的性质**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间，满足"几乎就像是哈希表一样"的快查要求；`claimNewChunk` 是原子的，多个文件并发争抢同一块时只有一方认领成功。
-- **`File` 不持有真正的缓存**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）、以及 chunk 仓库的**写入**权限。内存缓存与会话去重集都是在 `init()` 执行期间**短暂借用**的入参，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何缓存。
+- **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、内存缓存、会话去重集与身份判定器，全部是在 `init()` 执行期间经由**备份会话**短暂借用的，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
+- **`ChunkBackupSession` 的存在意义**：它回答"谁在什么时刻持有谁"。切分器与 chunk 仓库等部件由 `ChunkRepository` 独占（它也是 chunk 仓库路径的所有者），备份时收成一件交给 `Version`，由 `Version` 借给各 `File`；会话去重集则随会话而生、随会话而灭，无人能把它带出这次备份。
+- **`ChunkRepository` 是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径，需要时经由 `ChunkRepository` 取得。`ChunkRepository` 的 `chunker()` / `voter()` / `cacheInRAM()` / `chunkFileRepository()` 已收窄为 package-private，外部要拿 chunk 部件只能整件取走会话。
+- **`Repository` 不负责创建 Version**：它是操作数据的抽象工具，不决定 Version 该由谁持有、处于什么状态。Version 的创建必须经由 `VersionEngine`；`Repository` 只提供"建记录 + 分配 id + 组装空壳 Version"这一项底层操作，由 `VersionEngine` 调用。
 - **`File` 不自行删除与销毁**：它的生命周期完全与 `Version` 绑定，随 Version 的卸载或删除一并结束。它没有 `removeSelf()` 之类的接口。
 - **投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支，内部身份取自身的 `fileId`。
 - **命中即丢弃**：命中内存缓存的 chunk 说明它在之前的备份中已写入 chunk 仓库，无需重写；但其 chunkHash **仍须写入 chunkHashOrderList**，否则还原时无法复原该块。

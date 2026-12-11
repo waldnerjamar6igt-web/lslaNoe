@@ -8,6 +8,8 @@ package com.lsla.lslanoe.Domain.Repo.version;
     原话 : "and let versionFile's chunk's chunkHash to hit cache , to count which intnlFile ocr most frquently .
             get the intnlFileId" .
     它被抽出为独立文件 , 是为了不让 File.java 承载两个顶层类型 .
+    **它是单个文件切分过程中的局部对象** : 每个正在备份的文件各持一个 ,
+    由该文件所在的线程独占使用 , 切分结束即失去意义 .
 */
 /* 持有的数据 :
     身份 id -> 所得票数 .

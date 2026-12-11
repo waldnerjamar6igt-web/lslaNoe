@@ -8,13 +8,16 @@ import java.util.Set;
 
 /* 组件释意 :
     chunk 引用关系表组件 .
-    它是 Repo 的实现子组件 , **只能被 Repo 调用 , 不允许其他组件调用** .
+    它是 Repo 的实现子组件 , **只由 ChunkRepository 调用 , 不允许其他组件直接调用** .
     它持久化 chunk 的两条引用关系 :
         表1  chunk_ref_version : 哪个版本需要这个 chunk . 这张表是"chunk 是否还有用"的唯一权威判据 .
         表2  chunk_ref_file    : 这个 chunk 属于哪个内部文件身份 . 这张表是内存缓存的权威来源 .
     原话 : "DB "cache in DB" : only one table : chunkHash - intnlFileId - versionId , n : n : n . no same Line" .
     原话描述的是"缓存表"这一族 , 这里落成两张表 , 因为两者承载的是语义不同的两条 n : n 关系 ,
     而"存活性"必须独立于"身份归属"才能作为无引用 chunk 的判据 .
+    **它为何不直接由 Repo 调用** : 表的写入必须与内存缓存的刷新严格同步 ,
+    若两者分属不同调用者 , 就可能出现"库已改而缓存未改"或反之的窗口 .
+    把它收进 ChunkRepository , 使两张表与内存缓存在同一处被统一维护 .
 */
 /* 持有的数据 :
     数据库连接来源 , 以及本组件所属的 Repo 的 id .

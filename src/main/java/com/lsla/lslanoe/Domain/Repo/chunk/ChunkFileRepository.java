@@ -11,6 +11,8 @@ import java.util.Set;
     一个 Repo 拥有自己的 chunk 仓库 , 该仓库是它的所有历史版本共享的 chunk 存放处 .
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     它只管 chunk 文件本身 , 不知道 Version , 不知道文件身份 , 不知道数据库 .
+    **它的仓库路径由 ChunkRepository 注入并独占** :
+    上层 ( Repo / Version / File ) 均不持有该路径 , 需要时经由 ChunkRepository 取得 .
 */
 /* 持有的数据 :
     本 chunk 仓库的根目录 . 即 备份库/<repoId>/chunks/ .
@@ -20,12 +22,15 @@ import java.util.Set;
     无 . 本组件是文件系统上的一个受管目录 , 其内容状态即磁盘上的实际内容 .
 */
 /* 职责和边界 :
-    1. 按 <chunkHash>.chunk 的命名写出 chunk , 已存在则不重复写 . 这是去重在磁盘侧的落地点 .
+    1. 按 chunkHash 的命名写出 chunk , 已存在则不重复写 . 这是去重在磁盘侧的落地点 .
     2. 按 chunkHash 读回 chunk 内容 .
     3. 依据外部给定的存活集合 , 清理磁盘上已无任何版本引用的 chunk .
     4. 边界 : 不判断某个 chunk 是否"还有用" . 那是 ChunkCacheInDB 表1 的判断 ,
        本方法只负责执行"给定集合的补集"这一机械动作 .
     5. 边界 : 不涉及文件身份 , 不涉及投票 , 不涉及数据库 .
+    6. 边界 : **不参与"谁写这一块"的裁决** . 并发备份时 ,
+       同一块 chunk 由谁负责写盘 , 由会话级去重集决定 ;
+       本组件的"已存在则跳过"只是幂等兜底 , 不是并发裁决 .
 */
 public final class ChunkFileRepository {
 
