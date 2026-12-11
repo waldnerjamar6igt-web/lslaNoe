@@ -189,9 +189,14 @@ public final class ChunkRepository {
         无输入 , 输出 chunk 仓库路径 .
     */
     /* 接口职责 :
-        本组件是该路径的所有者 , 上层需要它时经由此处取得 ,
-        不得自行保存 chunk 仓库路径 .
-        还原时 , Version 与各 File 依此路径读回 chunk 内容 .
+        本组件是 chunk 仓库组件一侧的所有者 , 上层需要它时经由此处取得 .
+        **Repo 与 Version 各自也持有同一条路径** :
+        Repo 只读地持有 , 且被禁止对 chunk 文件作任何操作 ;
+        Version 持有它 , 并在备份与还原时向下传给各 File .
+        三方持有的是同一个路径 , 不存在歧义 .
+        依据 : "repo 和 version 其实都应该持有对于 chunk文件仓库路径 ,
+                只不过repo持有的chunk仓库路径 应该只对外开放读接口 ,
+                并且repo自身应该被禁止对chunk文件路径作任何操作" .
     */
     public Path chunkRepoPath() {
         return chunkRepoPath;

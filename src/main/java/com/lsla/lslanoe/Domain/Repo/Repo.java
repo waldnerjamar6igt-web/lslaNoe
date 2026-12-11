@@ -27,15 +27,21 @@ import java.util.Objects;
                 并且在软件Repo完成实例化的同时从数据库加载缓存到内存 ,
                 并且在Version 备份 , 删除的时候 刷新缓存的组件 ,
                 其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" .
-        **本 Repo 不持有 chunk 仓库的路径** : 该路径归 ChunkRepository 独占 ,
-        本 Repo 需要时经由它取得 .
+        **本 Repo 持有 chunk 仓库的路径 , 但只读 , 且被禁止对之做任何操作** :
+        它不创建 , 不删除 , 不写入 , 不遍历 .
+        备份时写入新 chunk 的是各 File , 还原时读出 chunk 的是各 File ,
+        清理无头 chunk 的是 chunk 仓库组件 ;
+        本 Repo 只在构造与注入时把这条路径传给 Version , 之后便不再过问 .
+        依据 : "repo 和 version 其实都应该持有对于 chunk文件仓库路径 ,
+                只不过repo持有的chunk仓库路径 应该只对外开放读接口 ,
+                并且repo自身应该被禁止对chunk文件路径作任何操作" .
         原话 : "在文件系统中其对应的chunk仓库的所有者" ;
                "one repo's all version use one same chunkRepo" .
         chunk 仓库组件是**唯一有权改写 chunk 缓存**的组件 : Version 与 File 只读缓存 ,
         备份结束后由本 Repo 把汇总结果交给它统一落库 .
 
     三 , Version 生命周期管理组件 的操控权限 
-        即 VersionEngine . Version 的创建 , 懒加载 , 只读加载与卸载都由它负责 ,
+        即 VersionEngine . Version 的创建 , 懒加载与卸载都由它负责 ,
         因为 Version 的生命周期较为复杂 , 集中到专门的组件里管理 , 比散落在本 Repo 中更清晰 .
         原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
                 包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载 ,
@@ -82,8 +88,9 @@ import java.util.Objects;
     7. **本 Repo 对 chunk 仓库的全部操作 , 一律经由 ChunkRepository 完成** ,
        不直接接触 chunk 文件仓库 , 不直接读写 chunk 引用表 .
        原话 : "其对于 chunk文件仓库 没有写的权限" .
-    8. **本 Repo 不持有 chunk 仓库的路径** . 该路径归 ChunkRepository 独占 ,
-       本 Repo 需要时经由它取得 .
+    8. **本 Repo 持有 chunk 仓库的路径 , 但对它只读 , 且禁止任何操作** .
+       本 Repo 自身不创建 , 不删除 , 不写入 , 不遍历 chunk 文件 ;
+       那些动作分属各 File ( 写入 ) 与 chunk 仓库组件 ( 删除 ) .
     9. **本 Repo 实例化的同时 , 其 chunk 缓存即被加载** :
        否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
        该加载由 ChunkRepository 完成 , 本 Repo 只在构造时触发它 .
@@ -110,9 +117,20 @@ public class Repo {
     /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 . */
     private final RepoType repoType;
 
+    /* 本 Repo 的 chunk 仓库路径 . 即 备份库/<repoId>/chunks/ .
+       **本 Repo 只持有它 , 不对它作任何操作** :
+       备份时的写入由各 File 完成 , 还原时的读取由各 File 完成 ,
+       无头 chunk 的清理由 chunk 仓库组件完成 ;
+       本 Repo 对这条路径只有读取与转交之权 , 没有增删改之权 .
+       依据 : "repo 和 version 其实都应该持有对于 chunk文件仓库路径 ,
+               只不过repo持有的chunk仓库路径 应该只对外开放读接口 ,
+               并且repo自身应该被禁止对chunk文件路径作任何操作" .
+       本字段与 chunkRepository 内的同一路径是同一个 ,
+       后者是 chunk 仓库组件一侧的所有者 , 本字段是本 Repo 一侧的持有 . */
+    private final Path chunkRepoPath;
+
     /* 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
-       也是本 Repo 的 chunk 仓库路径的所有者 .
-       本 Repo 需要 chunk 仓库路径时 , 一律经由它取得 , 自身不留存 . */
+       负责缓存的加载与刷新 , 以及 chunk 文件仓库的维护 . */
     private final ChunkRepository chunkRepository;
 
     /* 持久化抽象层 . 本 Repo 借它读写自身在数据库中的数据 .
@@ -145,10 +163,11 @@ public class Repo {
         否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
         原话 : "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" .
     */
-    public Repo(Long repoId, Path targetPath, ChunkRepository chunkRepository,
+    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, ChunkRepository chunkRepository,
             Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
+        this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.chunkRepository = Objects.requireNonNull(chunkRepository, "chunkRepository");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
@@ -183,11 +202,18 @@ public class Repo {
         无输入 , 输出 chunk 仓库路径 .
     */
     /* 接口职责 :
-        **本 Repo 不持有该路径** , 它归 ChunkRepository 独占 .
-        本接口只是把所有权者的答案转交出去 , 供还原等场合使用 .
+        **这是一个纯粹的只读接口** : 它只告知 chunk 仓库在哪 ,
+        调用方据此自行前往读取 .
+        **本 Repo 自身禁止对这条路径作任何操作** :
+        它不创建 , 不删除 , 不写入 , 不遍历 .
+        备份时写入新 chunk 的是各 File , 还原时读出 chunk 的是各 File ,
+        清理无头 chunk 的是 chunk 仓库组件 ;
+        本 Repo 只在构造与注入时把它传给 Version , 之后便不再过问 .
+        依据 : "repo持有的chunk仓库路径 应该只对外开放读接口 ,
+                并且repo自身应该被禁止对chunk文件路径作任何操作" .
     */
     public Path getChunkRepoPath() {
-        return chunkRepository.chunkRepoPath();
+        return chunkRepoPath;
     }
 
     public boolean isAbnormal() {
@@ -244,7 +270,7 @@ public class Repo {
         }
         Version.BackUpSummary summary;
         try {
-            summary = version.initBackUp(targetPath, chunkRepository.openBackupSession());
+            summary = version.initBackUp();
         } catch (java.io.IOException e) {
             throw new IllegalStateException("备份失败: repo " + repoId, e);
         }
@@ -291,13 +317,15 @@ public class Repo {
             输入要还原的版本 id 与还原输出位置 .
         */
         /* 接口职责 :
-            经由 VersionEngine 只读加载指定版本 , 取得其实例 ,
+            经由 VersionEngine 加载指定版本 , 取得其实例 ,
             调用其 restoreTo 依据内存中的元信息与本 Repo 的 chunk 仓库将其还原到指定位置 ,
             操作结束后必定卸载该版本 .
             **本 Repo 不自行实现加载与卸载** , 那两项由 VersionEngine 承担 ;
             本 Repo 只决定何时加载 , 何时卸载 .
-            还原是只读场合 , 故以只读状态加载 : 确保还原过程不会改动内存中的元信息 ,
-            也不会把未预期的变更写回数据库 .
+            **还原不需要另设"只读加载"这一路** :
+            一个版本一旦完成备份 , 其元信息便不再变化 ;
+            还原只是读取它 , 无需用另一个加载接口来防止误写 .
+            卸载时把它原样写回数据库 , 运行时状态与数据库状态保持一致 .
             原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
                     versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
                     然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
@@ -305,11 +333,11 @@ public class Repo {
             文件型 Repo 在输出位置下直接写出该文件本身 .
         */
         try {
-            Version version = versionEngine.loadReadOnlyVersion(repoId, versionId);
+            Version version = versionEngine.loadVersion(repoId, versionId);
             if (version == null) {
                 throw new IllegalStateException("版本加载失败: " + versionId);
             }
-            version.restoreTo(resolveOutputRoot(path), chunkRepository.chunkRepoPath());
+            version.restoreTo(resolveOutputRoot(path));
         } catch (java.io.IOException e) {
             throw new IllegalStateException("还原失败: version " + versionId, e);
         } finally {

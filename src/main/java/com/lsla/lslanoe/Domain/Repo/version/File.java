@@ -45,7 +45,7 @@ import java.util.Set;
 
     四 , 备份所需的协作对象
         **本类不持有任何 chunk 部件** .
-        chunk 仓库 , 内存缓存 , 会话去重集 , 都是在 init() 执行期间经由备份会话短暂借用 ;
+        chunk 仓库 , 内存缓存 , 会话去重集 , 都是在 initBackUp() 执行期间经由备份会话短暂借用 ;
         切分与投票则是本类自身的静态方法 , 无须向外部借 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限 , 其本质上不应该 持有 真正的缓存" .
@@ -54,10 +54,10 @@ import java.util.Set;
 */
 /* 拥有的状态 :
     一 , 初始化是否完成 . 初始化完成意味着本文件的内部身份已经确定 , 此后本对象不再接受身份的再次变更 .
-        它由 init() 确立 . 它是一个状态变更 , 而非单纯的数据赋值 .
-    二 , 本文件本次备份的 chunk 哈希顺序表 . 该表在 init() 逐块切分的过程中累积而成 ,
-        init() 结束前它处于不断增长的状态 .
-    三 , 投票过程中各候选身份所得的票数 . 它是 init() 内部的过程状态 , init() 结束后即失去意义 .
+        它由 initBackUp() 确立 . 它是一个状态变更 , 而非单纯的数据赋值 .
+    二 , 本文件本次备份的 chunk 哈希顺序表 . 该表在 initBackUp() 逐块切分的过程中累积而成 ,
+        initBackUp() 结束前它处于不断增长的状态 .
+    三 , 投票过程中各候选身份所得的票数 . 它是 initBackUp() 内部的过程状态 , initBackUp() 结束后即失去意义 .
 */
 /* 职责和边界 :
     职责 :
@@ -75,13 +75,13 @@ import java.util.Set;
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
     4. 本类不认识 Repo . 备份所需的 chunk 部件经由备份会话借入 ,
        会话则由 Version 在备份期间转交 .
-    5. **本类不持有真正的 chunk 缓存** , 只在 init() 执行期间短暂读入它用于投票 .
+    5. **本类不持有真正的 chunk 缓存** , 只在 initBackUp() 执行期间短暂读入它用于投票 .
        原话 : "file ... 其本质上不应该 持有 真正的缓存 ,
                只有在其执行备份期间(切片,新增chunk入库,身份识别投票) 期间其短暂的 读入 cache" .
-       这既出于职责边界 , 也出于正确性 : 若各文件在 init() 内各自改写缓存 ,
+       这既出于职责边界 , 也出于正确性 : 若各文件在 initBackUp() 内各自改写缓存 ,
        则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
        故投票所依据的始终是上一次备份留下的身份快照 ,
-       而缓存的改写被推迟到全部文件 init() 结束之后 , 由 chunk 仓库组件统一完成 .
+       而缓存的改写被推迟到全部文件 initBackUp() 结束之后 , 由 chunk 仓库组件统一完成 .
     6. **本类不持有跨备份存活的去重凭据** . 判断"某块是否本次新出现"所用的集合 ,
        由备份会话持有 , 其生命周期等于本次 version 整体备份操作 ,
        备份结束即整体废弃 .
@@ -124,7 +124,7 @@ public class File {
     private final String group;
 
     /* 该文件被切分后的 chunk 哈希顺序表 . 顺序即文件内 chunk 的先后顺序 . 还原时依此把 chunk 拼回原文件 .
-       它在 init() 的切分过程中逐块累积 , 故为可变结构 ; 对外只读 . */
+       它在 initBackUp() 的切分过程中逐块累积 , 故为可变结构 ; 对外只读 . */
     private final List<String> chunkHashList = new ArrayList<>();
 
     /* 该文件的身份 . 由 FileIdGenerator 依"当前时刻 + 相对路径"生成 , 无需协调即可唯一 . */
@@ -146,11 +146,11 @@ public class File {
         输入该文件的相对路径 , 原文件属性 , chunk 哈希顺序表 , 文件身份 id 与所属版本 id .
     */
     /* 接口职责 :
-        建立本文件的还原依据 . 内部身份此时尚未确定 , 待 init() 中的投票机制确立 .
+        建立本文件的还原依据 . 内部身份此时尚未确定 , 待 initBackUp() 中的投票机制确立 .
         **本构造器不接收任何 chunk 部件** : chunk 仓库 , 内存缓存 ,
-        会话去重集 , 都是在 init() 执行期间经由备份会话短暂借用的 .
+        会话去重集 , 都是在 initBackUp() 执行期间经由备份会话短暂借用的 .
         跨备份存活的去重凭据同样不由此传入 ,
-        它由 version 整体备份操作持有 , 在 init() 期间短暂借用 .
+        它由 version 整体备份操作持有 , 在 initBackUp() 期间短暂借用 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限" .
         **两种构造场合** :
@@ -434,7 +434,7 @@ public class File {
     /* 接口释意 :
         输入待备份文件的绝对路径 . 该路径是本文件相对路径在目标根下的还原位置 ,
         即本文件自身的源文件位置 ;
-        再输入本次备份的 chunk 会话 .
+        再输入本 Repo 的 chunk 仓库路径 , 以及本次备份的 chunk 会话 .
     */
     /* 接口职责 :
         本接口几乎完成了本文件的全部初始化 , 包含三件事 :
@@ -456,13 +456,20 @@ public class File {
         那属于缓存与引用关系的维护 , 同样归 ChunkRepository 承担 .
         本接口的产出 ( 本文件的 chunk 哈希顺序表与内部身份 ) 交由调用方汇总 ,
         由调用方转交 ChunkRepository 统一落库 .
+        **本接口传入的 chunk 仓库路径 , 使本文件得以把新 chunk 写进仓库** :
+        没有它 , 本文件就只切分而不入库 , 备份无从完成 .
+        依据 : "关键就是 file.initBackUp接口 应该传入 chunk文件路径 ,
+                这样才能让file 新增chunk" .
+        该路径由 Version 持有并向下传递 , Repo 只读地持有 ,
+        本文件自身不留存 .
         **本接口传入的备份会话只是本次备份期间的临时借用** :
         本类不持有其中任何部件 , 备份一结束 , 它们便不再与本文件有关 ;
         其中会话去重集的生命周期更短 , 它只在本次 version 整体备份操作内存活 .
         原话 : "只有在其执行备份期间(切片,新增chunk入库,身份识别投票) 期间其短暂的 读入 cache ,
                 并且维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" .
     */
-    void init(Path sourceFilePath, ChunkBackupSession session) throws java.io.IOException {
+    void initBackUp(Path sourceFilePath, Path chunkRepoPath, ChunkBackupSession session)
+            throws java.io.IOException {
         throw new UnsupportedOperationException("文件备份初始化实现待补");
     }
 

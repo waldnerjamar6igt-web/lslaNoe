@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.chunk.ChunkBackupSession;
 import com.lsla.lslanoe.Domain.Repo.chunk.FileRef;
 
 import java.nio.file.Path;
@@ -26,7 +25,16 @@ import java.util.Objects;
 */
 /* 持有的数据 :
     持有其所对应的历史下的 文件结构 , 文件的基本数据metaData , 并且持有每个文件切片后的chunk顺序表,因此具有将其还原的能力 ,
-    但因为同一个Repo下的不同Version共用Repo所持有的chunk仓库(ChunkRepository才是chunk仓库的持有者), 所有Version的还原得借助Repo .
+    但因为同一个Repo下的不同Version共用同一个chunk仓库(Repo与Version各自持有它的路径) , 所有Version的还原得借助Repo .
+
+    五 , 它的两条工作路径
+        即**备份目标根路径** ( 它备份的是哪棵树 ) , 与**chunk 仓库路径** ( chunk 存在哪 ) .
+        这两条路径在版本创建时便已确定 , 随版本一同落库 ;
+        备份所需的全部信息 , 版本自己都持有 ,
+        故 initBackUp() 不必接收任何参数 .
+        依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
+                所以 version.initBackUp() 这个接口 不需要传入参数" .
 
     一 , 自身的身份与产生时刻
         即本版本是谁的 , 它是哪一版 , 它是什么时候产生的 .
@@ -68,9 +76,11 @@ import java.util.Objects;
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
        故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交 chunk 仓库组件统一落库 .
-    7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 仓库 , 内存缓存 ,
-       会话去重集 , 一律经由备份会话短暂借用 ;
+    7. **本类不持有 chunk 部件** . 备份期间所需的内存缓存 , 会话去重集 ,
+       一律经由备份会话短暂借用 ;
        切分与投票是 File 自身的机制 , 不经本类转交 .
+       **但本类持有 chunk 仓库路径** : 它把这条路径传给各 File ,
+       使各 File 得以把新 chunk 写入仓库 . 本类自身不对 chunk 文件作直接写操作 .
     8. **本类不自行创建 Version** . 它的创建必须经由 VersionEngine ,
        因为 Version 的生命周期由 VersionEngine 统一管理 .
     9. **本类不自行删除自己** . 它的销毁随 VersionEngine 的卸载与删除一并发生 .
@@ -98,6 +108,23 @@ public class Version {
     /* 本版本的产生时间 . 第一域查看版本具体信息要显示该字段 . */
     private final Instant generateTime;
 
+    /* 本版本的备份目标根路径 . 备份时据此扫描目标树 , 还原时不用 .
+       它在 Version 创建时就被写入 , 因为一个版本所备份的内容 ,
+       自其诞生起就是确定的 , 不该等到备份那一刻才去查 .
+       依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+               同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" . */
+    private final Path targetPath;
+
+    /* 本 Repo 的 chunk 仓库路径 . 本版本在备份时借它写入新 chunk ,
+       在还原时借它读回 chunk 内容 .
+       **Version 持有它 , 但本类自身不对 chunk 文件作任何直接写操作** :
+       备份时的写入由各 File 完成 , 还原时的读取由各 File 完成 ;
+       Version 只是把这条路径往下传 .
+       依据 : "version持有这个路径 , 其可以对其进行写入操作 ,
+               关键就是 file.initBackUp接口 应该传入 chunk文件路径 ,
+               这样才能让file 新增chunk . 但是version目前本体 应该还不需要对 chunk文件进行直接写操作" . */
+    private final Path chunkRepoPath;
+
     /* 本版本的文件夹结构 . 还原时据此重建目录结构与各目录的原文件属性 . */
     private FolderStructure folderStructure;
 
@@ -107,42 +134,83 @@ public class Version {
     /* 本版本是否已经被初始化并填充过数据 . 未初始化的版本不得参与还原 . */
     private boolean initialized;
 
-    /* 本版本当前的状态 . 即未初始化 , 已加载可写 , 已加载只读 .
-       只读状态禁止一切写入 , 以确保还原与查看这类场合不会改动元信息 . */
+    /* 本版本当前的状态 . 即未初始化 , 已初始化 .
+       未初始化的版本可以被备份 , 但不可被还原 ;
+       已初始化的版本可以被还原 , 但不可被重复备份 . */
     private VersionState state = VersionState.UNINITIALIZED;
 
     /* 职责实现 :
         构造一个空壳版本对象 . 用于"已分配 id 但尚未初始化"的场合 .
     */
     /* 接口释意 :
-        输入所属 repoId , 本版本 versionId , 产生时间 .
+        输入所属 repoId , 本版本 versionId , 产生时间 ,
+        本版本的备份目标根路径 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
-        建立版本的身份信息 . 文件夹结构与文件在此尚不存在 ,
-        它们在备份填充或从数据库加载时才有 .
+        建立版本的身份信息与它的两个工作路径 .
+        文件夹结构与文件在此尚不存在 , 它们在备份填充或从数据库加载时才有 .
+        **目标根路径在构造时即已确定** : 它随版本的诞生一同落入数据库 ,
+        版本备份的是哪个路径 , 自其诞生起就是确定的事实 ,
+        不该等到备份那一刻才去查 .
+        依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" .
     */
-    public Version(Long repoId, Long versionId, Instant generateTime) {
+    public Version(Long repoId, Long versionId, Instant generateTime,
+            Path targetPath, Path chunkRepoPath) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
+        this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
+        this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
     }
 
     /* 职责实现 :
         构造一个已持有元信息的版本对象 . 用于从数据库加载的场合 .
     */
     /* 接口释意 :
-        输入所属 repoId , 本版本 versionId , 产生时间 , 文件夹结构 , 文件列表 .
+        输入所属 repoId , 本版本 versionId , 产生时间 , 备份目标根路径 ,
+        chunk 仓库路径 , 文件夹结构 , 文件列表 .
     */
     /* 接口职责 :
         使本版本一经构造即持有还原所需的全部元信息 , 自此处于已初始化状态 ,
         可以直接参与还原 . 元信息的组装收在本类内部 , 使调用方只需提供数据而无须触碰本类的内部状态 .
     */
     public Version(Long repoId, Long versionId, Instant generateTime,
+            Path targetPath, Path chunkRepoPath,
             FolderStructure folderStructure, List<File> files) {
-        this(repoId, versionId, generateTime);
+        this(repoId, versionId, generateTime, targetPath, chunkRepoPath);
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
         this.initialized = true;
+        this.state = VersionState.INITIALIZED;
+    }
+
+    /* 职责实现 :
+        取得本版本的备份目标根路径 .
+    */
+    /* 接口释意 :
+        无输入 , 输出目标根路径 .
+    */
+    /* 接口职责 :
+        供备份时扫描目标树 . 它随版本的诞生一同确定 ,
+        是"这个版本备份的是哪棵树"的唯一依据 .
+    */
+    public Path getTargetPath() {
+        return targetPath;
+    }
+
+    /* 职责实现 :
+        取得本 Repo 的 chunk 仓库路径 .
+    */
+    /* 接口释意 :
+        无输入 , 输出 chunk 仓库路径 .
+    */
+    /* 接口职责 :
+        供备份时令各 File 写入新 chunk , 还原时令各 File 读回 chunk 内容 .
+        本类自身不对 chunk 文件作直接写操作 , 只把这条路径往下传 .
+    */
+    public Path getChunkRepoPath() {
+        return chunkRepoPath;
     }
 
     public Long getRepoId() {
@@ -191,7 +259,7 @@ public class Version {
         二 , **全部未初始化的 File** : 目标树中每一个常规文件的内存投影 .
             它们已持有相对路径 , 原文件属性 , 文件身份与所属版本 id ,
             但**尚未初始化** : chunk 哈希顺序表为空 , 内部身份为 null ,
-            尚未完成切分与投票 . 切分与投票由各 File 自身的 init() 完成 .
+            尚未完成切分与投票 . 切分与投票由各 File 自身的 initBackUp() 完成 .
         **相对路径的基准是备份目标根本身** :
         若目标为目录 /a/b/c , 则其中的 /a/b/c/x/y.txt 的相对路径是 x/y.txt ,
         不含目录名 c —— 目录名由还原时的输出根承担 .
@@ -230,39 +298,6 @@ public class Version {
     }
 
     /* 职责实现 :
-        状态变更 : 置本版本为可写状态 .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        供 VersionEngine 在懒加载一个版本时调用 , 表示该版本可以在内存中被写入 .
-        备份等会产生变更的场合走此状态 .
-        **本方法为 public , 但只能由 VersionEngine 调用** :
-        VersionEngine 与本类分处两个包 ( Domain.Repo 与 Domain.Repo.version ) ,
-        package-private 在这里无法覆盖到调用方 , 故以 public 加调用者约束的方式表达 .
-        外部不得绕过 VersionEngine 自行改变本类的状态 .
-    */
-    public void markLoaded() {
-        this.state = VersionState.LOADED;
-    }
-
-    /* 职责实现 :
-        状态变更 : 置本版本为只读状态 .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        供 VersionEngine 在只读加载一个版本时调用 , 表示该版本只可读取 , 不得写入 .
-        还原与查看这类不应产生变更的场合走此状态 .
-        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markLoaded .
-    */
-    public void markReadOnly() {
-        this.state = VersionState.READ_ONLY;
-    }
-
-    /* 职责实现 :
         检查本版本当前是否允许写入 .
     */
     /* 接口释意 :
@@ -270,10 +305,11 @@ public class Version {
     */
     /* 接口职责 :
         供本类的各写入动作在动作开始前自查 .
-        未初始化或处于只读状态时 , 均不允许写入 .
+        只有尚未初始化的版本才允许写入 —— 已完成备份的版本 ,
+        其元信息是既成事实 , 不可再改 .
     */
     private boolean isWritable() {
-        return state == VersionState.LOADED;
+        return state == VersionState.UNINITIALIZED;
     }
 
     /* 职责实现 :
@@ -283,8 +319,12 @@ public class Version {
         无输入 .
     */
     /* 接口职责 :
-        在本版本完成初始化时调用 , 表示本版本自此持有还原所需的全部元信息 .
-        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markLoaded .
+        在本版本完成备份时调用 , 表示本版本自此持有还原所需的全部元信息 ,
+        状态由未初始化转为已初始化 .
+        **本方法为 public , 但只能由 VersionEngine 调用** :
+        VersionEngine 与本类分处两个包 ( Domain.Repo 与 Domain.Repo.version ) ,
+        package-private 在这里无法覆盖到调用方 , 故以 public 加调用者约束的方式表达 .
+        外部不得绕过 VersionEngine 自行改变本类的状态 .
     */
     public void markInitialized() {
         if (!isWritable()) {
@@ -292,6 +332,7 @@ public class Version {
                     "version 当前状态不允许标记初始化: " + versionId + " , 状态: " + state);
         }
         this.initialized = true;
+        this.state = VersionState.INITIALIZED;
     }
 
     /* 职责实现 :
@@ -302,7 +343,7 @@ public class Version {
     */
     /* 接口职责 :
         在扫描与切分完成后调用 , 使本版本具备还原能力 .
-        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markLoaded .
+        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markInitialized .
     */
     public void fill(FolderStructure folderStructure, List<File> files) {
         if (!isWritable()) {
@@ -312,14 +353,14 @@ public class Version {
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
         this.initialized = true;
+        this.state = VersionState.INITIALIZED;
     }
 
     /* 职责实现 :
         完成本版本的备份 , 并产出本次备份的汇总结果 .
     */
     /* 接口释意 :
-        输入待备份的目标根路径 , 以及本次备份的 chunk 会话 .
-        输出本次备份的汇总结果 .
+        无输入 . 输出本次备份的汇总结果 .
     */
     /* 接口职责 :
         本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
@@ -353,7 +394,7 @@ public class Version {
             原话 : "必须得在version并发file备份的时候就开始维护一个chunkHash
                     支持多线程查写安全的哈希无序集" ;
                    "维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" .
-        三 , **逐文件备份** : 多线程地调用各 File 的 init() , 使每个文件各自完成
+        三 , **逐文件备份** : 多线程地调用各 File 的 initBackUp() , 使每个文件各自完成
                 切分 , 投票 , chunk 仓库维护与身份识别 .
                 文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
                 而并行之所以安全 , 是因为各 File 在此期间**只读**内存缓存 , 不改写它 ,
@@ -371,11 +412,19 @@ public class Version {
         三 , 本版本的 versionId .
         去重后的集合供 chunk 仓库组件登记"这些 chunk 属于本版本"时使用 ;
         若不先去重 , 同一个 chunk 被本版本的多个文件共用时会重复登记 .
-        本接口只可在**可写**状态下调用 ; 处于只读状态的版本调用本接口将被拒绝 .
-        本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
+        **本接口无参数** : 备份所需的全部信息 , 本版本自己都持有 :
+        一 , **备份目标根路径** ( targetPath ) : 它在版本创建时即随其一同落库 ,
+            因为一个版本备份的是哪棵树 , 自其诞生起就是确定的事实 ;
+        二 , **chunk 仓库路径** ( chunkRepoPath ) : 它由本 Repo 的 chunk 仓库组件独占 ,
+            在版本创建时注入 ;
+        三 , **chunk 协作对象** : 备份会话由 chunk 仓库组件开启 ,
+            本版本向它索取即可 , 无须由外部传入 .
+        依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
+                所以 version.initBackUp() 这个接口 不需要传入参数" .
+        本接口只可在**尚未初始化**时调用 ; 已完成备份的版本调用本接口将被拒绝 .
     */
-    public BackUpSummary initBackUp(Path targetRootPath, ChunkBackupSession session)
-            throws java.io.IOException {
+    public BackUpSummary initBackUp() throws java.io.IOException {
         if (!isWritable()) {
             throw new IllegalStateException(
                     "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
@@ -410,23 +459,26 @@ public class Version {
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)
     */
     /* 接口释意 :
-        输入还原输出目录 , 以及本 Repo 的 chunk 仓库路径 .
+        输入还原输出目录 .
     */
     /* 接口职责 :
         整体还原的编排 : 第一步输出本版本的文件夹结构 ;
         第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的文件夹结构中定位 ;
         第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
-        chunk 仓库路径交给各 File , 由它们自行依 chunk 哈希顺序表读出内容并写出 .
+        **chunk 仓库路径由本版本自己持有** , 交给各 File ,
+        由它们自行依 chunk 哈希顺序表读出内容并写出 .
+        故本接口无需再收这个参数 —— 版本自身知道 chunk 仓库在哪 .
+        依据 : "version持有这个路径 , 其可以对其进行写入操作 ,
+                关键就是 file.initBackUp接口 应该传入 chunk文件路径 ,
+                这样才能让file 新增chunk" .
         **本接口为 public , 但只能经由其所有者 Repo 调用** :
-        chunk 仓库路径由 Repo 依 ChunkRepository 的所有权取得 ,
         外部不得绕过 Repo 直接使用本类做任何事 .
         原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
                 versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
                 然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
     */
-    public void restoreTo(Path targetPath, Path chunkRepoPath) throws java.io.IOException {
+    public void restoreTo(Path targetPath) throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
-        Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         if (!initialized) {
             throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
         }

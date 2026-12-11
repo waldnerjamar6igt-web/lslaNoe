@@ -510,6 +510,9 @@ repo.backUp()
 - **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、内存缓存、会话去重集与身份判定器，全部是在 `init()` 执行期间经由**备份会话**短暂借用的，`init()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
 - **`ChunkBackupSession` 的存在意义**：它回答"谁在什么时刻持有谁"。切分器与 chunk 仓库等部件由 `ChunkRepository` 独占（它也是 chunk 仓库路径的所有者），备份时收成一件交给 `Version`，由 `Version` 借给各 `File`；会话去重集则随会话而生、随会话而灭，无人能把它带出这次备份。
 - **`ChunkRepository` 是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径，需要时经由 `ChunkRepository` 取得。`ChunkRepository` 的 `chunker()` / `voter()` / `cacheInRAM()` / `chunkFileRepository()` 已收窄为 package-private，外部要拿 chunk 部件只能整件取走会话。
+- **只读加载已被取消**：`VersionEngine.loadReadOnlyVersion` 与 `Version.markReadOnly` 均已移除，`VersionState` 只剩 `UNINITIALIZED` / `INITIALIZED`。一个版本完成备份后其元信息不再变化，还原只是读取它，无需另一个状态来"防止误写"。
+- **chunk 仓库路径三方持有**：`ChunkRepository`（组件一侧所有者）、`Repo`（**只读，禁止任何操作**，只有一个 getter）、`Version`（持有并向下传给各 `File`，自身不直接写 chunk 文件）。写入新 chunk 的是各 `File`，经 `File.initBackUp(sourceFilePath, chunkRepoPath, session)`。
+- **`initBackUp()` 无参数**：目标根路径随版本一同落库（`Version.targetPath`），chunk 路径构造时注入（`Version.chunkRepoPath`），其余协作对象由 chunk 仓库组件提供的会话承载。
 - **创建 / 加载 / 卸载是三件分开的事**：`generateVersion(repoId)` 只在数据库中建记录并预分配 versionId，**不加载**，返回 versionId；`loadVersion(repoId, versionId)` 显式加载并返回 Version 引用；`unLoadVersion(repoId)` **把内存中 Version 的变更持久化到数据库**后销毁持有。
   - **未初始化的版本不能被只读加载** —— 它没有文件夹结构、没有文件、没有 chunk 顺序表。
   - 备份流程：`generateVersion` → `loadVersion` → `Version.initBackUp` → `backUpCacheFresh` → `unLoadVersion`。

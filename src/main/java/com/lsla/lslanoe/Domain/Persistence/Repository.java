@@ -91,6 +91,7 @@ public interface Repository {
     */
     /* 接口职责 :
         为新 version 在数据库中建立记录并分配其 versionId ,
+        **并把该 Repo 的 targetPath 一并写入这条记录** ,
         传出**已经分配Id但还未初始化**的 Version 对象 ,
         其数据本体目录为 备份库/<repoId>/<versionId>/ .
         **本方法只能由 VersionEngine 调用** , 而非由 Repo 直接调用 :
@@ -99,9 +100,16 @@ public interface Repository {
         原话 : "VersionEngine.generateVersion() . 这个接口的职责 是 创建数据库中的Version ,
                 此时Version处于一种未初始化状态" ;
                "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
-                version的创建必须通过versionEngine进行" .
-        本组件在此只提供"建记录 + 分配 id + 组装空壳 Version"这一项底层操作 ,
-        它不决定 Version 的后续状态 , 也不知道它将被如何使用 .
+                version的创建必须通过versionEngine进行" ;
+               "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
+                所以 version.initBackUp() 这个接口 不需要传入参数" .
+        **目标路径在此时写入 , 而不是在备份那一刻才查** :
+        一个版本备份的是哪棵树 , 自其诞生起就是确定的事实 ;
+        写入之后 , 版本记录自初生起便是完整的 ,
+        备份动作也不必再去回查它 .
+        本组件在此只提供"建记录 + 分配 id + 写入 targetPath + 组装空壳 Version"
+        这一项底层操作 , 它不决定 Version 的后续状态 , 也不知道它将被如何使用 .
     */
     Version generateVersion(Long repoId);
 
