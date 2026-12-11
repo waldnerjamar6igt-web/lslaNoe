@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkFileSys;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkEngine;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -46,13 +46,13 @@ import java.util.Set;
 
     四 , 备份所需的协作对象
         **本类不持有任何 chunk 部件** .
-        chunk 文件系统 ( ChunkFileSys ) 与 chunk 缓存快照 ( ChunkCacheSnapshot ) ,
+        chunk 引擎 ( ChunkEngine ) 与 chunk 缓存快照 ( ChunkCacheSnapshot ) ,
         都是在 initBackUp() 执行期间**临时借入**的 ;
         切分与投票则是本类自身的静态方法 , 无须向外部借 .
         依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限 , 其本质上不应该 持有 真正的缓存" .
         **"chunk 仓库的写入权限"在此理解为行为上的权限 , 而非字段上的持有** :
-        写入能力由 ChunkFileSys 在期间临时授予 , 备份一结束便随之收回 .
+        写入能力由 ChunkEngine 在期间临时授予 , 备份一结束便随之收回 .
         原话 : "file。initBackUp()时写入chunk文件仓库 得依靠将这个组件的 引用层层传入 到file 里面作为临时引用 ,
                 然后才能写 , 并且去重也得依靠这个组件" .
 */
@@ -73,7 +73,7 @@ import java.util.Set;
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用 .
     2. 本类持有对 chunk 的引用 , 输出时依 chunk 哈希顺序表从 chunk 仓库读出内容并写出 .
-       **chunk 仓库归 ChunkFileSys 独占** , 本类只是临时借用它的引用 ,
+       **chunk 仓库归 ChunkEngine 独占** , 本类只是临时借用它的引用 ,
        自身不留存该路径 , 也不知道 chunk 仓库在磁盘上的位置 .
     3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
@@ -88,15 +88,16 @@ import java.util.Set;
        而缓存的改写被推迟到全部文件 initBackUp() 结束之后 , 由缓存组件统一完成 .
        **快照是不可变的 , 故可被各 File 并发只读** , 投票结果不受线程调度影响 .
     6. **本类不持有任何跨备份存活的去重凭据** . 判断"某块是否本次新出现"并裁决"由谁写盘" ,
-       一律经由临时借入的 ChunkFileSys 完成 :
+       一律经由临时借入的 ChunkEngine 完成 :
        它内部维护一个"无畏并发同时新增写"的缓存 ,
        备份期间多个 File 并发切出同一块时 , 只有认领到它的那一个负责写盘 .
        原话 : "并且去重也得依靠这个组件" ;
               "多个file并发执行的情况下 , 判断该chunk是不是新增的 , 其实需要一个快速的支持多线程写安全的缓存 ,
                其刷新速度必须足够快 , 几乎就像是哈希表一样" .
        原话 : "并且维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" ;
-       该局部临时缓存在新设计中由 ChunkFileSys 内的并发缓存承担 ,
-       它随本 Repo 的生命周期存在 , 而非随单次备份存在 .
+       该局部临时缓存在新设计中由 ChunkEngine 内的并发缓存承担 ,
+       它记录的是"哪些 chunk 文件在本 repo 的仓库中" , 是仓库的事实 ,
+       故随该 repo 在引擎中的分区存在 , 而非随单次备份存在 .
     7. 本类不分配版本 id . 版本 id 由 Repository 分配 , 经 Version 传入 .
     8. **本类不自行删除与销毁** . 其生命周期完全与 Version 绑定 ,
        随 Version 的卸载或删除一并结束 .
@@ -147,6 +148,13 @@ public class File {
     /* 该文件所属的版本 id . */
     private final Long versionId;
 
+    /* 该文件所属的 Repo 的 id . 它使本文件得以在共享的 chunk 引擎中 ,
+       就"自己属于哪个 repo"发问 , 而不致问到别人的 chunk 仓库上去 .
+       原话 : "每个Repo只能和管理维护 自身的 chunk仓库 ,
+               无法察觉其他repo的chunk仓库" .
+       与 versionId 同类 : 二者共同标定本文件的归属 . */
+    private final Long repoId;
+
     /* 本文件的初始化是否完成 . 完成后不再接受身份的再次变更 . */
     private boolean isInitFinished;
 
@@ -154,7 +162,8 @@ public class File {
         构造一个文件的内存投影 .
     */
     /* 接口释意 :
-        输入该文件的相对路径 , 原文件属性 , chunk 哈希顺序表 , 文件身份 id 与所属版本 id .
+        输入该文件的相对路径 , 原文件属性 , chunk 哈希顺序表 , 文件身份 id ,
+        所属版本 id 与所属 repo id .
     */
     /* 接口职责 :
         建立本文件的还原依据 . 内部身份此时尚未确定 , 待 initBackUp() 中的投票机制确立 .
@@ -172,7 +181,7 @@ public class File {
     */
     public File(Path relativePath, long size, Instant lastModifiedTime,
             Set<PosixFilePermission> permissions, String owner, String group,
-            List<String> chunkHashList, Long fileId, Long versionId) {
+            List<String> chunkHashList, Long fileId, Long versionId, Long repoId) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
         this.size = size;
         this.lastModifiedTime = Objects.requireNonNull(lastModifiedTime, "lastModifiedTime");
@@ -182,6 +191,7 @@ public class File {
         this.chunkHashList.addAll(chunkHashList == null ? List.of() : chunkHashList);
         this.fileId = Objects.requireNonNull(fileId, "fileId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
+        this.repoId = Objects.requireNonNull(repoId, "repoId");
     }
 
     public Path getRelativePath() {
@@ -254,6 +264,10 @@ public class File {
 
     public Long getVersionId() {
         return versionId;
+    }
+
+    public Long getRepoId() {
+        return repoId;
     }
 
     /* 职责实现 :
@@ -446,7 +460,7 @@ public class File {
     /* 接口释意 :
         输入待备份文件的绝对路径 . 该路径是本文件相对路径在目标根下的还原位置 ,
         即本文件自身的源文件位置 ;
-        再输入本 Repo 的 chunk 文件系统组件的引用 , 以及当前时刻的 chunk 缓存快照 .
+        再输入共用的 chunk 引擎的引用 , 以及当前时刻的 chunk 缓存快照 .
     */
     /* 接口职责 :
         本接口几乎完成了本文件的全部初始化 , 包含三件事 :
@@ -455,7 +469,7 @@ public class File {
             并**丢弃该块字节** —— 视作去重 , 该块已在 chunk 仓库中 , 无需重写 ;
             但该哈希**仍须写入 chunk 哈希顺序表** , 否则还原时无法复原该块 .
             若该哈希未命中 , 则该块是本次备份新出现的 chunk :
-            借 chunk 文件系统组件原子地认领它 —— 认领到者负责把字节写入本 Repo 的 chunk 仓库 ,
+            借 chunk 引擎原子地认领它 —— 认领到者负责把字节写入本 Repo 的 chunk 仓库 ,
             未认领到者说明别的文件正巧切出了同一块 , 直接丢弃 ,
             但同样须把哈希写入 chunk 哈希顺序表 .
         二 , chunk 仓库维护 : 新出现的 chunk 在此过程中被写入本 Repo 的 chunk 仓库 .
@@ -468,7 +482,7 @@ public class File {
         那属于缓存与引用关系的维护 , 同样归 ChunkCacheInRAM 承担 .
         本接口的产出 ( 本文件的 chunk 哈希顺序表与内部身份 ) 交由调用方汇总 ,
         由调用方转交 ChunkCacheInRAM 统一落库 .
-        **本接口传入的 chunk 文件系统组件 , 使本文件得以把新 chunk 写进仓库** :
+        **本接口传入的 chunk 引擎 , 使本文件得以把新 chunk 写进仓库** :
         没有它 , 本文件就只切分而不入库 , 备份无从完成 ;
         而它也是去重裁决的所在 , 没有它 , 并发切出同一块时无人负责写盘 .
         原话 : "file。initBackUp()时写入chunk文件仓库 得依靠将这个组件的 引用层层传入 到file 里面作为临时引用 ,
@@ -476,10 +490,12 @@ public class File {
                "关键就是 file.initBackUp接口 应该传入 chunk文件路径 ,
                 这样才能让file 新增chunk" .
         该引用由 Version 层层向下传递 , 本文件自身不留存 .
+        **本接口对引擎的每一次调用都带上本文件自己的 repoId** :
+        引擎是多个 repo 共用的 , 只有带上归属 , 本文件才不会写到别的 repo 的 chunk 仓库里去 .
         **本接口传入的两个组件都只是本次备份期间的临时借用** :
         本类不持有其中任何部件 , 备份一结束 , 它们便不再与本文件有关 .
     */
-    void initBackUp(Path sourceFilePath, ChunkFileSys chunkFileSys,
+    void initBackUp(Path sourceFilePath, ChunkEngine chunkEngine,
             ChunkCacheSnapshot cacheSnapshot) throws java.io.IOException {
         throw new UnsupportedOperationException("文件备份初始化实现待补");
     }
@@ -488,24 +504,25 @@ public class File {
         把本文件输出到指定的路径下 .
     */
     /* 接口释意 :
-        输入目标路径 , 该路径应当是可达的 , 以及本 Repo 的 chunk 文件系统组件的引用 .
+        输入目标路径 , 该路径应当是可达的 , 以及共用的 chunk 引擎的引用 .
     */
     /* 接口职责 :
         依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
         写出到目标路径 , 并恢复本文件在备份时刻的原文件属性 .
         本接口**不依赖 Version 的文件夹结构** , 只管输出到给定的可达路径下 .
-        **chunk 仓库路径不在本类的掌握之中** : 它归 ChunkFileSys 独占 ,
+        **chunk 仓库路径不在本类的掌握之中** : 它归 ChunkEngine 独占 ,
         本类只是临时借用该组件 , 由它把 chunk 字节读出来 .
+        读取时带上本文件自己的 repoId , 以免读到别的 repo 的 chunk .
     */
-    public void outPutFileToPath(Path path, ChunkFileSys chunkFileSys)
+    public void outPutFileToPath(Path path, ChunkEngine chunkEngine)
             throws java.io.IOException {
         Objects.requireNonNull(path, "path");
-        Objects.requireNonNull(chunkFileSys, "chunkFileSys");
+        Objects.requireNonNull(chunkEngine, "chunkEngine");
         java.nio.file.Path parent = path.getParent();
         if (parent != null) {
             java.nio.file.Files.createDirectories(parent);
         }
-        java.nio.file.Files.write(path, readContent(chunkFileSys));
+        java.nio.file.Files.write(path, readContent(chunkEngine));
         reStoreMetaData(path);
     }
 
@@ -513,42 +530,42 @@ public class File {
         把本文件输出到指定目录结构下的它自己的位置 .
     */
     /* 接口释意 :
-        输入该版本文件夹结构的输出根目录 , 以及本 Repo 的 chunk 文件系统组件的引用 .
+        输入该版本文件夹结构的输出根目录 , 以及共用的 chunk 引擎的引用 .
     */
     /* 接口职责 :
         依本文件记录的相对路径 , 在给定的文件夹结构下定位到它自己的位置并输出 .
         **前置条件** : 该版本的文件夹结构必须已经被输出 , 且能够被找到 —— 否则报错 .
         因为本文件的落位完全依赖 relativePath , 若整体文件结构尚不存在 , 则无处安放 .
     */
-    public void outPutFileToFolder(Path folderPath, ChunkFileSys chunkFileSys)
+    public void outPutFileToFolder(Path folderPath, ChunkEngine chunkEngine)
             throws java.io.IOException {
         Objects.requireNonNull(folderPath, "folderPath");
-        Objects.requireNonNull(chunkFileSys, "chunkFileSys");
+        Objects.requireNonNull(chunkEngine, "chunkEngine");
         Path target = folderPath.resolve(relativePath);
         Path parent = target.getParent();
         if (parent == null || !java.nio.file.Files.isDirectory(parent)) {
             throw new IllegalStateException(
                     "文件夹结构尚未输出 , 无法安放文件: " + relativePath + " , 期望其所在目录: " + parent);
         }
-        outPutFileToPath(target, chunkFileSys);
+        outPutFileToPath(target, chunkEngine);
     }
 
     /* 职责实现 :
         读出本文件的完整内容 .
     */
     /* 接口释意 :
-        输入本 Repo 的 chunk 文件系统组件的引用 .
+        输入共用的 chunk 引擎的引用 .
     */
     /* 接口职责 :
         依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
         交予输出动作 .
-        读取由 ChunkFileSys 执行 : 本类不掌握 chunk 仓库路径 ,
-        只把"该读哪一块"的要求交给它 .
+        读取由 ChunkEngine 执行 : 本类不掌握 chunk 仓库路径 ,
+        只把"该读哪一块"与"属于哪个 repo"的要求交给它 .
     */
-    private byte[] readContent(ChunkFileSys chunkFileSys) throws java.io.IOException {
+    private byte[] readContent(ChunkEngine chunkEngine) throws java.io.IOException {
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
         for (String chunkHash : chunkHashList) {
-            buffer.write(chunkFileSys.read(chunkHash));
+            buffer.write(chunkEngine.read(repoId, chunkHash));
         }
         return buffer.toByteArray();
     }

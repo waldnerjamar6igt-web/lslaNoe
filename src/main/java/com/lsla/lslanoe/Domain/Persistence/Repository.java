@@ -45,7 +45,7 @@ import java.util.List;
        路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
     2. 不管理目标路径文件和历史版本文件 — 那是 Repo 与 Version 运行时对象的职责 .
     3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
-    4. 不操作 chunk 引用关系表 — 那是 Repo 的子组件 ChunkCacheInRAM 的职责 .
+    4. 不操作 chunk 引用关系表 — 那是共用的 chunk 引擎 ChunkEngine 的职责 .
     5. 不负责系统日志 .
     6. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
        Version 的创建必须经由 VersionEngine .
@@ -70,18 +70,20 @@ public interface Repository {
         构造出持有该 id 与目标路径的 Repo 并返回 .
         本方法由 RepoManageEngine 在创建 repo 时调用 .
         **装配契约** : 实现本方法时 , 需为该 repo 装配好它的全部子组件 :
-        一 , **ChunkCacheInRAM** , 即该 repo 的 chunk 缓存组件 ,
+        一 , **ChunkEngine** , 即**全体 repo 共用**的 chunk 引擎 ,
             它持有 chunk 版本引用关系与 chunk 文件引用关系 ,
-            作用域严格限定在该 repo ;
-        二 , **ChunkFileSys** , 即该 repo 的 chunk 文件系统组件 ,
-            它持有该 repo 的 chunk 仓库路径与并发写入缓存 ;
-        三 , **VersionEngine** , 即该 repo 的 Version 生命周期管理组件 ,
+            以及各 repo 的 chunk 仓库路径与并发写入缓存 ,
+            内部按 repoId 分区 , 使各 repo 互不可见 ;
+        二 , **VersionEngine** , 即该 repo 的 Version 生命周期管理组件 ,
             它需要本持久化抽象层与该 repo 的 id ;
-        四 , 上述三者与该 repo 的 id , 一并注入 Repo .
+        三 , 上述两者与该 repo 的 id , 一并注入 Repo ,
+            并把该 repo 的 chunk 仓库路径交给 ChunkEngine 登记 .
         由于 VersionEngine 需要本组件 , 而本组件在构造 Repo 时才把它装进去 ,
         实现时传入本组件自身的引用即可 —— VersionEngine 只持有引用 , 不在构造期使用它 .
-        **chunk 仓库路径不由本组件交给 Repo** : 它归 ChunkFileSys 独占 ,
-        Repo 自身不持有 , 也不对该路径作任何操作 .
+        **chunk 仓库路径不由本组件交给 Repo 持有** : 它归 ChunkEngine 独占 ,
+        Repo 只是转交 , 自身不持有 , 也不对该路径作任何操作 .
+        **ChunkEngine 与 VersionEngine 一样是共用的** :
+        原话 : "其不是作为一个 单例的 , 他不是每个Repo都对应一个 , 其是 多个 repo共享的 组件" .
         原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
         将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
         将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .

@@ -86,7 +86,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 - `Version` 与 `Repo` 同包 `com.lsla.lslanoe.Domain.Repo`（用户原话："Version和Repo应该是位于同一个包内"）。
 - `RepoManageEngine` 在 `com.lsla.lslanoe.Domain.RepoManageEngine` 包，**无法**访问 `Domain.Repo` 的 package-private 成员。
 - `Repo.backUp()` 的签名已定，**无参数** —— Version 由 `Repo` 自行产生并管理其生命周期。
-- `Version.restoreTo(...)` 与 `Version.initBackUp(...)` 的签名已定，由 `Repo` 调用。**两者均以 `ChunkFileSys` 组件引用（而非 chunk 仓库路径）为参数** —— 路径归 `ChunkFileSys` 独占，上层拿到路径就等于拿到绕过组件直接操作文件的能力。
+- `Version.restoreTo(...)` 与 `Version.initBackUp(...)` 的签名已定，由 `Repo` 调用。**两者均以 `ChunkEngine` 组件引用（而非 chunk 仓库路径）为参数** —— 路径归 chunk 引擎独占，上层拿到路径就等于拿到绕过组件直接操作文件的能力。
 
 ### 3.4 环境约束
 
@@ -115,14 +115,14 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 |---|---|
 | `repoId` | `Repository` 分配；chunk 仓库路径与 DB 缓存表的 scope 都依赖它 |
 | `targetPath` | 备份目标本体路径（组件注释里明写要持有，但字段缺失） |
-| `chunkRepoPath` | 组件注释明写"在文件系统中其对应的chunk仓库的所有者"，却没有存放 chunk 仓库路径的字段 —— **现由 `ChunkFileSys` 独占该路径，`Repo` 不再持有** |
+| `chunkRepoPath` | 组件注释明写"在文件系统中其对应的chunk仓库的所有者"，却没有存放 chunk 仓库路径的字段 —— **现由 chunk 引擎的 per-repo 分区独占该路径，`Repo` 只在构造时转交** |
 | `repoType`（目录型 / 文件型） | PRD R3："一个 Repo 指向本机的一个文件或一个文件夹"；PRD UC-15 的两种输出形态、扫描逻辑分支都依赖它 |
 
 ### 4.2 `Version` 现有方法 → 够不够
 
 | 方法 | 够不够 | 说明 |
 |---|---|---|
-| `restoreTo(Path, ChunkFileSys)` | **签名够，且参数正确** | 传组件引用而非路径：Version 自身不持有 Repo 引用，无循环依赖；调用方（RepoManageEngine 等）无法绕过 Repo |
+| `restoreTo(Path, ChunkEngine)` | **签名够，且参数正确** | 传组件引用而非路径：Version 自身不持有 Repo 引用，无循环依赖；调用方（RepoManageEngine 等）无法绕过 Repo |
 | `removeSelf()` | 够（本次不动实现） | |
 
 **`Version` 的持有数据完全为空 —— 缺 5 项：**
@@ -155,15 +155,15 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 **"未加载时只在 DB" 的落地**：`Version` 实例必须能被构造为"只有 id、没有任何元信息"的状态；此时调用 `restoreTo` 应直接失败（未加载），而不是静默还原出空目录。这与 `VersionEngine.loadVersion` / `unLoadVersion` 的配对是同一件事。
 
-### 4.3 chunk 仓库路径的归属：曾经是缺口，现已定位到 `ChunkFileSys`
+### 4.3 chunk 仓库路径的归属：曾经是缺口，现已定位到 chunk 引擎的分区
 
 骨架注释："在文件系统中其对应的chunk仓库的所有者"、"在该接口内部实现 将 chunker的切分去重入Repo管理的chunk仓库 , 产生chunkOrderList ，并且写入Version"。
 
-最初的骨架 `Repo` 只有一个字段 `isAbnormal`，没有字段存放 chunk 仓库路径，这个"所有者"身份无法落地。此后路径一度由三方持有（`ChunkRepository` / `Repo` / `Version`），2026-12-11 依用户原话收敛为**只由 `ChunkFileSys` 持有**：
+最初的骨架 `Repo` 只有一个字段 `isAbnormal`，没有字段存放 chunk 仓库路径，这个"所有者"身份无法落地。此后路径一度由三方持有（`ChunkRepository` / `Repo` / `Version`），2026-12-11 依用户原话收敛为**只由 chunk 引擎独占**：
 
 > "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有"
 
-现已用反射探针实测确认：`Repo` / `Version` / `File` 持有的 `Path` 字段中均无 chunk 仓库路径，只有 `ChunkFileSys` 持有它。
+现已用反射探针实测确认：`Repo` / `Version` / `File` / `ChunkEngine` 持有的 `Path` 字段中均无 chunk 仓库路径，只有引擎内部的 per-repo 分区 `RepoChunkContext` 持有它。
 
 ---
 
@@ -180,7 +180,7 @@ Repo.restoreVersionTo(versionId, targetPath)
   - **为何必须用 CDC**：定长切分下，在文件开头插入几个字节会让其后所有块的边界整体错位，同一份内容在不同备份中切出完全不同的块，去重随即失效。CDC 只在"内容特征相似处"下刀，因此插入少量字节后其余部分仍切成同样的块。
   - **两种哈希不可混淆**：**边界检测哈希**（Gear / Rabin 滚动哈希）回答"在哪里切"；**chunk 身份哈希**（SHA-256）回答"这块叫什么"，后者决定 chunk 的文件名与去重。二者是两回事。
 - **`File` 的切分职责**：读文件、切块、逐块算 SHA-256，产出 chunk 哈希顺序表与块内容。
-- **切分的边界**：不写 chunk 仓库（那是 `ChunkFileSys`）；不投票；不涉及版本、文件身份、缓存；不自行实现滚动哈希；**不把全部块内容同时驻留内存**。
+- **切分的边界**：不写 chunk 仓库（那是 `ChunkEngine`）；不投票；不涉及版本、文件身份、缓存；不自行实现滚动哈希；**不把全部块内容同时驻留内存**。
 - **切分参数**：最小块大小、最大块大小、目标块大小。切分参数是**区间**而非单一值——这是 CDC 与定长切分的根本差别。
 - **`File` 的切分接口**：
   - `cutIntoChunks(Path, ChunkBoundaryDetector, ChunkConsumer)`，仅适用于文件整体可驻留内存的场合。
@@ -191,60 +191,76 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **默认参数**：最小块 64KB / 目标块 256KB / 最大块 1MB。
 - **内存约束**：CDC 块长远小于定长切分，块数可达数十倍。1GB 文件按 64KB 计约 1.6 万块，若全部驻留即占 1GB 内存。故流式交付是 CDC 下的必要条件，而非可选优化。
 
-### 5.2 `ChunkFileSys`（chunk 文件系统组件）
+### 5.2 `ChunkEngine`（chunk 引擎）
 
 > 用户最新原话（2026-12-11）：
+> > "直接将 chunkCacheInRAM 和 chunkFileSys 合并成一个 组件 , 其原来职责 , 持有数据 , 和 提供的接口一并合并"
+> > "合并的组件应该叫做chunkEngine"
+> > "其不是作为一个 单例的 , 他不是每个Repo都对应一个 , 其是 多个 repo共享的 组件"
 > > "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限 , 并且 维护 一个高一致性 高并发 新增写 安全的 缓存 , 其职责就是 新增 和 删除 chunk必须调用他 , 他边界就是 清理无头chunk单靠其一个无法完成 , file。initBackUp()时写入chunk文件仓库 得依靠将这个组件的 引用层层传入 到file 里面作为临时引用 , 然后才能写 , 并且去重也得依靠这个组件 . chunkFileSys 持有的数据是 仓库文件路径 和 一个 无畏并发同时新增写的缓存 ."
-> > "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有"
 
-- **职责**：持有本 Repo 的 chunk 仓库目录；写入 chunk（文件名直接就是 chunkHash）；读取 chunk；删除 chunk；清理无引用 chunk；**原子裁决并发写入**。
-- **边界**：只管 chunk 文件本身；不知道 version、不知道文件身份、不知道 DB。
-  - **单靠它无法完成"清理无头 chunk"** —— 它只知道"哪些文件在磁盘上"，不知道"哪些 chunk 还有版本需要"。后者是 `ChunkCacheInRAM` 的职责，二者必须配合。
-- **持有数据**：
-  - 仓库根路径 `备份库/<repoId>/chunks/` —— **该路径在本组件之外无人持有**
-  - 已存在于本仓库的 chunk 哈希集合（`ConcurrentHashMap.newKeySet()`，并发新增写安全）
-- **接口**：
-  - `store(chunkHash, bytes)` / `read(chunkHash) → bytes` / `removeChunk(chunkHash)`
-  - `removeHeadlessChunks(Set<String> liveHashes)` —— 按存活集合求差集删除
-  - `claimNewChunk(chunkHash) → boolean` —— 原子认领"这块该由我写盘"
-  - `isHit(chunkHash) → boolean` —— 只读查证
-  - `loadExistingChunks(Set<String>)` —— Repo 实例化时把已知 chunk 装载进缓存
-- **并发安全**：同一块 chunk 被多个文件并发切出时，只有 `claimNewChunk` 认领到的那一个负责写盘，其余直接丢弃该块字节（去重）。结果与线程调度无关。
+**它是全体 Repo 共用的一个组件** —— 不是每个 Repo 各持一份。做法与 `VersionEngine` 完全一致：
 
-### 5.3 `ChunkCacheInRAM`（缓存组件，原 `ChunkRepository` 改名）
+- 内部按 `repoId` 分槽存放 per-Repo 状态（`RepoChunkContext`）；
+- 每个接口都以 `repoId` 为第一参数，各 Repo 互不可见。
 
-> 用户最新原话（2026-12-11）：
-> > "原来的chunkRepository改名叫做chunkCacheInRAM"
-> > "chunkCacheInRAM 持有的是 缓存 , 包括 chunk版本引用关系 chunkHash - versionId 和 chunk与文件引用关系chunkHash-intnlFileId . 其更新缓存的接口 只应该被 repo调用 , 其应该设计一个接口 , 这个接口的返回值是返回当前时刻的缓存快照 , 这个快照是record , file,initBackUp的 真实身份识别投票 需要 用到 这个 缓存快照"
+**它把 chunk 机制的两侧合为一处**：
 
-- **原话依据**："Cache In RAM "cache In RAM" : key "chunkHash" - value "intnlFileId" , **1 : n** . No same line" / "cacheInRAM just like a hashTable , meaning evry chunkHash is used by which intnlFile . **a chunkHash maybe used by many intnlFiles** ."
-- **职责**：持有 chunk 的两条引用关系的内存镜像；加载缓存；刷新缓存并同步数据库；提供当前时刻的缓存快照；判定无头 chunk。
-- **边界**：**per-Repo 实例**（不是全局单例）。这是 §3.1 约束 ① 的直接推论 —— 做成全局单例会让 repo A 的 chunkHash 命中 repo B 的 intnlFileId，等于做了用户明确不要的全局去重。
-  - **更新缓存的接口只由 `Repo` 调用** —— 缓存的改写必须与数据库的改写严格同步，二者若分属不同调用者，就会出现"库已改而缓存未改"或反之的窗口。
-  - **不切分，不投票**（那是 `File` 的机制）；**不持有 chunk 仓库路径**（那是 `ChunkFileSys` 的）。
-- **持有数据**：**两张表的内存镜像**
-  - `Map<String, Set<Long>> chunkHash → intnlFileId 集合`（表2，1:n —— 同一 chunk 可被多个内部文件引用）
-  - `Map<Long, Set<String>> intnlFileId → 该文件的 chunkHash 集合`（表2 反向索引，用于按身份清理）
-  - `Map<String, Set<Long>> chunkHash → versionId 集合`（表1，存活性的内存镜像）
-  - `Map<Long, Set<String>> versionId → chunkHash 集合`（表1 反向索引，用于按版本清理）
-- **接口**：
-  - `loadCacheFromDB()` —— Repo 实例化时读出两张表全量，重建内存镜像
-  - `snapshot() → ChunkCacheSnapshot` —— 交出当前时刻的**不可变**快照
-  - `backUpCacheFresh(fileRefs, versionId)` —— 备份完成后刷新缓存并同步数据库
-  - `removeCacheFresh(versionId)` —— 清除表1 中命中该 versionId 的行
-  - `cleanHeadlessChunk() → List<String>` —— 扫出无头 chunk 并清掉表2 中它们的行
-  - `listLiveChunkHashes() → Set<String>` —— 本 Repo 存活 chunk 全集（表1 去重）
-  - `listAllChunkHashes() → Set<String>` —— 本 Repo 全部已知 chunk（供 `ChunkFileSys` 装载缓存）
+| 侧 | 职责 |
+|---|---|
+| **引用关系侧** | chunk 版本引用关系（chunkHash - versionId）与 chunk 文件引用关系（chunkHash - intnlFileId）的内存镜像；两张表的实际读写；加载 / 刷新缓存并同步数据库；提供当前时刻的缓存快照 |
+| **文件系统侧** | 各 Repo 的 chunk 仓库路径；chunk 文件的新增与删除；"chunk 文件已存在"的并发缓存与写入裁决 |
 
-### 5.3.1 `ChunkCacheSnapshot`（缓存快照）
+**它持有的数据**：
 
-- **组件定位**：`ChunkCacheInRAM` 在某一时刻的内容的一份**不可变拷贝**。
+- `DataSource` —— 缓存的同步经由它；
+- `Map<Long repoId, RepoChunkContext> contexts` —— 各 repo 的分区：
+  - 该 repo 的 chunk 仓库路径（**这些路径的唯一持有处**）；
+  - 四张索引（表1 正反、表2 正反）；
+  - 已存在 chunk 哈希的并发集合（`ConcurrentHashMap.newKeySet()`）。
+
+**接口**：
+
+- `registerRepo(repoId, chunkRepoPath)` —— 登记分区，指定该 repo 的 chunk 仓库路径；
+- `loadCacheFromDB(repoId)` —— 从数据库读出两张表全量，重建内存镜像；
+- `snapshot(repoId)` —— 交出当前时刻的**不可变**快照；
+- `backUpCacheFresh(repoId, fileRefs, versionId)` —— 刷新缓存并同步数据库；
+- `removeCacheFresh(repoId, versionId)` —— 清除表1 中命中该 versionId 的行；
+- `cleanHeadlessChunk(repoId)` —— 扫出无头 chunk，清掉表2 中它们的行，并删掉磁盘上对应的文件；
+- `listLiveChunkHashes(repoId)` / `listAllChunkHashes(repoId)` / `listIntnlFileIds(repoId, chunkHash)`；
+- `claimNewChunk(repoId, chunkHash)` —— **原子认领**：同一块被多个 File 并发切出时，只有认领到它的那一个负责写盘；
+- `isHit(repoId, chunkHash)` —— 只读查证；
+- `store` / `read` / `removeChunk` / `removeHeadlessChunks`。
+
+**边界**：
+
+- **不做 chunk 的切分，不做身份投票**（那是 `File` 的静态机制）；
+- **不认识 Version，不认识 File，不认识身份**；
+- **不分配 id**；
+- **更新缓存的接口只由 `Repo` 调用** —— 缓存的改写必须与数据库的改写严格同步，二者若分属不同调用者，就会出现"库已改而缓存未改"或反之的窗口；
+- **备份进行期间，引用关系侧内容必须保持不变** —— 一个文件刚登记的身份会影响另一个文件的投票，投票结果将随线程调度而变。
+
+#### 5.2.1 合并之前的两难
+
+合并前，缓存侧（`ChunkCacheInRAM`）与文件系统侧（`ChunkFileSys`）的判据互不重叠：前者知"谁还需要"，后者知"文件在不在"。原话因此指出："其边界就是 清理无头chunk单靠其一个无法完成"。合并后二者成为同一组件内的两侧。
+
+合并后，"某块 chunk 是否需要写入"与"某块 chunk 是否已经存在"这两个判据在同一处得到解答，"清理无头 chunk"也不再需要跨组件分工。
+
+#### 5.2.2 `RepoChunkContext`（单个 repo 的分区）
+
+- **package-private**，与 `ChunkEngine` 同包 —— 它直接触碰引擎的内部状态。
+- **持有**：repoId、chunk 仓库路径、引用表组件、四张索引、已存在 chunk 的并发集合。
+- **边界**：不做任何业务动作，只承载状态；对外接口一律由 `ChunkEngine` 提供，分区本身不暴露。
+
+### 5.3 `ChunkCacheSnapshot`（缓存快照）
+
+- **组件定位**：`ChunkEngine` 在某一时刻的内容的一份**不可变拷贝**（record）。
 - **持有数据**：`Map<String, Set<Long>> chunkHash → intnlFileId 集合`（深拷贝并转为不可变）。
 - **职责**：为备份过程中的身份识别投票提供**唯一且稳定**的依据。
 - **边界**：只读；不判断存活性；不做投票统计（那是 `File` 的职责）；不触碰数据库与文件系统。
 - **接口**：`identitiesOf(chunkHash) → Set<Long>` / `isHit(chunkHash) → boolean`。
 - **为何必须是不可变快照**：投票是并发发生的。若各 `File` 直接读一份可变的缓存，一个文件刚登记的身份会影响另一个文件的投票，投票结果将随线程调度而变。快照在备份开始前一次性取得，备份期间不再变化。
-
+- **为何由 `Repo` 取**：`Version` 不持有引擎（它只被临时借入），自己去取就等于持有；而"何时取快照"是备份编排的时机问题，属 `Repo`。
 
 ### 5.4 `ChunkCacheInDB`（数据库缓存表组件）
 
@@ -307,9 +323,9 @@ Repo.restoreVersionTo(versionId, targetPath)
 >
 > **为什么级联删表2 是安全的**：表1 已宣告"没有任何版本需要 h"，那么"h 属于哪个内部文件身份"这件事已无意义（对应的物理 chunk 文件也将被清理）。该 chunk 若在将来被需要，届时按新身份重新投票即可。
 >
-> **物理文件的删除时机**：表层面的清理（表1 / 表2 / RAM）在删除 version 时**即时**完成；磁盘上 `备份库/<repoId>/chunks/<hash>` 的物理删除由 `ChunkFileSys.removeHeadlessChunks` 执行 —— 它读表1 的存活集合，与 chunk 目录求差集，删除差集。chunk 仓库目录内每一个文件都是一个 chunk（文件名即 chunkHash），故可直接求差集，无须按后缀甄别。物理清理是幂等的批量操作，与原话 "#### Auto remove headless chunk" 的独立章节对应。
+> **物理文件的删除时机**：表层面的清理（表1 / 表2 / RAM）在删除 version 时**即时**完成；磁盘上 `备份库/<repoId>/chunks/<hash>` 的物理删除由 `ChunkEngine.removeHeadlessChunks` 执行 —— 它读表1 的存活集合，与 chunk 目录求差集，删除差集。chunk 仓库目录内每一个文件都是一个 chunk（文件名即 chunkHash），故可直接求差集，无须按后缀甄别。物理清理是幂等的批量操作，与原话 "#### Auto remove headless chunk" 的独立章节对应。
 >
-> **表层面的清理与物理清理分属两个组件**：前者是 `ChunkCacheInRAM` 的职责（它知"谁还需要"），后者是 `ChunkFileSys` 的职责（它知"文件在不在"）。原话："其边界就是 清理无头chunk单靠其一个无法完成"。
+> **表层面的清理与物理清理现同属一个组件**：合并之前分属 `ChunkCacheInRAM`（知"谁还需要"）与 `ChunkFileSys`（知"文件在不在"），原话指出二者必须配合："其边界就是 清理无头chunk单靠其一个无法完成"。合并之后，二者是同一组件内的两侧，可一并完成。
 
 > **与 `Repository` 的分工**：`Repository` 管 repo / version 的元信息与 id 分配；`ChunkCacheInDB` 管这两张 chunk 引用表。两者操作不同的表，职责不重叠，共同使用同一个 `DataSource`。
 
@@ -336,9 +352,9 @@ Repo.restoreVersionTo(versionId, targetPath)
 - **降级处理**：权限位与属主在不支持 POSIX 的系统上不可用，此时 `permissions` 为空集、`owner`/`group` 为 null。
 - **接口**：
   - `asFileIntnlFile()`（原话 "let intnlFileId = sfcFileId"）、`setIntnlFileId(Long)`、`isInitFinished()`
-  - **`outPutFileToPath(Path path, ChunkFileSys chunkFileSys)`** —— 把自身内容输出到指定路径。**不依赖 Version 的文件夹结构**，只管输出到可达路径下。
-  - **`outPutFileToFolder(Path folderPath, ChunkFileSys chunkFileSys)`** —— 把自身内容输出到指定目录结构下的它自己的位置。**前置条件**：该版本的文件夹结构必须已被输出且能被找到，否则报错。因为落位完全依赖 `relativePath`，整体结构不存在则无处安放。
-  - 两个接口都需要 `ChunkFileSys`：输出的内容全靠 chunk 还原，`File` 依 chunk 哈希顺序表向该组件索求字节并拼接。`File` 自身不持有 chunk 仓库路径，也不知它在哪。
+  - **`outPutFileToPath(Path path, ChunkEngine chunkEngine)`** —— 把自身内容输出到指定路径。**不依赖 Version 的文件夹结构**，只管输出到可达路径下。
+  - **`outPutFileToFolder(Path folderPath, ChunkEngine chunkEngine)`** —— 把自身内容输出到指定目录结构下的它自己的位置。**前置条件**：该版本的文件夹结构必须已被输出且能被找到，否则报错。因为落位完全依赖 `relativePath`，整体结构不存在则无处安放。
+  - 两个接口都需要 `ChunkEngine`：输出的内容全靠 chunk 还原，`File` 依 chunk 哈希顺序表向该组件索求字节并拼接（并带上自己的 repoId）。`File` 自身不持有 chunk 仓库路径，也不知它在哪。
 
 > **`sfcFileId` 的分配口径**：per-Repo 计数器，取"本 repo 已用 `intnlFileId` 的最大值 + 1"。该最大值从 version 元信息表统计得出（空文件也在表内，其 chunk 顺序表为空），因此**跨进程重启不复用已用过的 id**。
 
@@ -398,22 +414,22 @@ RepoManageEngine                （只管 Repo 的生命周期：创建 / 提供
 Repository ──────────┐          （DB 抽象层：被 RepoManageEngine 与 Repo 共同依赖的下级组件）
     │ 分配 id / 存元信息 │      RepoManageEngine 用它创建与加载 repo ;
     ▼                   ▼      Repo 用它产生 version , 维护 version , 维护自身
-Repo ──────────────► chunkManager 包               （Repo 的 chunk 机制管理层）
+Repo ──────────────► chunkManager 包               （chunk 机制管理层）
   │                    │
-  │                    ├─ ChunkCacheInRAM        per-Repo：缓存组件（原 ChunkRepository 改名）
-  │                    │    │                     持有 表1 + 表2 的内存镜像
-  │                    │    │                     加载 / 刷新缓存并同步数据库 / 提供快照
-  │                    │    └─ ChunkCacheInDB    两张引用表
-  │                    │          ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
-  │                    │          └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
+  │                    ├─ ChunkEngine             ★★ 全体 repo 共用 , 内部按 repoId 分区
+  │                    │    │                     ★ 引用关系侧 + 文件系统侧 合为一处
+  │                    │    │                     ★ 唯一持有各 repo 的 chunk 仓库路径
+  │                    │    │                     ★ 唯一入口 : chunk 文件的新增与删除 + 并发裁决
+  │                    │    │                     ★ 缓存的加载 / 刷新 / 同步数据库 / 提供快照
+  │                    │    ├─ RepoChunkContext   package-private：单个 repo 的分区
+  │                    │    │    │                 路径 + 四张索引 + 并发缓存
+  │                    │    │    └─ ChunkCacheInDB 两张引用表
+  │                    │    │          ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
+  │                    │    │          └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
+  │                    │    └─ ChunkNaming         chunk 文件命名约定（文件名即 chunkHash）
   │                    │
   │                    ├─ ChunkCacheSnapshot     record：某一时刻缓存的不可变拷贝
   │                    │                          身份识别投票的唯一依据
-  │                    │
-  │                    ├─ ChunkFileSys           per-Repo：chunk 文件系统组件
-  │                    │    │                     ★ chunk 仓库路径的唯一持有者
-  │                    │    │                     ★ chunk 文件的增删 + 并发写入裁决
-  │                    │    └─ ChunkNaming        chunk 文件命名约定（文件名即 chunkHash）
   │                    │
   │                    └─ FileRef                chunk 引用关系的传递对象
   │
@@ -425,8 +441,8 @@ Repo ──────────────► chunkManager 包             
   │           ├─ FolderStructure       （文件夹结构投影）
   │           └─ File                  （单个文件的投影，含 chunk 引用）
   │
-  ★ chunk 仓库路径（备份库/<repoId>/chunks/）只由 ChunkFileSys 持有
-    Repo / Version / File 均不持有该路径，需要时经由该组件的引用行事
+  ★ chunk 仓库路径只存在于 ChunkEngine 内部的 per-repo 分区
+    Repo / Version / File 均不持有该路径，需要时经由引擎的组件引用行事
 ```
 
 **`chunkManager` 包的定位**：
@@ -437,12 +453,16 @@ Repo ──────────────► chunkManager 包             
 
 **可见性上的诚实说明**：跨包引用要求 `public`，因此"只应该被 Repo 调用"在子包这一侧**无法由编译器强制**，只能靠约定。为此采取两项收敛措施：
 
-1. **public 面压到最小**：各组件只暴露职责内的方法，内部索引、引用表组件等一律私有。
+1. **public 面压到最小**：引擎只暴露职责内的方法，per-repo 的状态收在 package-private 的 `RepoChunkContext` 里。
 2. **不持有引用**：除 `Repo` 外，任何组件都不长期持有 chunkManager 包的组件 —— `Repository` 不持有、`RepoManageEngine` 不持有、`Version` 不持有（它只在参数中临时转交）。
 
-**`Version` 依赖 chunkManager 包**：但它依赖的是**组件引用**而非 chunk 仓库路径。`Version.restoreTo(targetPath, chunkFileSys)` 把组件交给各 `File`，由它们向组件索求 chunk 字节。版本因此无法知道 chunk 仓库在磁盘上的位置 —— 它连路径都拿不到。
+**`Version` 依赖 chunkManager 包**：但它依赖的是**组件引用**而非 chunk 仓库路径。`Version.restoreTo(targetPath, chunkEngine)` 把组件交给各 `File`，由它们向组件索求 chunk 字节。版本因此无法知道 chunk 仓库在磁盘上的位置 —— 它连路径都拿不到。
 
-**Repo 的 chunk 子组件全部是 per-Repo 实例**：`ChunkCacheInRAM` / `ChunkCacheInDB` / `ChunkFileSys`。这是 §3.1 约束 ① "不做全局 chunk 去重" 的直接推论 —— 任一做成全局单例，都会让 repo A 的 chunkHash 命中 repo B 的 intnlFileId，投票就跨 repo 串味了。
+**chunk 引擎是共用的 , 但去重仍是 per-Repo 的**：这是 §3.1 约束 ① "不做全局 chunk 去重" 的直接推论 ——
+共用组件若不分槽 , repo A 的 chunkHash 就会命中 repo B 的 intnlFileId , 投票就跨 repo 串味了 。
+故引擎以 `repoId` 分区 , 每个分区内各有自己的路径 , 索引与并发缓存 ;
+两张引用表亦以含 `repo_id` 的复合主键分区 , 使查询天然限定在本 repo 的作用域内 。
+**共用而不串味** —— 这正是 `VersionEngine` 已有的做法 , 二者完全同构 .
 
 ---
 
@@ -461,10 +481,10 @@ repo.backUp()
     │        只在数据库中创建 Version 记录 , 预分配 versionId ,
     │        该记录处于未初始化状态 . **不加载 , 不持有实例**
     ├─ 2. version = versionEngine.loadVersion(repoId, versionId)
-    ├─ 3. snapshot = chunkCacheInRAM.snapshot()  → ChunkCacheSnapshot
+    ├─ 3. snapshot = chunkEngine.snapshot(repoId)  → ChunkCacheSnapshot
     │        取一次**当前时刻的缓存快照** . 快照不可变 , 整个备份期间不再变化 ,
     │        故各 File 并发投票的结果不受线程调度影响
-    ├─ 4. version.initBackUp(chunkFileSys, snapshot)  → BackUpSummary
+    ├─ 4. version.initBackUp(chunkEngine, snapshot)   → BackUpSummary
     │     │
     │     ├─ 4.1 Version 自行完成备份
     │     │        │
@@ -477,20 +497,20 @@ repo.backUp()
     │     │        │        （符号链接直接跳过：不跟随、不入清单）
     │     │        │
     │     │        ├─ b. **转交两个协作对象** 给各 File
-    │     │        │        chunkFileSys  → 写入新 chunk + 原子去重
+    │     │        │        chunkEngine  → 写入新 chunk + 原子去重
     │     │        │        cacheSnapshot → 身份识别投票的唯一依据
     │     │        │
-    │     │        ├─ c. **多线程**调用各 File.initBackUp(sourcePath, chunkFileSys, snapshot)
+    │     │        ├─ c. **多线程**调用各 File.initBackUp(sourcePath, chunkEngine, snapshot)
     │     │        │     ← 文件间并行，文件内串行
     │     │        │     │
-    │     │        │     └─ File.initBackUp(sourcePath, chunkFileSys, snapshot)
+    │     │        │     └─ File.initBackUp(sourcePath, chunkEngine, snapshot)
     │     │        │          ├─ CDC 串行切分，每切出一块：
     │     │        │          │     ├─ sha256 → chunkHash
     │     │        │          │     ├─ 查**缓存快照**（只读，上一次备份的身份分布）
     │     │        │          │     │    ├─ 命中已有身份 → 该身份记一票
     │     │        │          │     │    │                  → **丢弃块字节**（去重），但 chunkHash 仍入顺序表
-    │     │        │          │     │    └─ 未命中 → chunkFileSys.claimNewChunk 原子认领
-    │     │        │          │     │                  → 认领到 → chunkFileSys.store（写入本 Repo 的 chunk 仓库）
+    │     │        │          │     │    └─ 未命中 → chunkEngine.claimNewChunk(repoId, chunkHash) 原子认领
+    │     │        │          │     │                  → 认领到 → chunkEngine.store（写入本 Repo 的 chunk 仓库）
     │     │        │          │     │                  → 未认领 → 丢弃块字节（别的文件正切出同一块）
     │     │        │          │     │                  → 无论认领与否，chunkHash 均入顺序表
     │     │        │          │     └─ chunkHash 入 chunkHashOrderList
@@ -501,7 +521,7 @@ repo.backUp()
     │     │        └─ **汇总产出** BackUpSummary
     │     │             （各文件的 chunkHashList + intnlFileId / 去重后的 chunk 集 / versionId）
     │     │
-    │     └─ 4.2 chunkCacheInRAM.backUpCacheFresh(fileRefs, versionId)
+    │     └─ 4.2 chunkEngine.backUpCacheFresh(repoId, fileRefs, versionId)
     │                —— 待刷新的缓存落库（表1 + 表2），并使内存镜像与表对齐
     │
     ├─ 5. versionEngine.unLoadVersion(repoId) —— **持久化本版本备份产生的一切数据**
@@ -517,31 +537,31 @@ repo.backUp()
 - **Version 的生命周期归 VersionEngine 管**：Version 的创建、懒加载、只读加载、卸载四类动作都由 `VersionEngine` 负责，`Repo` 不直接持有 `Version`，一律经由它取得。理由是 Version 的生命周期较长且阶段较多（未初始化 / 已加载可写 / 已加载只读），散落在 `Repo` 中不易看清。
 - **只读加载的用途**：还原与查看走 `loadReadOnlyVersion`，加载后的版本禁止一切写入，确保这些场合不会改动内存中的元信息，也不会把未预期的变更写回数据库。`Version` 自身的写入动作（`initBackUp` / `fill` / `markInitialized`）都会先检查自身状态，只读状态下调用将被拒绝。
 - **Repo 的职责收窄**：备份的内在过程全部下沉到 `Version.backUp()`，`Repo` 只负责"调用 Version 完成备份"以及维护本 Repo 仓库自身的状态。
-- **`ChunkCacheInRAM` 的权限划分**：它持有两张引用表的**写入与删除**权限 , 并负责把内存镜像与数据库同步。它**不持有 chunk 文件仓库的写权限** , 也不持有 chunk 仓库路径。
-- **`ChunkCacheInRAM` 的三个关键接口**：
-  - `backUpCacheFresh(fileRefs, versionId)` —— 接受 Version 备份产出的数据 , 更新缓存**并且进行数据库同步** : 补齐各文件的 chunk 身份 , 登记 chunk 与版本的引用 , 使内存镜像与两张表对齐。
-  - `removeCacheFresh(versionId)` —— 清除表1 中命中该 versionId 的行。
-  - `cleanHeadlessChunk()` —— 扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的即为无头 chunk , 清除其表2 的行 , 并交出这些哈希。
-- **`ChunkFileSys` 的关键接口**：`claimNewChunk(chunkHash)`（原子认领）、`store` / `read` / `removeChunk`、`removeHeadlessChunks(liveHashes)`（按存活集合求差集删除）。
-- **删除版本的完整流程**：`Repo.removeVersion` → `VersionEngine.removeVersion` （删元信息记录 , 取回该版本曾占用的 chunk 哈希） → `chunkCacheInRAM.removeCacheFresh(versionId)` （清表1） → `chunkCacheInRAM.cleanHeadlessChunk()` （清无头 chunk 的引用关系） → `chunkFileSys.removeHeadlessChunks(chunkCacheInRAM.listLiveChunkHashes())` （删磁盘上的 chunk 文件）。
-  - **最后两步必须成对** —— 缓存组件扫出"谁已无版本需要"，文件系统组件删掉磁盘上的文件。原话："其边界就是 清理无头chunk单靠其一个无法完成"。
+- **`ChunkEngine` 的权限划分**：它持有两张引用表的**写入与删除**权限 , 负责把内存镜像与数据库同步 ; 同时它是 chunk 文件的**唯一写入口** , 并独占各 repo 的 chunk 仓库路径 .
+- **`ChunkEngine` 的三个关键接口**：
+  - `backUpCacheFresh(repoId, fileRefs, versionId)` —— 接受 Version 备份产出的数据 , 更新缓存**并且进行数据库同步** : 补齐各文件的 chunk 身份 , 登记 chunk 与版本的引用 , 使内存镜像与两张表对齐。
+  - `removeCacheFresh(repoId, versionId)` —— 清除表1 中命中该 versionId 的行。
+  - `cleanHeadlessChunk(repoId)` —— 扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的即为无头 chunk , 清除其表2 的行 , 并删掉磁盘上对应的文件 .
+- **`ChunkEngine` 的文件侧接口**：`claimNewChunk(repoId, chunkHash)`（原子认领）、`store` / `read` / `removeChunk`、`removeHeadlessChunks(repoId, liveHashes)`（按存活集合求差集删除）。
+- **删除版本的完整流程**：`Repo.removeVersion` → `VersionEngine.removeVersion` （删元信息记录 , 取回该版本曾占用的 chunk 哈希） → `chunkEngine.removeCacheFresh(repoId, versionId)` （清表1） → `chunkEngine.cleanHeadlessChunk(repoId)` （清无头 chunk : 引用关系与磁盘文件一并清理）。
+  - **后两步在合并前曾须两个组件配合** —— 缓存组件扫出"谁已无版本需要"，文件系统组件删掉磁盘上的文件。原话："其边界就是 清理无头chunk单靠其一个无法完成" 。合并之后二者同属一个组件 , 一并完成 .
 - **step 4.1 与 4.2 的分工（缓存刷新时机）**：各 `File.initBackUp()` 期间**只读缓存快照，不改写任何缓存**。这是并发备份能够正确投票的前提 —— 若各文件在 `initBackUp()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故缓存刷新被推迟到全部文件完成后，由 `Repo` 统一发起。
 - **快照必须在备份开始前取得**：快照反映的是上一次备份结束时的身份分布。若在备份中途取得，拿到的是"半本次备份"的身份分布，投票基准便不再是上一次备份的结束态。故 `Repo` 在调用 `initBackUp` 之前先取快照。
-- **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 **`ChunkFileSys` 的并发缓存**原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
-- **去重判据为什么不在缓存组件里**：缓存组件的内存镜像是上一次备份结束后留下的**身份分布**，它在整个本次备份期间**不变**。拿它判断"这块是不是新出现的"，本次备份中刚写盘的 chunk 对其他文件就不可见，同一份内容会被重复写盘，写盘先后取决于线程调度。故判据必须是另一份**可并发写**的集合 —— 本轮把它归入 `ChunkFileSys`，因为"新增 chunk 必须调用它"与"去重也得依靠它"本是同一件事。判据记录的是"哪些 chunk 文件在本仓库中"，这是仓库的事实而非一次备份的临时状态。
-- **`ChunkFileSys` 并发缓存的性质**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间，满足"几乎就像是哈希表一样"的快查要求；`claimNewChunk` 是原子的，多个文件并发争抢同一块时只有一方认领成功。
+- **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 **`ChunkEngine` 分区内的并发缓存**原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
+- **去重判据为什么不在缓存侧**：缓存侧的内存镜像是上一次备份结束后留下的**身份分布**，它在整个本次备份期间**不变**。拿它判断"这块是不是新出现的"，本次备份中刚写盘的 chunk 对其他文件就不可见，同一份内容会被重复写盘，写盘先后取决于线程调度。故判据必须是另一份**可并发写**的集合 —— 本轮把它归入 chunk 引擎 , 因为"新增 chunk 必须调用它"与"去重也得依靠它"本是同一件事。判据记录的是"哪些 chunk 文件在本 repo 的仓库中"，这是仓库的事实而非一次备份的临时状态。
+- **并发缓存的性质**：内部是 `ConcurrentHashMap.newKeySet()`，平均存取常数时间，满足"几乎就像是哈希表一样"的快查要求；`claimNewChunk` 是原子的，多个文件并发争抢同一块时只有一方认领成功。
 - **`File` 不持有任何 chunk 部件**：`File` 只持有本文件的基本信息、真实匹配的身份（`intnlFileId`）。切分器、chunk 仓库、缓存快照，全部是在 `initBackUp()` 执行期间经由**参数临时借入**的，`initBackUp()` 结束便不再与本文件有关。`File` 的构造器不接收任何 chunk 部件。
-- **`ChunkFileSys` 是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径。上层拿到的是**组件引用**而非路径 —— 拿到 `Path` 就等于拿到绕过组件直接操作文件的能力；拿到组件引用则只能用它提供的方法。
+- **chunk 引擎是 chunk 仓库路径的唯一持有者**：`Repo` / `Version` / `File` 均不持有该路径，它落在引擎内部的 per-repo 分区里。上层拿到的是**组件引用**而非路径 —— 拿到 `Path` 就等于拿到绕过组件直接操作文件的能力；拿到组件引用则只能用它提供的方法。
 - **只读加载已被取消**：`VersionEngine.loadReadOnlyVersion` 与 `Version.markReadOnly` 均已移除，`VersionState` 只剩 `UNINITIALIZED` / `INITIALIZED`。一个版本完成备份后其元信息不再变化，还原只是读取它，无需另一个状态来"防止误写"。
-- **`initBackUp(chunkFileSys, cacheSnapshot)` 两个参数**：目标根路径随版本一同落库（`Version.targetPath`），版本自己持有；另两个协作对象由 `Repo` 取得后传入 —— 因为 `Repo` 是唯一有权驱动缓存刷新的一方，而"何时取快照"是备份编排的时机问题。
+- **`initBackUp(chunkEngine, cacheSnapshot)` 两个参数**：目标根路径随版本一同落库（`Version.targetPath`），版本自己持有；另两个协作对象由 `Repo` 取得后传入 —— 因为 `Repo` 是唯一有权驱动缓存刷新的一方，而"何时取快照"是备份编排的时机问题。
 - **缓存快照是不可变的**：投票是并发发生的。若各 `File` 直接读一份可变的缓存，一个文件刚登记的身份会影响另一个文件的投票，投票结果将随线程调度而变。快照在备份开始前一次性取得，备份期间不再变化，故并发只读天然安全。
 - **创建 / 加载 / 卸载是三件分开的事**：`generateVersion(repoId)` 只在数据库中建记录并预分配 versionId，**不加载**，返回 versionId；`loadVersion(repoId, versionId)` 显式加载并返回 Version 引用；`unLoadVersion(repoId)` **把内存中 Version 的变更持久化到数据库**后销毁持有。
   - **未初始化的版本不能被只读加载** —— 它没有文件夹结构、没有文件、没有 chunk 顺序表。
   - 备份流程：`generateVersion` → `loadVersion` → `Version.initBackUp` → `backUpCacheFresh` → `unLoadVersion`。
   - **数据库写入只发生在两处**：建记录，与卸载持久化。`initBackUp` 自身**不写数据库**。
 - **切分与投票归 `File` 的静态方法**：`File.cutIntoChunks(...)` / `File.forEachChunk(...)` / `File.voteOutIntnlFileId(...)`。原独立的 `Chunker` 与 `IntnlFileIdVoter` 已并入 `File` 并删除。依据："切分和投票的机制可以做成File的静态函数方法"、"chunkRepository本质上只是管理缓存的刷新，维护chunk文件仓库，并且在软件Repo完成实例化的同时从数据库加载缓存到内存，并且在Version 备份，删除的时候 刷新缓存的组件，其职责紧密依附于其持有的数据，而不管 chunk的切分 和 投票"。
-- **`ChunkCacheInRAM` 只做四件事**：加载缓存（Repo 实例化时）、刷新缓存（备份完成 / 版本删除时）、提供缓存快照、判定无头 chunk。它不切分、不投票、不碰 chunk 文件。
-- **`ChunkFileSys` 只做三件事**：新增 chunk、删除 chunk、裁决并发写入。它不判断 chunk 是否"还有用"（那是缓存组件的判据），故清理无头 chunk 必须二者配合。
+- **`ChunkEngine` 只做七件事**：登记 repo 分区、加载缓存、刷新缓存并同步数据库、提供缓存快照、判定并清理无头 chunk、新增/删除 chunk、裁决并发写入。它不切分、不投票。
+- **它是全体 repo 共用的**，故每个接口都以 `repoId` 为第一参数 ; 内部按 repoId 分槽 , 各 repo 的路径 , 索引 , 并发缓存互不串味 .
 - **扫描器归 `Version` 的静态方法**：`Version.scanTargetTree(Path targetRootPath, Long versionId)` 返回 `ScanResult(FolderStructure, List<File>)`。它是 static 的，因为结果只取决于"目标树长什么样"与"这批文件属于哪个版本"，与具体实例无关；它归 `Version` 而非独立组件，因为扫描的产物正是"一个版本的全貌"。
 - **`Repository` 不负责创建 Version**：它是操作数据的抽象工具，不决定 Version 该由谁持有、处于什么状态。Version 的创建必须经由 `VersionEngine`；`Repository` 只提供"建记录 + 分配 id + 组装空壳 Version"这一项底层操作，由 `VersionEngine` 调用。
 - **`File` 不自行删除与销毁**：它的生命周期完全与 `Version` 绑定，随 Version 的卸载或删除一并结束。它没有 `removeSelf()` 之类的接口。
@@ -571,9 +591,9 @@ Repo.restoreVersionTo(versionId, targetPath)
     ├─ 2. 按 repoType 决定输出根：
     │       DIRECTORY → targetPath/<原目录名>/   （PRD R5 / UC-15）
     │       FILE      → targetPath/<原文件名>
-    ├─ 3. version.restoreTo(实际输出根, chunkFileSys)
+    ├─ 3. version.restoreTo(实际输出根, chunkEngine)
     │       ├─ 3a. 重建目录结构与目录 meta data（reStoreFolderStruction）
-    │       ├─ 3b. 逐文件 reBuildFile：按 chunkHashes 向 ChunkFileSys 取 chunk → 依序拼接 → 写文件
+    │       ├─ 3b. 逐文件 reBuildFile：按 chunkHashes 向 ChunkEngine 取 chunk → 依序拼接 → 写文件
     │       │       └─ 文件相对路径取自 File.getRelativePath（原话："so can we put the file in the right place"）
     │       └─ 3c. 冲突处理：**本单元只做 REPLACE**（PRD R7 的 SKIP / RENAME 记入待办）
     └─ 4. unLoadVersion()                  → 卸载销毁 Version 实例
@@ -631,11 +651,12 @@ src/main/java/com/lsla/lslanoe/
 │   │   │   ├── ChunkBoundaryDetector.java（public 契约，滚动哈希算法可替换）
 │   │   │   ├── VoteCounter.java         （package-private：计票）
 │   │   │   └── FileIdGenerator.java     （package-private：时间+路径编码的文件身份）
-│   │   └── chunkManager/                （Repo 的 chunk 机制管理层）
-│   │       ├── ChunkCacheInRAM.java     （缓存组件：表1+表2 内存镜像 / 刷新 / 快照 / 同步数据库）
+│   │   └── chunkManager/                （chunk 机制管理层）
+│   │       ├── ChunkEngine.java         （★ 全体 repo 共用：引用关系侧 + 文件系统侧
+│   │       │                              按 repoId 分区；路径的唯一持有处）
+│   │       ├── RepoChunkContext.java    （package-private：单个 repo 的分区）
 │   │       ├── ChunkCacheSnapshot.java  （record：缓存的不可变快照）
 │   │       ├── ChunkCacheInDB.java      （两张引用表的实际读写）
-│   │       ├── ChunkFileSys.java        （chunk 文件系统：路径的唯一持有者 + 增删 + 并发裁决）
 │   │       ├── ChunkNaming.java         （chunk 文件命名约定）
 │   │       └── FileRef.java             （chunk 引用关系的传递对象）
 │   ├── Persistence/
@@ -651,7 +672,8 @@ src/main/java/com/lsla/lslanoe/
 **包归属说明**：
 - 包结构按组件层级组织：`Repo` 在 `Domain.Repo`，`Version` 及其子组件在 `Domain.Repo.version`，Repo 的 chunk 机制子组件在 `Domain.Repo.chunkManager`。
 - `Version.restoreTo` 与 `initBackUp` 为 public —— 因为备份与还原由 `Repo` 直接调用 `Version` 完成，而非经由 `VersionEngine` 转发；隔离改由 `VersionEngine` 的 repoId 参数保证。
-- **`chunkManager` 包内组件的 public 面压到最小**：`ChunkCacheInRAM` 与 `ChunkFileSys` 是 `Repo` 的直接子组件，两者之间的引用关系（引用表组件、内存索引）是内部的。
+- **`chunkManager` 包内组件的 public 面压到最小**：`ChunkEngine` 是 `Repo` 直接接触的唯一入口，per-repo 的状态（路径、索引、引用表组件）收在 package-private 的 `RepoChunkContext` 里。
+- **`ChunkEngine` 是全体 repo 共用的**（与 `VersionEngine` 同构）：内部按 repoId 分槽，每个接口都以 repoId 为第一参数。`Repo` 在构造时把 chunk 仓库路径转交给它登记。
 
 ---
 

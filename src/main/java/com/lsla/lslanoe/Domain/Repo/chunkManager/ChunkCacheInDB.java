@@ -8,7 +8,7 @@ import java.util.Set;
 
 /* 组件释意 :
     chunk 引用关系表组件 .
-    它是 Repo 的实现子组件 , **只由 ChunkCacheInRAM 调用 , 不允许其他组件直接调用** .
+    它是 chunk 引擎的内部件 , **只由 ChunkEngine 调用 , 不允许其他组件直接调用** .
     它持久化 chunk 的两条引用关系 :
         表1  chunk_ref_version : 哪个版本需要这个 chunk . 这张表是"chunk 是否还有用"的唯一权威判据 .
         表2  chunk_ref_file    : 这个 chunk 属于哪个内部文件身份 . 这张表是内存缓存的权威来源 .
@@ -17,7 +17,7 @@ import java.util.Set;
     而"存活性"必须独立于"身份归属"才能作为无引用 chunk 的判据 .
     **它为何不直接由 Repo 调用** : 表的写入必须与内存缓存的刷新严格同步 ,
     若两者分属不同调用者 , 就可能出现"库已改而缓存未改"或反之的窗口 .
-    把它收进 ChunkCacheInRAM , 使两张表与内存缓存在同一处被统一维护 .
+    把它收进 ChunkEngine , 使两张表与内存缓存在同一处被统一维护 .
 */
 /* 持有的数据 :
     数据库连接来源 , 以及本组件所属的 Repo 的 id .
@@ -96,12 +96,12 @@ public final class ChunkCacheInDB {
         把某个 chunk 以"身份暂为空"的形式登记进表2 , 随后再把该 chunk 文件写入本 Repo 的 chunk 仓库 .
         身份留空是因为此时投票尚未完成 , 该 chunk 究竟归属哪个身份要等全部 chunk 切完才能判定 .
         空身份的行随后由 refreshIdentities 补上真正的身份 .
-        本方法的调用者是 ChunkCacheInRAM : 表2 的写入权限归它 ,
+        本方法的调用者是 ChunkEngine : 表2 的写入权限归它 ,
         File 与 Version 只在备份期间读缓存 , 不写引用关系 .
         原话 : "在chunkHash没有命中缓存的时候 , 那么就先将chunkHash写入(允许intnlFileId暂时为NULL) ,
                 然后将 chunk文件 加入 repo的chunk仓库 中" .
         **并发写入者的唯一性不由本方法保证** : 备份期间各 File 争抢同一块 chunk 的写盘权 ,
-        由 ChunkFileSys 内的并发缓存原子裁决 , 只有认领到者才写盘 .
+        由 ChunkEngine 内的并发缓存原子裁决 , 只有认领到者才写盘 .
         本方法只是把已写盘的 chunk 登记进表2 , 不参与那一裁决 .
     */
     public void writePendingFileChunk(String chunkHash) throws SQLException {
@@ -141,7 +141,7 @@ public final class ChunkCacheInDB {
         第三步对每个哈希判断它在**本 Repo 范围内**是否还存在表1 引用 ,
         若已不存在 , 说明该 chunk 再无任何版本需要 , 随之删除它在表2 中的行 .
         被其他版本共享的 chunk 其表2 行保持不动 , 这是跨版本去重能够成立的前提 .
-        物理 chunk 文件的删除不在本组件职责内 , 由 ChunkFileSys 依据表1 的存活集合另行执行 .
+        物理 chunk 文件的删除不在本组件职责内 , 由 ChunkEngine 依据表1 的存活集合另行执行 .
     */
     public void removeVersion(Long versionId) throws SQLException {
         throw new UnsupportedOperationException("级联清理实现待补");
