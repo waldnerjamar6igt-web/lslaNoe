@@ -6,8 +6,8 @@ import java.nio.file.Path;
 import java.util.Set;
 
 /* 组件释意 :
-    chunk 仓库 .
-    它是 Repo 的实现子组件 , 是"某一个 Repo 的 chunk 仓库"在内存中的对象化 :
+    chunk 文件仓库 .
+    它是 Repo 的实现子组件 , 是"某一个 Repo 的 chunk 仓库"在磁盘上的对象化 :
     一个 Repo 拥有自己的 chunk 仓库 , 该仓库是它的所有历史版本共享的 chunk 存放处 .
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     它只管 chunk 文件本身 , 不知道 Version , 不知道文件身份 , 不知道数据库 .
@@ -27,7 +27,7 @@ import java.util.Set;
        本方法只负责执行"给定集合的补集"这一机械动作 .
     5. 边界 : 不涉及文件身份 , 不涉及投票 , 不涉及数据库 .
 */
-public final class ChunkRepo {
+public final class ChunkFileRepository {
 
     /* 本 chunk 仓库的根目录 . */
     private final Path repoPath;
@@ -41,7 +41,7 @@ public final class ChunkRepo {
     /* 接口职责 :
         把"本 chunk 仓库归属于哪个 Repo"这件事固定下来 , 使本组件的所有操作天然限定在该 Repo 的作用域内 .
     */
-    public ChunkRepo(Path repoPath) {
+    public ChunkFileRepository(Path repoPath) {
         this.repoPath = repoPath;
     }
 
@@ -86,6 +86,22 @@ public final class ChunkRepo {
     */
     public void removeHeadlessChunks(Set<String> liveChunkHashes) throws IOException {
         throw new UnsupportedOperationException("无引用 chunk 清理实现待补");
+    }
+
+    /* 职责实现 :
+        删除一个指定的 chunk 文件 .
+    */
+    /* 接口释意 :
+        输入要删除的 chunk 的哈希 .
+    */
+    /* 接口职责 :
+        删除本 chunk 文件仓库中该哈希所对应的文件 .
+        供 ChunkRepository 在清理无头 chunk 时使用 :
+        一个 chunk 失去了全部版本引用 , 其表2 的行与磁盘上的文件都应随之消失 .
+        幂等 : 该文件本就不存在时 , 重复执行不产生额外影响 .
+    */
+    public void removeChunk(String chunkHash) throws IOException {
+        throw new UnsupportedOperationException("chunk 文件删除实现待补");
     }
 
     /* 职责实现 :

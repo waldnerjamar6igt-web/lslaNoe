@@ -2,9 +2,10 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
 import com.lsla.lslanoe.Domain.Persistence.Repository;
-import com.lsla.lslanoe.Domain.Repo.chunk.ChunkEngine;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepository;
 import com.lsla.lslanoe.Domain.Repo.version.Version;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 
 /* 组件释意
@@ -96,7 +97,7 @@ public class Repo {
 
     /* 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
        其内部持有切分器 / chunk 仓库 / 内存缓存 / 引用表组件 / 投票器 , 这些组件只服务于本 Repo . */
-    private final ChunkEngine chunkEngine;
+    private final ChunkRepository chunkRepository;
 
     /* 持久化抽象层 . 本 Repo 借它产生 version , 维护 version , 以及读写自身在数据库中的数据 . */
     private final Repository repository;
@@ -120,12 +121,12 @@ public class Repo {
         持久化抽象层的注入使本 Repo 能够自行读写自身及历史Version在数据库中的数据 ,
         从而实现 lazyLoad .
     */
-    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, ChunkEngine chunkEngine,
+    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, ChunkRepository chunkRepository,
             Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
-        this.chunkEngine = Objects.requireNonNull(chunkEngine, "chunkEngine");
+        this.chunkRepository = Objects.requireNonNull(chunkRepository, "chunkRepository");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
@@ -186,7 +187,7 @@ public class Repo {
            汇总结果交由 chunk 引擎统一落库 : 补齐各文件的 chunk 身份 ,
            登记 chunk 与本版本的引用 , 并使内存缓存与引用表对齐 . */
         try {
-            chunkEngine.refreshCache(summary.fileRefs(), summary.versionId());
+            chunkRepository.backUpCacheFresh(summary.fileRefs(), summary.versionId());
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException("缓存改写失败: repo " + repoId, e);
         }
@@ -277,10 +278,23 @@ public class Repo {
             输入要删除的版本 id .
         */
         /* 接口职责 :
-            经由 VersionEngine 删除该版本 , 并维护本 Repo 的 chunk 仓库 :
-            凡因此失去全部版本引用的 chunk , 其物理文件应被移除 .
+            删除一段历史 , 并维护本 Repo 的 chunk 仓库 .
+            第一步经由 VersionEngine 删除该版本的元信息记录 ,
+            并取回该版本曾占用的 chunk 哈希清单 ;
+            第二步把 versionId 交给本 Repo 的 chunk 引用关系管理组件 ,
+            清除表1 中命中该 versionId 的行 ;
+            第三步扫描并清除无头 chunk : 凡因此失去全部版本引用的 chunk ,
+            其表2 的行与磁盘上的 chunk 文件都应被移除 .
+            原话 : "chunkRepository的职责就是 删除 对应的chunk - version 列 ,
+                    并且顺便执行一次 扫描并且清除无头chunk" .
         */
-        throw new UnsupportedOperationException("版本删除实现待补");
+        List<String> removedChunkHashes = versionEngine.removeVersion(repoId, versionId);
+        try {
+            chunkRepository.removeCacheFresh(versionId);
+            chunkRepository.cleanHeadlessChunk();
+        } catch (java.sql.SQLException | java.io.IOException e) {
+            throw new IllegalStateException("chunk 引用清理失败: repo " + repoId, e);
+        }
     }
 
 

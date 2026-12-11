@@ -125,6 +125,21 @@ public interface Repository {
     void saveVersion(Version version);
 
     /* 职责实现 :
+        查询某个 version 引用到的全部 chunk 哈希 .
+    */
+    /* 接口释意 :
+        输入所属的 repoId 与 versionId .
+    */
+    /* 接口职责 :
+        读出该 version 在 chunk 引用关系表1 中所占的全部 chunk 哈希 ,
+        即"这个版本需要哪些 chunk" .
+        供版本删除动作使用 : 版本被删除后 , 它所占的那些 chunk 引用行即被清除 ,
+        而其中已无任何版本引用的 chunk 便成为无头 chunk , 需另行清理 .
+        本方法只查询 , 不做任何删除 .
+    */
+    List<String> listChunkHashesOfVersion(Long repoId, Long versionId);
+
+    /* 职责实现 :
         删除一个 version 在数据库中的记录 .
     */
     /* 接口释意 :

@@ -360,10 +360,12 @@ Repository ──────────┐          （DB 抽象层：被 Repo
 Repo ──────────────► repoImplChildComponent 包     （Repo 的实现子组件包）
   │                    │
   │                    ├─ ChunkRepo             per-Repo：备份库/<repoId>/chunks/
-  │                    ├─ ChunkCacheInRAM       per-Repo：chunkHash → intnlFileId 集合
-  │                    ├─ ChunkCacheInDB        per-Repo：两张引用表
-  │                    │    ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
-  │                    │    └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
+  │                    ├─ ChunkRepository       per-Repo：两张引用表的写入/删除 + 无头chunk清理
+  │                    │    ├─ ChunkCacheInRAM  chunkHash → intnlFileId 集合（表2的内存镜像）
+  │                    │    ├─ ChunkCacheInDB   两张引用表
+  │                    │    │    ├─ chunk_ref_version (repo_id, chunk_hash, version_id)
+  │                    │    │    └─ chunk_ref_file    (repo_id, chunk_hash, intnl_file_id)
+  │                    │    └─ ChunkFileRepository  chunk 文件的物理读写
   │                    ├─ Chunker               per-Repo：CDC 切分 + SHA-256
   │                    │    └─ ChunkBoundaryDetector  切点判定契约（算法可替换）
   │                    └─ IntnlFileIdVoter      per-Repo：投票定身份
@@ -447,6 +449,12 @@ repo.backUp()
 - **Version 的生命周期归 VersionEngine 管**：Version 的创建、懒加载、只读加载、卸载四类动作都由 `VersionEngine` 负责，`Repo` 不直接持有 `Version`，一律经由它取得。理由是 Version 的生命周期较长且阶段较多（未初始化 / 已加载可写 / 已加载只读），散落在 `Repo` 中不易看清。
 - **只读加载的用途**：还原与查看走 `loadReadOnlyVersion`，加载后的版本禁止一切写入，确保这些场合不会改动内存中的元信息，也不会把未预期的变更写回数据库。`Version` 自身的写入动作（`backUp` / `fill` / `markInitialized`）都会先检查自身状态，只读状态下调用将被拒绝。
 - **Repo 的职责收窄**：备份的内在过程全部下沉到 `Version.backUp()`，`Repo` 只负责"调用 Version 完成备份"以及维护本 Repo 仓库自身的状态。
+- **ChunkRepository 的权限划分**：它持有两张引用表的**写入与删除**权限 , 但**不持有 chunk 文件仓库的写权限** —— 新 chunk 的写入由各 `File` 在切分时自行完成（写盘与投票交织 , 必须同时进行）。它只在清理无头 chunk 时 , 才删除 chunk 文件仓库中已无版本引用的文件。
+- **ChunkRepository 的三个关键接口**：
+  - `backUpCacheFresh(fileRefs, versionId)` —— 接受 Version 备份产出的数据 , 更新缓存**并且进行数据库同步** : 补齐各文件的 chunk 身份 , 登记 chunk 与版本的引用 , 使内存缓存与表2 对齐。
+  - `removeCacheFresh(versionId)` —— 清除表1 中命中该 versionId 的行。
+  - `cleanHeadlessChunk()` —— 无参无返回 : 扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的即为无头 chunk , 清除其表2 的行与磁盘上的 chunk 文件。
+- **删除版本的完整流程**：`Repo.removeVersion` → `VersionEngine.removeVersion` （删元信息记录 , 取回该版本曾占用的 chunk 哈希） → `ChunkRepository.removeCacheFresh(versionId)` （清表1） → `ChunkRepository.cleanHeadlessChunk()` （清无头 chunk）。
 - **step 2.2 与 2.3 的分工（缓存刷新时机）**：各 `File.init()` 期间**只读内存缓存，不刷新它**。这是并发备份能够正确投票的前提 —— 若各文件在 `init()` 内各自刷新缓存，则一个文件刚登记的身份会立刻影响另一个文件的投票，投票结果将随线程调度而变。故缓存刷新被推迟到全部文件完成后，由 `Version` 统一完成。
 - **chunk 仓库的并发安全**：chunk 仓库的维护只增不减，且新 chunk 由 `claimPending` 原子认领，故各文件并行写入互不干扰：同一个新 chunk 被多个文件遇到时，只有认领到它的那个文件负责写盘，其余文件丢弃该块字节（去重）。
 - **投票阈值**：严格按原话 `count / chunkCount > 0.5`（大于，不是大于等于）。空文件（chunk 数为 0）走"新建身份"分支，内部身份取自身的 `fileId`。
@@ -528,10 +536,10 @@ src/main/java/com/lsla/lslanoe/
 │   │   ├── FolderStructure.java         （新：文件夹结构的内存投影）
 │   │   ├── VersionEngine.java           （新：Version 生命周期管理）
 │   │   └── repoImplChildComponent/      （Repo 的实现子组件包）
-│   │       ├── RepoChunkSupport.java    （新：public 门面，唯一对外入口）
-│   │       ├── Chunker.java             （新：package-private）
+│   │       ├── ChunkRepository.java      （新：两张引用表的写入/删除 + 无头chunk清理）
+│   │       ├── Chunker.java             （新：CDC 切分）
 │   │       ├── ChunkBoundaryDetector.java（新：public 契约，滚动哈希算法可替换）
-│   │       ├── ChunkRepo.java           （新：package-private）
+│   │       ├── ChunkFileRepository.java  （新：chunk 文件的物理读写）
 │   │       ├── ChunkCacheInRAM.java     （新：package-private）
 │   │       ├── ChunkCacheInDB.java      （新：package-private）
 │   │       └── IntnlFileIdVoter.java    （新：package-private）

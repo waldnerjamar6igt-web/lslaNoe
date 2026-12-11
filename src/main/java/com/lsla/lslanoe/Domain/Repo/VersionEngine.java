@@ -5,6 +5,7 @@ import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
 import com.lsla.lslanoe.Domain.Repo.version.Version;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 /* 组件释意 :
@@ -331,13 +332,25 @@ public class VersionEngine {
         输入所属的 repoId 与要删除的 versionId .
     */
     /* 接口职责 :
-        删除该 Version 在数据库中的记录 , 并清理它在 chunk 引用关系表中的引用 ,
-        随后结束其内存生命周期 .
-        删除一个 Version 后 , 该 repo 的 chunk 仓库需相应清理 : 凡因此失去全部版本引用的 chunk ,
-        其物理文件也应被移除 . 该清理动作由 Repo 借 chunk 引擎完成 .
+        删除该 Version 在数据库中的记录 , 并结束其内存生命周期 ,
+        并**返回**该版本曾占用的 chunk 哈希清单 .
+        原话 : "version被通过 versionEngine删除的时候 , 也应该传出 参数 versionId ,
+                参数被传入 .removeCacheFresh() 里面 , 这个接口就 进行 维护 chunkHash - versionId ,
+                也就是清除有对应的versionId的那些列" .
+        删除分两步 :
+        一 , 读出该 Version 在 chunk 引用关系表1 中所占的全部 chunk 哈希 ,
+            并从数据库中删除该 Version 的元信息记录 , 结束其内存生命周期 ;
+        二 , 把 versionId 与读出的 chunk 哈希清单交还给调用方 ,
+            由调用方交给它自己那个 repo 的 chunk 引用关系管理组件 ,
+            执行"清除表1 中命中该 versionId 的行"与"扫描并清除无头 chunk" .
+        **为何不由本组件直接清理 chunk 引用** : 本组件是全体 Repo 共用的 ,
+        而 chunk 引用关系表按 repoId 分区 , 每个 repo 各有一套 ;
+        本组件若要直接清理 , 就得先知道该 repo 的引用表管理组件 ,
+        那等于让一个共用组件持有 per-Repo 的部件 , 与"共用而不串味"的要求相悖 .
+        故本组件只负责版本自身 , 把 chunk 引用的清理交回给持有它的那个 repo .
         **隔离** : 只能删除属于该 repo 的 Version .
     */
-    public void removeVersion(Long repoId, Long versionId) {
+    public List<String> removeVersion(Long repoId, Long versionId) {
         throw new UnsupportedOperationException("Version 删除实现待补");
     }
 

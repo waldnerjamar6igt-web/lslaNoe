@@ -2,7 +2,7 @@ package com.lsla.lslanoe.Domain.Repo.version;
 
 import com.lsla.lslanoe.Domain.Repo.chunk.ChunkCacheInRAM;
 import com.lsla.lslanoe.Domain.Repo.chunk.ChunkNaming;
-import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkFileRepository;
 import com.lsla.lslanoe.Domain.Repo.chunk.Chunker;
 import com.lsla.lslanoe.Domain.Repo.chunk.IntnlFileIdVoter;
 
@@ -113,10 +113,10 @@ public class File {
     private final Chunker chunker;
 
     /* 本 Repo 的 chunk 仓库 . 本文件切出的新 chunk 写入其中 . */
-    private final ChunkRepo chunkRepo;
+    private final ChunkFileRepository chunkFileRepository;
 
     /* chunk 内存缓存 . 本文件在切分时**只读**它 , 用于投票 .
-       本文件**无权改写缓存** : 缓存的写入一律由 ChunkEngine 承担 . */
+       本文件**无权改写缓存** : 缓存的写入一律由 ChunkRepository 承担 . */
     private final ChunkCacheInRAM chunkCacheInRAM;
 
     /* 内部身份判定器 . 本文件在切分完毕后 , 由它依据票数判定应沿用哪个身份 . */
@@ -135,7 +135,7 @@ public class File {
     public File(Path relativePath, long size, Instant lastModifiedTime,
             Set<PosixFilePermission> permissions, String owner, String group,
             List<String> chunkHashList, Long fileId, Long versionId,
-            Chunker chunker, ChunkRepo chunkRepo,
+            Chunker chunker, ChunkFileRepository chunkFileRepository,
             ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter) {
         this.relativePath = Objects.requireNonNull(relativePath, "relativePath");
         this.size = size;
@@ -147,7 +147,7 @@ public class File {
         this.fileId = Objects.requireNonNull(fileId, "fileId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
         this.chunker = chunker;
-        this.chunkRepo = chunkRepo;
+        this.chunkFileRepository = chunkFileRepository;
         this.chunkCacheInRAM = chunkCacheInRAM;
         this.voter = voter;
     }
@@ -296,11 +296,11 @@ public class File {
         三 , 身份识别 : 产出本文件的内部身份 , 并置为初始化完成 .
         **本接口只读内存缓存 , 不改写它** : 投票所依据的必须是上一次备份留下的身份 ,
         若在此处改写 , 一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
-        缓存的改写由 ChunkEngine 在全部文件备份结束之后统一完成 .
+        缓存的改写由 ChunkRepository 在全部文件备份结束之后统一完成 .
         **本接口不写 chunk 与版本之间的引用 , 也不写 chunk 与身份的引用** :
-        那属于缓存与引用关系的维护 , 同样归 ChunkEngine 承担 .
+        那属于缓存与引用关系的维护 , 同样归 ChunkRepository 承担 .
         本接口的产出 ( 本文件的 chunk 哈希顺序表与内部身份 ) 交由调用方汇总 ,
-        由调用方转交 ChunkEngine 统一落库 .
+        由调用方转交 ChunkRepository 统一落库 .
     */
     void init(Path sourceFilePath) throws java.io.IOException {
         throw new UnsupportedOperationException("文件备份初始化实现待补");

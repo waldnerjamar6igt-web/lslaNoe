@@ -3,7 +3,7 @@ package com.lsla.lslanoe.Domain.Repo.version;
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
 import com.lsla.lslanoe.Domain.Repo.chunk.ChunkCacheInRAM;
 import com.lsla.lslanoe.Domain.Repo.chunk.FileRef;
-import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepo;
+import com.lsla.lslanoe.Domain.Repo.chunk.ChunkFileRepository;
 import com.lsla.lslanoe.Domain.Repo.chunk.Chunker;
 import com.lsla.lslanoe.Domain.Repo.chunk.IntnlFileIdVoter;
 
@@ -253,7 +253,7 @@ public class Version {
         本接口只可在**可写**状态下调用 ; 处于只读状态的版本调用本接口将被拒绝 .
         本接口只可在本版本尚未初始化时调用 , 重复调用视作无效 .
     */
-    BackUpSummary backUp(Path targetRootPath, Chunker chunker, ChunkRepo chunkRepo,
+    BackUpSummary backUp(Path targetRootPath, Chunker chunker, ChunkFileRepository chunkFileRepository,
             ChunkCacheInRAM chunkCacheInRAM, IntnlFileIdVoter voter)
             throws java.io.IOException {
         if (!isWritable()) {

@@ -33,7 +33,7 @@ import java.util.Set;
        凡因此失去全部引用的 chunk , 其表2 的行也被一并删除 . 详见 removeVersion 的接口职责 .
     4. 提供本 Repo 存活 chunk 的全集 ( 表1 去重 ) , 供物理清理使用 .
     5. 边界 : 不分配 id , 不触碰文件系统 , 不认识 Version , 不认识 Repo .
-    6. 边界 : 不负责物理 chunk 文件的删除 , 那是 ChunkRepo 的职责 . 本组件只维护"引用关系" .
+    6. 边界 : 不负责物理 chunk 文件的删除 , 那是 ChunkFileRepository 的职责 . 本组件只维护"引用关系" .
 */
 public final class ChunkCacheInDB {
 
@@ -130,11 +130,11 @@ public final class ChunkCacheInDB {
     */
     /* 接口职责 :
         第一步删掉表1 中命中该 versionId 的全部行 ;
-        第二步收集被删行的 chunk 哈希 ;
+        第二步收集被删行的 chunk 哈希 , 交还调用方 ;
         第三步对每个哈希判断它在**本 Repo 范围内**是否还存在表1 引用 ,
         若已不存在 , 说明该 chunk 再无任何版本需要 , 随之删除它在表2 中的行 .
         被其他版本共享的 chunk 其表2 行保持不动 , 这是跨版本去重能够成立的前提 .
-        物理 chunk 文件的删除不在本组件职责内 , 由 ChunkRepo 依据表1 的存活集合另行执行 .
+        物理 chunk 文件的删除不在本组件职责内 , 由 ChunkRepository 依据表1 的存活集合另行执行 .
     */
     public void removeVersion(Long versionId) throws SQLException {
         throw new UnsupportedOperationException("级联清理实现待补");

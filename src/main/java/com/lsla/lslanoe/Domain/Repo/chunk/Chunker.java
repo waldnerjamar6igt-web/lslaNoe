@@ -28,9 +28,9 @@ import java.util.List;
 */
 /* 职责和边界 :
     1. 读取一个文件的内容 , 切分为若干 chunk , 逐块计算内容哈希 , 产出"哈希顺序表 + 各块内容" .
-    2. 边界 : 不写 chunk 仓库 . 写盘是 ChunkRepo 的职责 .
+    2. 边界 : 不写 chunk 仓库 . 写盘是 ChunkFileRepository 的职责 .
     3. 边界 : 不分配任何 id , 不认识 Version , 不认识 Repo .
-    4. 边界 : 不做内容寻址去重的判断 . "这个 chunk 是否已经存在"是 ChunkRepo 的判断 .
+    4. 边界 : 不做内容寻址去重的判断 . "这个 chunk 是否已经存在"是 ChunkFileRepository 的判断 .
     5. 边界 : 不自己实现滚动哈希 . 如何判定切点由 ChunkBoundaryDetector 决定 ,
        本组件只使用其判定结果 .
     6. 边界 : 以回调方式交出每一块 , 不把全部块内容同时驻留内存 .
