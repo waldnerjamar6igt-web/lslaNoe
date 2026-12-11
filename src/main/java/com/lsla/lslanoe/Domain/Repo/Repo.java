@@ -2,7 +2,9 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
 import com.lsla.lslanoe.Domain.Persistence.Repository;
-import com.lsla.lslanoe.Domain.Repo.chunk.ChunkRepository;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkCacheInRAM;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkCacheSnapshot;
+import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkFileSys;
 import com.lsla.lslanoe.Domain.Repo.version.Version;
 import java.nio.file.Path;
 import java.util.List;
@@ -17,28 +19,32 @@ import java.util.Objects;
         即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 .
         原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
 
-    二 , 本 Repo 的 chunk 机制子组件 chunkRepository 的操控权限 .
-        即 ChunkRepository . 它是本 Repo 接触 chunk 机制的**唯一入口** ,
-        内部持有 chunk 仓库 / 内存缓存 / 引用表组件 , 这些组件只服务于本 Repo .
-        **它只管三件事** : 缓存的刷新 , chunk 文件仓库的维护 ,
-        以及在 Repo 实例化时从数据库加载缓存到内存 .
-        **它不管切分 , 也不管投票** : 二者是 File 自身的机制 .
-        依据 : "chunkRepository本质上只是管理缓存的刷新 , 维护chunk文件仓库 ,
-                并且在软件Repo完成实例化的同时从数据库加载缓存到内存 ,
-                并且在Version 备份 , 删除的时候 刷新缓存的组件 ,
-                其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" .
-        **本 Repo 持有 chunk 仓库的路径 , 但只读 , 且被禁止对之做任何操作** :
-        它不创建 , 不删除 , 不写入 , 不遍历 .
-        备份时写入新 chunk 的是各 File , 还原时读出 chunk 的是各 File ,
-        清理无头 chunk 的是 chunk 仓库组件 ;
-        本 Repo 只在构造与注入时把这条路径传给 Version , 之后便不再过问 .
-        依据 : "repo 和 version 其实都应该持有对于 chunk文件仓库路径 ,
-                只不过repo持有的chunk仓库路径 应该只对外开放读接口 ,
-                并且repo自身应该被禁止对chunk文件路径作任何操作" .
-        原话 : "在文件系统中其对应的chunk仓库的所有者" ;
-               "one repo's all version use one same chunkRepo" .
-        chunk 仓库组件是**唯一有权改写 chunk 缓存**的组件 : Version 与 File 只读缓存 ,
-        备份结束后由本 Repo 把汇总结果交给它统一落库 .
+    二 , 本 Repo 的 chunk 机制子组件 , 共两个 , 分工明确 :
+        一 , **ChunkCacheInRAM** : 持有 chunk 缓存 , 即 chunk 版本引用关系 ( chunkHash - versionId )
+            与 chunk 文件引用关系 ( chunkHash - intnlFileId ) .
+            它负责在 Repo 实例化时从数据库加载缓存 ,
+            在版本备份与版本删除后刷新缓存 , 并把内存中的缓存同步到数据库 .
+            **它的更新缓存的接口只由本 Repo 调用** :
+            原话 : "其更新缓存的接口 只应该被 repo调用" .
+            它还提供"当前时刻的缓存快照" , 供备份过程中的身份识别投票使用 .
+            依据 : "chunkCacheInRAM 持有的是 缓存 , 包括 chunk版本引用关系 chunkHash - versionId
+                    和 chunk与文件引用关系chunkHash-intnlFileId" .
+        二 , **ChunkFileSys** : 持有本 Repo 的 chunk 文件仓库路径 , 以及
+            一个"无畏并发同时新增写"的安全缓存 .
+            它是 chunk 文件的**唯一写入口** : 新增与删除 chunk 一律经由它 .
+            它也是并发去重的裁决点 : 备份期间多个 File 并发切出同一块时 ,
+            由它原子地判定该由谁写盘 .
+            依据 : "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限 ,
+                    并且 维护 一个高一致性 高并发 新增写 安全的 缓存 ,
+                    其职责就是 新增 和 删除 chunk必须调用他" ;
+                   "chunkFileSys 持有的数据是 仓库文件路径 和 一个 无畏并发同时新增写的缓存" .
+        **本 Repo 自身不持有 chunk 仓库路径 , 更不对 chunk 文件作任何操作** :
+        那条路径归 ChunkFileSys 独占 , 上层均不持有 .
+        依据 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" .
+        **本 Repo 是缓存改写的发起方** : 备份结束后 ,
+        本 Repo 把 Version 产出的汇总结果交给 ChunkCacheInRAM 统一落库 ;
+        版本删除后 , 本 Repo 把 versionId 交给它清理版本引用 .
+        Version 与 File 只读缓存 , 备份结束后由本 Repo 把汇总结果交给它统一落库 .
 
     三 , Version 生命周期管理组件 的操控权限 
         即 VersionEngine . Version 的创建 , 懒加载与卸载都由它负责 ,
@@ -85,15 +91,20 @@ import java.util.Objects;
     6. **本 Repo 是 chunk 缓存改写的发起方** : 备份结束后 ,
        本 Repo 把 Version 产出的汇总结果交给 chunk 仓库组件 , 由它统一落库 .
        Version 与 File 自身不改写缓存 .
-    7. **本 Repo 对 chunk 仓库的全部操作 , 一律经由 ChunkRepository 完成** ,
+    7. **本 Repo 对 chunk 仓库的全部操作 , 一律经由 ChunkFileSys 完成** ,
        不直接接触 chunk 文件仓库 , 不直接读写 chunk 引用表 .
-       原话 : "其对于 chunk文件仓库 没有写的权限" .
-    8. **本 Repo 持有 chunk 仓库的路径 , 但对它只读 , 且禁止任何操作** .
-       本 Repo 自身不创建 , 不删除 , 不写入 , 不遍历 chunk 文件 ;
-       那些动作分属各 File ( 写入 ) 与 chunk 仓库组件 ( 删除 ) .
+       原话 : "其对于 chunk文件仓库 没有写的权限" ;
+              "其职责就是 新增 和 删除 chunk必须调用他" .
+    8. **本 Repo 不持有 chunk 仓库的路径 , 也不对它作任何操作** .
+       那条路径归 ChunkFileSys 独占 ;
+       本 Repo 自身不创建 , 不删除 , 不写入 , 不遍历 chunk 文件 .
     9. **本 Repo 实例化的同时 , 其 chunk 缓存即被加载** :
        否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
-       该加载由 ChunkRepository 完成 , 本 Repo 只在构造时触发它 .
+       该加载由 ChunkCacheInRAM 完成 , 本 Repo 只在构造时触发它 .
+    10. **本 Repo 是缓存快照的取用者** :
+        备份开始前 , 本 Repo 向 ChunkCacheInRAM 取一次当前时刻的缓存快照 ,
+        把它交给 Version.initBackUp , 再由 Version 层层传给各 File 用于投票 .
+        快照一经取出便不再变化 , 故投票结果不受线程调度影响 .
 */
 
 
@@ -117,21 +128,15 @@ public class Repo {
     /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 . */
     private final RepoType repoType;
 
-    /* 本 Repo 的 chunk 仓库路径 . 即 备份库/<repoId>/chunks/ .
-       **本 Repo 只持有它 , 不对它作任何操作** :
-       备份时的写入由各 File 完成 , 还原时的读取由各 File 完成 ,
-       无头 chunk 的清理由 chunk 仓库组件完成 ;
-       本 Repo 对这条路径只有读取与转交之权 , 没有增删改之权 .
-       依据 : "repo 和 version 其实都应该持有对于 chunk文件仓库路径 ,
-               只不过repo持有的chunk仓库路径 应该只对外开放读接口 ,
-               并且repo自身应该被禁止对chunk文件路径作任何操作" .
-       本字段与 chunkRepository 内的同一路径是同一个 ,
-       后者是 chunk 仓库组件一侧的所有者 , 本字段是本 Repo 一侧的持有 . */
-    private final Path chunkRepoPath;
+    /* 本 Repo 的 chunk 缓存组件 . 它持有 chunk 的两条引用关系的内存镜像 ,
+       负责缓存的加载 , 刷新 , 与数据库同步 , 并提供缓存快照 .
+       **它的更新缓存的接口只由本 Repo 调用** . */
+    private final ChunkCacheInRAM chunkCacheInRAM;
 
-    /* 本 Repo 的 chunk 支撑门面 . 它是本 Repo 接触 chunk 机制的唯一入口 ,
-       负责缓存的加载与刷新 , 以及 chunk 文件仓库的维护 . */
-    private final ChunkRepository chunkRepository;
+    /* 本 Repo 的 chunk 文件系统组件 . 它独占本 Repo 的 chunk 仓库路径 ,
+       负责 chunk 文件的增删 , 并裁决并发写入 .
+       本 Repo 自身不接触 chunk 文件 , 一律经由它行事 . */
+    private final ChunkFileSys chunkFileSys;
 
     /* 持久化抽象层 . 本 Repo 借它读写自身在数据库中的数据 .
        它**不负责创建 Version** : Version 的创建必须经由 VersionEngine ,
@@ -150,25 +155,26 @@ public class Repo {
         构造一个 Repo 投影 , 指定其身份 , 目标路径 , chunk 支撑与持久化抽象层 .
     */
     /* 接口释意 :
-        输入 repoId , 目标本体路径 , chunk 支撑门面 , 持久化抽象层 , Version 生命周期管理组件 .
+        输入 repoId , 目标本体路径 , chunk 缓存组件 , chunk 文件系统组件 ,
+        持久化抽象层 , Version 生命周期管理组件 .
     */
     /* 接口职责 :
         把本 Repo 的身份与目标固定下来 . 目标形态由目标路径的实际形态推得 ,
         因为一个路径要么是目录要么是文件 , 不存在第三种情形 .
         持久化抽象层的注入使本 Repo 能够自行读写自身在数据库中的数据 .
-        **构造器不接收 chunk 仓库路径** : 该路径归 ChunkRepository 独占 ,
+        **构造器不接收 chunk 仓库路径** : 该路径归 ChunkFileSys 独占 ,
         本 Repo 无权自行指定它在磁盘上的位置 .
         **构造的同时触发本 Repo 的 chunk 缓存加载** :
         Repo 一旦被造出来 , 就应当立刻拥有本 Repo 的全部 chunk 身份 ,
         否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
         原话 : "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" .
     */
-    public Repo(Long repoId, Path targetPath, Path chunkRepoPath, ChunkRepository chunkRepository,
-            Repository repository, VersionEngine versionEngine) {
+    public Repo(Long repoId, Path targetPath, ChunkCacheInRAM chunkCacheInRAM,
+            ChunkFileSys chunkFileSys, Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
-        this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
-        this.chunkRepository = Objects.requireNonNull(chunkRepository, "chunkRepository");
+        this.chunkCacheInRAM = Objects.requireNonNull(chunkCacheInRAM, "chunkCacheInRAM");
+        this.chunkFileSys = Objects.requireNonNull(chunkFileSys, "chunkFileSys");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
@@ -177,7 +183,7 @@ public class Repo {
            加载失败即意味着本 Repo 处于不完整状态 , 故令构造直接失败 ,
            而不是造出一个"看似可用实则残缺"的实例 . */
         try {
-            chunkRepository.loadCacheFromDB();
+            chunkCacheInRAM.loadCacheFromDB();
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException("chunk 缓存加载失败: repo " + repoId, e);
         }
@@ -193,27 +199,6 @@ public class Repo {
 
     public RepoType getRepoType() {
         return repoType;
-    }
-
-    /* 职责实现 :
-        取得本 Repo 的 chunk 仓库路径 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 chunk 仓库路径 .
-    */
-    /* 接口职责 :
-        **这是一个纯粹的只读接口** : 它只告知 chunk 仓库在哪 ,
-        调用方据此自行前往读取 .
-        **本 Repo 自身禁止对这条路径作任何操作** :
-        它不创建 , 不删除 , 不写入 , 不遍历 .
-        备份时写入新 chunk 的是各 File , 还原时读出 chunk 的是各 File ,
-        清理无头 chunk 的是 chunk 仓库组件 ;
-        本 Repo 只在构造与注入时把它传给 Version , 之后便不再过问 .
-        依据 : "repo持有的chunk仓库路径 应该只对外开放读接口 ,
-                并且repo自身应该被禁止对chunk文件路径作任何操作" .
-    */
-    public Path getChunkRepoPath() {
-        return chunkRepoPath;
     }
 
     public boolean isAbnormal() {
@@ -241,12 +226,15 @@ public class Repo {
         /* 接口职责 :
             第一步经由 VersionEngine 在**数据库中**创建一个新的 Version ,
             预分配其 versionId , 该记录此时处于未初始化状态 ;
-            第二步**显式加载**该 Version , 取得其实例 ,
-            调用其 initBackUp 完成备份 :
+            第二步**显式加载**该 Version , 取得其实例 ;
+            第三步向 chunk 缓存组件取一次**当前时刻的缓存快照** ,
+            它反映的是上一次备份留下的身份分布 ,
+            整个备份期间不再变化 ;
+            第四步调用 Version 的 initBackUp , 把 chunk 文件系统组件与缓存快照一并传入 ,
             由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ,
             并产出本次备份的汇总结果 ;
-            第三步把汇总结果交给 chunk 仓库统一落库 , 并使内存缓存与引用表对齐 ;
-            第四步由 VersionEngine 卸载该 Version ,
+            第五步把汇总结果交给 chunk 缓存组件统一落库 , 并使内存缓存与引用表对齐 ;
+            第六步由 VersionEngine 卸载该 Version ,
             **卸载时把本次备份产生的数据持久化到数据库** , 使其成为本 Repo 的一个历史版本 .
             原话 : "versionEngine的generateVersion(RepoId) ... 其职责是 操作数据库 ,
                     在数据库中生成未初始化的Version , 完成versionId的预先分配 ;
@@ -268,18 +256,24 @@ public class Repo {
         if (version == null) {
             throw new IllegalStateException("版本加载失败: repo " + repoId + " , version " + versionId);
         }
+        /* 备份开始前 , 取一次当前时刻的缓存快照 .
+           快照反映的是上一次备份留下的身份分布 , 在整个备份期间保持不变 ,
+           故各 File 并发投票的结果不受线程调度影响 .
+           快照是 record , 不可变 , 可被各 File 并发只读 . */
+        ChunkCacheSnapshot cacheSnapshot = chunkCacheInRAM.snapshot();
         Version.BackUpSummary summary;
         try {
-            summary = version.initBackUp();
+            summary = version.initBackUp(chunkFileSys, cacheSnapshot);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("备份失败: repo " + repoId, e);
         }
         /* 备份完成后 , 由本 Repo 负责改写 chunk 缓存 :
            Version 与 File 只读缓存 , 不改写它 .
-           汇总结果交由 chunk 仓库统一落库 : 补齐各文件的 chunk 身份 ,
-           登记 chunk 与本版本的引用 , 并使内存缓存与引用表对齐 . */
+           汇总结果交由 chunk 缓存组件统一落库 : 补齐各文件的 chunk 身份 ,
+           登记 chunk 与本版本的引用 , 并使内存缓存与引用表对齐 .
+           **缓存的更新接口只由本 Repo 调用** . */
         try {
-            chunkRepository.backUpCacheFresh(summary.fileRefs(), summary.versionId());
+            chunkCacheInRAM.backUpCacheFresh(summary.fileRefs(), summary.versionId());
         } catch (java.sql.SQLException e) {
             throw new IllegalStateException("缓存改写失败: repo " + repoId, e);
         }
@@ -318,8 +312,8 @@ public class Repo {
         */
         /* 接口职责 :
             经由 VersionEngine 加载指定版本 , 取得其实例 ,
-            调用其 restoreTo 依据内存中的元信息与本 Repo 的 chunk 仓库将其还原到指定位置 ,
-            操作结束后必定卸载该版本 .
+            调用其 restoreTo 依据内存中的元信息与本 Repo 的 chunk 文件系统组件
+            将其还原到指定位置 , 操作结束后必定卸载该版本 .
             **本 Repo 不自行实现加载与卸载** , 那两项由 VersionEngine 承担 ;
             本 Repo 只决定何时加载 , 何时卸载 .
             **还原不需要另设"只读加载"这一路** :
@@ -337,7 +331,7 @@ public class Repo {
             if (version == null) {
                 throw new IllegalStateException("版本加载失败: " + versionId);
             }
-            version.restoreTo(resolveOutputRoot(path));
+            version.restoreTo(resolveOutputRoot(path), chunkFileSys);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("还原失败: version " + versionId, e);
         } finally {
@@ -384,18 +378,25 @@ public class Repo {
             删除一段历史 , 并维护本 Repo 的 chunk 仓库 .
             第一步经由 VersionEngine 删除该版本的元信息记录 ,
             并取回该版本曾占用的 chunk 哈希清单 ;
-            第二步把 versionId 交给本 Repo 的 chunk 引用关系管理组件 ,
+            第二步把 versionId 交给本 Repo 的 chunk 缓存组件 ,
             清除表1 中命中该 versionId 的行 ;
             第三步扫描并清除无头 chunk : 凡因此失去全部版本引用的 chunk ,
             其表2 的行与磁盘上的 chunk 文件都应被移除 .
             原话 : "chunkRepository的职责就是 删除 对应的chunk - version 列 ,
-                    并且顺便执行一次 扫描并且清除无头chunk" .
-            **本 Repo 不直接触碰 chunk 文件与引用表** , 这两步一律经由 ChunkRepository 完成 .
+                    并且顺便执行一次 扫描并且清除无头chunk" ;
+                   "其更新缓存的接口 只应该被 repo调用" .
+            **清理无头 chunk 需两个组件配合 , 单靠其一无法完成** :
+            缓存组件负责扫出哪些 chunk 已失去全部版本引用 , 并清掉它们在表2 中的行 ;
+            文件系统组件负责删除磁盘上对应的 chunk 文件 .
+            原话 : "其边界就是 清理无头chunk单靠其一个无法完成" ;
+                   "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限" .
+            **本 Repo 不直接触碰 chunk 文件与引用表** , 这几步一律经由上述两个组件完成 .
         */
         List<String> removedChunkHashes = versionEngine.removeVersion(repoId, versionId);
         try {
-            chunkRepository.removeCacheFresh(versionId);
-            chunkRepository.cleanHeadlessChunk();
+            chunkCacheInRAM.removeCacheFresh(versionId);
+            chunkCacheInRAM.cleanHeadlessChunk();
+            chunkFileSys.removeHeadlessChunks(chunkCacheInRAM.listLiveChunkHashes());
         } catch (java.sql.SQLException | java.io.IOException e) {
             throw new IllegalStateException("chunk 引用清理失败: repo " + repoId, e);
         }
