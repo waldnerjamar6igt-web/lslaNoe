@@ -6,6 +6,8 @@ import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 import com.lsla.lslanoe.Domain.Repo.Version;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -35,11 +37,30 @@ import java.util.Objects;
     由它们为 Version 提供协作 , 再由 Version 完成实际的业务动作 .
 */
 /* 影射的数据 :
-    一 , 自身的身份与目标 .
-        即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 .
-        原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
+    **本组件是"假持有"** :
+    它在内存中只持有极少的数据 , 却完整地影射了整个备份仓库 .
+    原话 : "这并不是说 repo每次实例化都相当于要将所有数据 实例化到对象内部 ,
+            其本质上是假持有 , 就是其内部不会持太多的数据 ,
+            其真正持有的数据 就是 所有的versionId引用 , 和 repoId , targetPath , generateTime" .
+    **它持有的 , 是"指向数据的引用" ; 它不持有的 , 是"数据本身"** :
+    各个 version 的元信息 , 文件结构 , 文件列表 , chunk 顺序表 , 身份标记 ,
+    全部留在数据库里 , 需要时按需读取 ;
+    本对象只在内存中留一把 id , 外加几条路径与时刻 .
+    这使它可以在内存中同时存在许多个 , 而不构成负担 .
 
-    二 , **本 Repo 的 chunk 管理器** .
+    一 , 自身的身份与目标 .
+        即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 ,
+        它是什么时候被创建的 .
+        原话 : "其真正持有的数据 就是 所有的versionId引用 , 和 repoId , targetPath , generateTime" ;
+               "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
+
+    二 , **各 version 的 id 引用** .
+        即本 repo 下有哪些历史版本 .
+        它是**假持有**的典型 : 持有的是 id , 不是 Version 实例 .
+        **它不是权威** : 备份成功后版本数会增加 , 而本对象不会自动知道自己多了哪一个 ;
+        权威始终在数据库 , 需要最新者时应当重新读取 .
+
+    三 , **本 Repo 的 chunk 管理器** .
         即 ChunkManager . 它是**每个 Repo 都有的一个组件对象** ,
         是一个非常底层的 , 与本 Repo 的 Version 深度定制的备份与还原机制
         深度耦合在一起的技术实现部件 .
@@ -67,7 +88,7 @@ import java.util.Objects;
         它也只暴露给本 Repo 使用 , 更新缓存的接口只由本 Repo 调用 .
         原话 : "其更新缓存的接口 只应该被 repo调用" .
 
-    三 , Version 生命周期管理组件 的操控权限 
+    四 , Version 生命周期管理组件 的操控权限 
         即 VersionEngine . Version 的创建 , 懒加载与卸载都由它负责 ,
         因为 Version 的生命周期较为复杂 , 集中到专门的组件里管理 , 比散落在本 Repo 中更清晰 .
         原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
@@ -75,7 +96,7 @@ import java.util.Objects;
                 这些内容不能直接交给Repo管理 , 应该 创建一个 子组件 VersionEngine 来进行管理" .
         本 Repo **不直接持有 Version** , 一律经由它取得 .
 
-    四 , 通往持久化数据的通道
+    五 , 通往持久化数据的通道
         即读写自身数据所依赖的持久化抽象层 .
         原话 : "实例化Repo可以读写 自身及自身的历史Version在数据库中的数据" .
 */
@@ -171,6 +192,9 @@ public class Repo {
     /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 . */
     private final RepoType repoType;
 
+    /* 本 Repo 的创建时刻 . 第一域查看 repo 具体信息要显示该字段 . */
+    private final Instant generateTime;
+
     /* 本 Repo 的 chunk 管理器 . 它是**每个 Repo 都有的一个组件对象** ,
        是一个非常底层的 , 与本 Repo 的 Version 深度定制的备份与还原机制
        深度耦合在一起的技术实现部件 .
@@ -190,6 +214,23 @@ public class Repo {
 
     /* 目标路径是否失效 . 为 true 时表明无法找到或无法访问 , 不可备份 . */
     boolean isAbnormal ;
+
+    /* 本 Repo 是否已被标记为待删除 . 这是"伪删除"的凭据 :
+       它先落在这个字段上 , 再由 repository 的写回动作扫描并真正清除全部数据 .
+       原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+               这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么其就会将整个repo的全部数据删除掉" */
+    private boolean isRemoved;
+
+    /* 本 Repo 名下全部 version 的 id 引用 . 这是**假持有** :
+       本对象持有的是 id 集合 , 而非 Version 实例 ;
+       它因此可以在内存中只占极小的空间 , 却完整地影射整个备份仓库 .
+       原话 : "其真实影射的数据几乎是空壳 , 影射的数据 是 各个版本的引用 versionId ,
+               和 repoId , targetPath , generateTime" ;
+              "这不是说 repo每次实例化都相当于要将所有数据 实例化到对象内部 ,
+               其本质上是假持有 , 就是其内部不会持太多的数据" .
+       **版本列表随备份而变** , 故它不是权威 , 只作一次读取的结果 ;
+       权威始终在数据库 . */
+    private final List<Long> versionIds;
 
     /* Version 生命周期管理组件 . 本 Repo 的 Version 由它创建 , 加载与卸载 .
        本 Repo 不直接持有 Version , 一律经由它取得 . */
@@ -216,10 +257,13 @@ public class Repo {
         否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
         原话 : "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" .
     */
-    public Repo(Long repoId, Path targetPath, ChunkManager chunkManager,
+    public Repo(Long repoId, Path targetPath, Instant generateTime, List<Long> versionIds,
+            ChunkManager chunkManager,
             Repository repository, VersionEngine versionEngine) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
+        this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
+        this.versionIds = versionIds == null ? List.of() : List.copyOf(versionIds);
         this.chunkManager = Objects.requireNonNull(chunkManager, "chunkManager");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
@@ -241,6 +285,10 @@ public class Repo {
 
     public Path getTargetPath() {
         return targetPath;
+    }
+
+    public Instant getGenerateTime() {
+        return generateTime;
     }
 
     public RepoType getRepoType() {
@@ -412,22 +460,105 @@ public class Repo {
         return path.resolve(name);
     }
 
-    public void removeSelf() {
+    /* 职责实现 :
+        实现Repo承诺的 删除 自身 , 彻底停止 对于影射的仓库的维护 , 并且删除Version数据的操作
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        删除本 Repo 的全部数据 , 使其不再被维护 .
+        它会触及数据库与文件系统 , 故可能抛出异常 .
+    */
+    public void removeSelf() throws java.sql.SQLException, java.io.IOException {
         /* 职责实现 :
             实现Repo承诺的 删除 自身 , 彻底停止 对于影射的仓库的维护 , 并且删除Version数据的操作
         */
-        /* 接口释意 :
-            无输入 .
-        */
         /* 接口职责 :
-            删除自身所持有的任何数据,包括文件系统中的chunk仓库 , 并且调用Version删除历史数据和自身 . 销毁自身 .
+            **本接口是"伪实现"** :
+            它不亲自去删除任何一行数据 , 而是先在自己身上打一个待删除的标记 ,
+            再由一次持久化写回 , 让持久化层扫描到这个标记 , 真正清除本 repo 的全部数据 .
+            原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+                    这个接口内部会扫描这个标记 , 如果 isRemoved=true ,
+                    那么其就会将整个repo的全部数据删除掉" .
+            **它不调用任何一个 Version** :
+            本对象对 version 是**假持有** —— 持有的是 versionId 集合 , 而非 Version 实例 ;
+            它若要逐个删除 , 就得先把每个 Version 加载进内存 , 那既昂贵 , 又违背"假持有"的设计 .
+            真正的级联清除 , 由持久化层依据 repoId 一次性完成 :
+            其全部 version 的元信息 , 其全部 chunk 引用关系 , 其全部自动备份设置 .
+            原话 : "repo.removeSelf()不需要调用任何version" .
+            **本接口只做两件事** :
+            一 , 在本对象上置下待删除标记 ;
+            二 , 触发一次持久化写回 , 让那个标记真正生效 .
+            **它不调用任何一个 Version** , 也不加载任何一个 Version :
+            本对象对 version 是假持有 , 它只有一把 versionId ;
+            真正的级联清除由持久化层依据 repoId 一次性完成 .
+            原话 : "repo.removeSelf()不需要调用任何version" ;
+                   "整个仓库的销毁 以来的是 将每个version进行销毁" ;
+                   "这是其 实现 几乎是 伪实现" .
+            **持久化层的级联清除 , 依次包括** :
+            一 , 该 repo 名下全部 version 的元信息记录 ;
+            二 , 该 repo 的全部 chunk 引用关系 ( 表1 与表2 ) ;
+            三 , 该 repo 的全部自动备份设置 ;
+            四 , 该 repo 自身的记录 .
+            **chunk 文件的物理删除不在其中** :
+            chunk 仓库路径归 chunk 管理器独占 , 文件的删除由它执行 ,
+            且必须在引用关系清除之后 , 才不会留下悬挂引用 .
             **销毁时必须一并关掉本 Repo 的 chunk 管理器** :
             它内部有一名常驻的窗口看门狗 , 若不一并关掉 ,
             那条调度线程会一直活着 , 既拖住 JVM 的退出 , 又徒然耗着资源 .
             即便如此 , 本 Repo 被销毁 , 其 chunk 机制也应当先回到空闲 :
             若此刻还开着一个窗口 , 先把它关掉 .
         */
-        throw new UnsupportedOperationException("Repo 移除实现待补");
+        /* 一 , 打标记 . 本对象自此进入待删除状态 . */
+        this.isRemoved = true;
+
+        /* 二 , 让本 Repo 的 chunk 机制先回到空闲 :
+           若此刻还开着一个备份窗口 , 先把它关掉 ;
+           并关掉看门狗 , 使它不再巡看 . */
+        chunkManager.closeWindow();
+        chunkManager.close();
+
+        /* 三 , 触发一次持久化写回 . 持久化层扫描到标记 , 便真正清除本 repo 的全部数据 :
+           其名下全部 version 的元信息 , 其全部自动备份设置 , 其自身的记录 ,
+           以及其全部 chunk 引用关系 ( 表1 与表2 ) .
+           **chunk 物理文件的删除由 chunk 管理器编排** :
+           它知道那条路径的唯一所在 , 且它把"先清引用 , 后删文件"的次序握在自己手里 ,
+           上层无从犯下顺序颠倒的错误 .
+           顺序反了会产生悬挂引用 —— 表里还指着某个 chunk , 文件却已被删 . */
+        repository.saveRepo(this);
+        chunkManager.removeWholeChunkRepo();
+    }
+
+    /* 职责实现 :
+        取得本 Repo 名下全部 version 的 id .
+    */
+    /* 接口释意 :
+        无输入 , 输出 versionId 列表的只读视图 .
+    */
+    /* 接口职责 :
+        供外部查知本 repo 下有哪些历史版本 .
+        **它是一份读取的结果 , 不是权威** :
+        备份成功后版本数会增加 , 但本对象不会自动知道自己多了哪一个 ;
+        权威始终在数据库 , 需要最新者时应当重新读取 .
+    */
+    public List<Long> getVersionIds() {
+        return Collections.unmodifiableList(versionIds);
+    }
+
+    /* 职责实现 :
+        暴露本 Repo 是否已被标记为待删除 .
+    */
+    /* 接口释意 :
+        无输入 , 输出是否已标记待删除 .
+    */
+    /* 接口职责 :
+        供外部与持久化层查知本 repo 是否已进入待删除状态 .
+        该标记在 removeSelf 被调用时置下 , 在真正的数据清除完成后 ,
+        持久化层会把这一行本身也一并删除 .
+    */
+    public boolean isRemoved() {
+        return isRemoved;
     }
 
     public void removeVersion(Long versionId){

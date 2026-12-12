@@ -47,7 +47,18 @@ import java.util.List;
     3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
     4. 不操作 chunk 引用关系表 — 那是 Repo 的子组件 ChunkManager 的职责 .
     5. 不负责系统日志 .
-    6. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
+    6. **本组件是"伪删除"的执行者** :
+       上层对象 ( Repo / Version ) 的删除接口 , 本身不删任何一行 ,
+       只在内存中打一个待删除标记 , 再由本组件的一次写回扫描该标记 ,
+       真正完成清除 .
+       原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+               这个接口内部会扫描这个标记 , 如果 isRemoved=true ,
+               那么其就会将整个repo的全部数据删除掉" ;
+              "version.removeSelf(); 的实现机制应该同理" .
+       **这样安排的好处** :
+       删除与随后的落库 , 落在同一次持久化往返里 ,
+       上层不必操心"标记打在哪一行 , 谁来扫它 , 扫到之后做什么" .
+    7. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
        Version 的创建必须经由 VersionEngine .
        原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
               version的创建必须通过versionEngine进行" .
@@ -197,19 +208,84 @@ public interface Repository {
         后者属于 chunk 管理器的职责 , 且必须先删表1 中该版本的行 ,
         再据此判断哪些 chunk 失去了全部版本引用 .
         本方法由 VersionEngine 在删除版本时调用 .
+        **本方法承载的是"伪删除"** :
+        真正的元信息清除 , 由一次写回动作 ( refreshVersion ) 扫描待删除标记后完成 ,
+        使删除与随后的落库 , 落在同一次持久化往返里 .
+        原话 : "version.removeSelf(); 的实现机制应该同理" .
     */
     void removeVersion(Long repoId, Long versionId);
 
     /* 职责实现 :
-        实现Repository承诺的 repo 的刷新一致性 .
+        把一个 repo 的当前状态写回数据库 , 并在其已被标记待删除时 , 真正清除其全部数据 .
     */
     /* 接口释意 :
         输入运行时 repo .
     */
     /* 接口职责 :
-        把该 repo 的当前状态 ( 包括其路径可达状态 ) 写回数据库 , 维持运行时与数据库一致 .
+        **本接口是"伪删除"的落笔处** :
+        Repo.removeSelf() 只在内存中打一个标记 , 再调用本接口 ;
+        本接口在写回标记之外 , 还要扫描该标记 ,
+        若其已被置上 , 便把该 repo 的**全部**数据一并清除 :
+        一 , 其名下全部 version 的元信息记录 ;
+        二 , 其全部 chunk 引用关系 ;
+        三 , 其全部自动备份设置 ;
+        四 , 其自身的记录 .
+        原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+                这个接口内部会扫描这个标记 , 如果 isRemoved=true ,
+                那么其就会将整个repo的全部数据删除掉" .
+        **清除 chunk 引用关系与删除 chunk 物理文件 , 须由 chunk 管理器完成** :
+        本组件不持有 chunk 仓库路径 , 也不认识 chunk .
+        故本接口负责数据库一侧 , 物理一侧由调用方另行安排 ;
+        两者必须**先引用后文件** , 否则会产生悬挂引用 .
+        **它同时承担 repo 的刷新一致性** :
+        把该 repo 的当前状态 ( 包括其路径可达状态 , 其 version 引用 ) 写回数据库 ,
+        维持运行时与数据库一致 .
+        它取代了旧的 refreshRepo —— 二者本就是同一个动作 ,
+        合并为一份 , 避免两份写回逻辑各自漂移 .
     */
-    void refreshRepo(Repo repo);
+    void saveRepo(Repo repo);
+
+    /* 职责实现 :
+        删除一个 repo 在数据库中的记录 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        把该 repo 的记录从数据库中移除 , 使其不再是一个被维护的仓库 .
+        **本方法只管 repo 自身的记录** :
+        其名下 version 的元信息 , 其 chunk 引用关系 , 其自动备份设置 ,
+        皆由 saveRepo 在扫描到待删除标记时一并清除 ;
+        其 chunk 物理文件 , 归 chunk 管理器所有 .
+        原话 : "整个repo的全部数据删除掉" .
+    */
+    void removeRepo(Long repoId);
+
+    /* 职责实现 :
+        读取一个 repo 是否已被标记为待删除 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        供持久化层自身的级联删除 , 以及外部的查询 ,
+        得知该 repo 是否已进入待删除状态 .
+        该标记是"伪删除"的凭据 : 它先落在行上 , 再由一次写回动作真正触发级联清除 .
+    */
+    boolean isRepoRemoved(Long repoId);
+
+    /* 职责实现 :
+        读取一个 version 是否已被标记为待删除 .
+    */
+    /* 接口释意 :
+        输入所属 repoId 与 versionId .
+    */
+    /* 接口职责 :
+        同 isRepoRemoved , 是"伪删除"的凭据 :
+        version 先把待删除标记写在行上 , 再由一次写回动作真正触发其元信息的清除 .
+        原话 : "version.removeSelf(); 的实现机制应该同理" .
+    */
+    boolean isVersionRemoved(Long repoId, Long versionId);
 
     /* 职责实现 :
         实现Repository承诺的 version 的刷新一致性 .
@@ -219,6 +295,12 @@ public interface Repository {
     */
     /* 接口职责 :
         把该 version 的当前内存状态写回数据库 .
+        **本方法同时是"销毁 version"的落笔处** :
+        若该 version 已被标记为待删除 , 本方法在写回标记之外 ,
+        还要把该 version 的元信息记录真正清除 , 使其不再是一个历史版本 .
+        原话 : "version.removeSelf(); 的实现机制应该同理" .
+        **它不负责 chunk 引用关系的清理** :
+        那属于 chunk 管理器的职责 .
     */
     void refreshVersion(Version version);
 

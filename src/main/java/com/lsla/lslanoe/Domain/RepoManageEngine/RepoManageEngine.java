@@ -108,7 +108,7 @@ public class RepoManageEngine {
         return repo.getRepoId();
     }
 
-    public void removeRepo(Long repoId) {
+    public void removeRepo(Long repoId) throws java.sql.SQLException, java.io.IOException {
         /* 职责实现 :
             销毁指定 repo 的实例 , 结束其生命周期 .
         */
@@ -118,6 +118,7 @@ public class RepoManageEngine {
         /* 接口职责 :
             调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
             删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
+            **删除会触及数据库与文件系统** , 故本接口声明抛出异常 .
         */
         Repo repo = repos.remove(repoId);
         if (repo == null) {

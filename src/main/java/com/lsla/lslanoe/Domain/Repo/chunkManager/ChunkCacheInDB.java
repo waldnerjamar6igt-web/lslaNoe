@@ -148,6 +148,26 @@ public final class ChunkCacheInDB {
     }
 
     /* 职责实现 :
+        清除本 Repo 名下的全部 chunk 引用关系 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        删除表1 与表2 中命中本 repoId 的**全部**行 .
+        **它用于整个 repo 被销毁的场合** :
+        那时该 repo 名下的全部 version 一并消失 ,
+        逐个版本去清引用既昂贵 , 又会产生"清了一半"的中间态 ;
+        整个仓库都没了 , "哪些 chunk 变成了无头"这个问题便不复存在 ,
+        引用关系一次清空即可 , 物理文件则由 ChunkManager 另行整体删除 .
+        原话 : "整个repo的全部数据删除掉" .
+        **它只清引用 , 不碰物理文件** : 那是 ChunkManager 的职责 .
+    */
+    public void removeAllRepoRefs() throws SQLException {
+        throw new UnsupportedOperationException("全量 chunk 引用清除实现待补");
+    }
+
+    /* 职责实现 :
         取得本 Repo 存活 chunk 的全集 .
     */
     /* 接口释意 :

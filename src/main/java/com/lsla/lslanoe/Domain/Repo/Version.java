@@ -170,6 +170,11 @@ public class Version {
        已初始化的版本可以被还原 , 但不可被重复备份 . */
     private VersionState state = VersionState.UNINITIALIZED;
 
+    /* 本版本是否已被标记为待删除 . 这是"伪删除"的凭据 :
+       它先落在这个字段上 , 再由 repository 的写回动作扫描并真正清除本版本的元信息 .
+       原话 : "version.removeSelf(); 的实现机制应该同理" . */
+    private boolean isRemoved;
+
     /* 职责实现 :
         构造一个空壳版本对象 . 用于"已分配 id 但尚未初始化"的场合 .
     */
@@ -526,24 +531,48 @@ public class Version {
     }
 
     /* 职责实现 :
-        删除自身, 即删除历史 . (在Repo调用下)
+        销毁本版本 , 使其不再是一个历史版本 . (在Repo调用下)
     */
     /* 接口释意 :
         无输入 .
     */
     /* 接口职责 :
-        清除本版本在内存中持有的元信息 , 并置为未初始化状态 .
+        **本接口是"伪实现"** :
+        它不亲自去删除任何一行数据 , 而是先在自己身上打一个待删除的标记 ,
+        再由一次持久化写回 , 让持久化层扫描到这个标记 , 真正清除本版本的元信息 .
+        原话 : "version.removeSelf(); 的实现机制应该同理" ;
+               "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+                这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么其就会将整个repo的全部数据删除掉" .
+        **它与 Repo.removeSelf 是同一个机制 , 只是粒度不同** :
+        Repo 的标记落在 repo 上 , 触发的是整个仓库的级联清除 ;
+        本版本的标记落在 version 上 , 触发的是本版本元信息的清除 .
         **本方法由 VersionEngine 在删除版本时调用** :
         Version 的生命周期归 VersionEngine 管 , 本类不自行决定自己的生死 .
-        本类同样**不自行从数据库中删除自己的记录** ,
-        那是持久化层的职责 ; 本方法只清内存 .
+        **它同样不自行从数据库中删除自己的记录** ,
+        那是持久化层的职责 ; 本方法只打标记 , 并清空内存中持有的元信息 .
         本版本在数据库中的记录与 chunk 引用关系的清理由 Repository 与 chunk 支撑门面另行完成 .
-        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markLoaded .
+        **本方法为 public , 但只能由 VersionEngine 调用** . 同 markInitialized .
     */
     public void removeSelf() {
+        this.isRemoved = true;
         this.folderStructure = null;
         this.files = List.of();
         this.initialized = false;
+    }
+
+    /* 职责实现 :
+        暴露本版本是否已被标记为待删除 .
+    */
+    /* 接口释意 :
+        无输入 , 输出是否已标记待删除 .
+    */
+    /* 接口职责 :
+        供外部与持久化层查知本版本是否已进入待删除状态 .
+        该标记在 removeSelf 被调用时置下 , 在真正的元信息清除完成后 ,
+        持久化层会把这一行本身也一并删除 .
+    */
+    public boolean isRemoved() {
+        return isRemoved;
     }
 
 }

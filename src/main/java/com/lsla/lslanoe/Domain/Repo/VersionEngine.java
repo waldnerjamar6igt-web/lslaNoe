@@ -403,7 +403,23 @@ public class VersionEngine {
         **隔离** : 只能删除属于该 repo 的 Version .
     */
     public List<String> removeVersion(Long repoId, Long versionId) {
-        throw new UnsupportedOperationException("Version 删除实现待补");
+        /* 一 , 取回该版本曾占用的 chunk 哈希清单 , 交还调用方 ,
+           由调用方交给它自己那个 repo 的 chunk 引用关系管理组件去清 . */
+        List<String> removedChunkHashes = repository.listChunkHashesOfVersion(repoId, versionId);
+
+        /* 二 , 令该版本自己打上待删除标记 , 并清空其在内存中持有的元信息 .
+           真正的元信息清除 , 由随后的持久化写回扫描该标记后完成 . */
+        Version version = getVersion(repoId);
+        if (version != null && versionId.equals(version.getVersionId())) {
+            version.removeSelf();
+            repository.refreshVersion(version);
+        } else {
+            /* 该版本当前未被加载 : 直接在数据库侧打标记并写回 . */
+            repository.removeVersion(repoId, versionId);
+        }
+
+        /* 三 , 交还清单 . */
+        return removedChunkHashes;
     }
 
 }
