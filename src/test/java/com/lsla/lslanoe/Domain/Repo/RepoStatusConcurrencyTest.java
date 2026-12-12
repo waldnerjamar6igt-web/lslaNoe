@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /* 组件释意 :
     RepoStatus 的并发一致性测试 .
@@ -82,8 +84,11 @@ class RepoStatusConcurrencyTest {
 
         @Override
         public Repository.RepoStatusState loadRepoStatus(Long repoId) {
-            return null;
+            return initial;
         }
+
+        /* 装载时的初始状态 . */
+        volatile Repository.RepoStatusState initial;
 
         /* 其余接口 , 本组测试一概不碰 . */
         @Override public Repo generateRepo(Path targetPath) { throw new UnsupportedOperationException(); }
@@ -117,7 +122,7 @@ class RepoStatusConcurrencyTest {
     void 并发维护时落库次数与检查次数一一对应() throws Exception {
         Path target = Files.createTempDirectory("repo-status-test");
         RecordingRepository repository = new RecordingRepository(20L);
-        RepoStatus status = new RepoStatus(1L, target, false, 0L, null, repository);
+        RepoStatus status = RepoStatus.load(1L, target, repository);
 
         int workers = 8;
         CountDownLatch start = new CountDownLatch(1);
@@ -144,6 +149,60 @@ class RepoStatusConcurrencyTest {
         }
 
         assertEquals(workers, repository.saveCount.get());
+    }
+
+    /* 职责实现 :
+        验证目标路径存在却读不了时 , 状态应报"异常" .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        对应原话 : "检查repo所影射的备份目标路径是否可以达到 ,
+                是否有权限对文件进行读取操作" .
+        **只查存在是不够的** :
+        一个目录可以存在 , 却对它没有读权限 ;
+        若此时报"正常" , 备份便会在扫描途中失败 ,
+        而状态却始终说正常 , 于是这个 repo 被反复备份 , 反复失败 , 却没人知道出了事 .
+        本项测试用 chmod 000 造出"存在但不可读"的路径 , 验证状态确实报异常 .
+        **它依赖测试进程不是 root** :
+        root 能读任何目录 , 那时这条测试便失去意义 .
+    */
+    @Test
+    void 存在但不可读的目标路径应报异常() throws Exception {
+        assumeFalse(isRootUser(), "root 能读任何目录 , 本项测试对 root 无意义");
+
+        Path target = Files.createTempDirectory("repo-status-unreadable");
+        Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("---------"));
+        try {
+            /* 前置断言 : 路径确实存在 , 却确实读不了 . */
+            assertTrue(Files.exists(target));
+            assertFalse(Files.isReadable(target));
+
+            RecordingRepository repository = new RecordingRepository(0L);
+            RepoStatus status = RepoStatus.load(1L, target, repository);
+
+            assertEquals(RepoStatusChange.BECAME_ABNORMAL, status.maintain());
+            assertTrue(status.isAbnormal());
+        } finally {
+            /* 先恢复权限 , 否则临时目录删不掉 . */
+            Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.deleteIfExists(target);
+        }
+    }
+
+    /* 职责实现 :
+        判断当前进程是不是 root .
+    */
+    /* 接口释意 :
+        无输入 , 输出当前进程是否以 root 身份运行 .
+    */
+    /* 接口职责 :
+        root 能读任何目录 , 故"不可读"这一状态造不出来 ,
+        那时相关测试必须跳过 , 而不是假装通过 .
+    */
+    private static boolean isRootUser() {
+        return "root".equals(System.getProperty("user.name"));
     }
 
     /* 组件释意 :
@@ -196,7 +255,7 @@ class RepoStatusConcurrencyTest {
     void 后写入的状态不会被较早的探测覆盖() throws Exception {
         Path target = Files.createTempDirectory("repo-status-test");
         BlockingRepository repository = new BlockingRepository();
-        RepoStatus status = new RepoStatus(1L, target, false, 0L, null, repository);
+        RepoStatus status = RepoStatus.load(1L, target, repository);
 
         /* 目标此刻是存在的 , 故第一次探测的结果是"正常" . */
         assertTrue(Files.exists(target));
@@ -248,14 +307,14 @@ class RepoStatusConcurrencyTest {
         Files.delete(target);
 
         RecordingRepository repository = new RecordingRepository(0L, true);
-        RepoStatus status = new RepoStatus(1L, target, false, 0L, null, repository);
+        RepoStatus status = RepoStatus.load(1L, target, repository);
 
         assertThrows(RuntimeException.class, () -> status.maintain());
 
         /* 落库没成功 , 内存就仍停在旧值"正常" . */
         assertFalse(status.isAbnormal());
-        /* 变更序号也不该推进 . */
-        assertEquals(0L, status.getRevision());
+        /* 一次落库都不该发生 . */
+        assertEquals(0, repository.saveCount.get());
     }
 
     /* 职责实现 :
@@ -273,7 +332,7 @@ class RepoStatusConcurrencyTest {
     void 自动维护者抢不到锁时让路() throws Exception {
         Path target = Files.createTempDirectory("repo-status-test");
         RecordingRepository repository = new RecordingRepository(300L);
-        RepoStatus status = new RepoStatus(1L, target, false, 0L, null, repository);
+        RepoStatus status = RepoStatus.load(1L, target, repository);
 
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
@@ -293,28 +352,6 @@ class RepoStatusConcurrencyTest {
 
         assertTrue(finished.await(10, TimeUnit.SECONDS));
         holder.join();
-    }
-
-    /* 职责实现 :
-        验证外部报告不可达时 , 走的是与探测同一条路 .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        一次备份因目标路径失效而失败 , 那一刻本身就是一次观察 ,
-        不必干等下一轮巡看 .
-    */
-    @Test
-    void 外部报告不可达会落到库里() throws Exception {
-        Path target = Files.createTempDirectory("repo-status-test");
-        RecordingRepository repository = new RecordingRepository(0L);
-        RepoStatus status = new RepoStatus(1L, target, false, 0L, null, repository);
-
-        assertEquals(RepoStatusChange.BECAME_ABNORMAL, status.reportUnreachable());
-        assertTrue(status.isAbnormal());
-        assertTrue(repository.last.abnormal());
-        assertEquals(1L, repository.saveCount.get());
     }
 
 }

@@ -72,16 +72,18 @@ import java.util.concurrent.locks.ReentrantLock;
 /* 拥有的状态 :
     一 , **路径可达性** .
         以 volatile 存放 , 故读取 ( isAbnormal ) 无需加锁 , 也不会读到半个值 .
-        它是本组件对外暴露的唯一业务状态 .
+        它是本组件对外暴露的**唯一**业务状态 .
     二 , **变更序号** .
         即 revision . 每落一次库 , 它自增 .
-        它有两个用处 :
-        一 , **识别陈旧写入** . 若将来这份状态行被多个进程 ,
-            或者被多个不共享锁的持有者写入 , 序号能让后写者认出"我这一笔比库里那笔旧" ;
-        二 , **供外部观察** . 序号不变 , 说明这次检查没有改变任何事实 .
+        它目前只作内部记账用 ;
+        但它也留了一条后路 : 若将来这份状态行被多个进程 ,
+        或者被多个不共享锁的持有者写入 , 序号能让后写者认出"我这一笔比库里那笔旧" .
     三 , **上次检查时刻** .
-        即 lastCheckedAt . 它是"这个 repo 多久没被查过" ,
-        排查自动维护是否还在跑时 , 首先要看的就是它 .
+        即 lastCheckedAt . 它随状态一同落库 ,
+        排查"自动维护还在不在跑"时 , 首先要看的就是库里这一列 .
+    **这三个都是内部状态 , 不对外开读取口** :
+    本组件的公开面只有三个动作 —— 装载 , 查状态 , 维护 ;
+    别的组件要看状态 , 走 isAbnormal ; 要它去看修订号 , 那是它不该关心的 .
 */
 /* 职责和边界 :
     1. **探测目标路径的可达性** , 并据此判定状态是否发生变化 .
@@ -107,6 +109,14 @@ import java.util.concurrent.locks.ReentrantLock;
        一把锁守一条不变量 , 这是本组件存在的全部纪律 .
     5. **本组件不持有 chunk 相关的一切 , 也不持有 Version** .
        它轻 , 是有意的 : 它要被频繁地读 , 也可能被频繁地写 .
+    6. **本组件的公开面刻意收得紧** :
+       只有"装载" , "查状态" , "排队维护" , "让路维护" 四件事 ,
+       外加一个静态装载入口 . 修订号 , 上次检查时刻这些 ,
+       都留在内部 , 不对外开读取口 .
+       理由 : 公开面每多一个 , 就多一份将来要维护的承诺 ;
+       而本组件被拆出来 , 本就是为了让"谁在写它"这件事清清楚楚 .
+       **一份不需要的公开接口 , 是拆分之后最容易长回来的地方** ,
+       故在它长出来之前 , 先把它剪掉 .
 */
 public class RepoStatus {
 
@@ -147,8 +157,8 @@ public class RepoStatus {
         原话 : "repository组件 是操作关系型数据库的抽象层" ;
                "并且在软件Repo完成实例化的同时从数据库加载缓存到内存" .
     */
-    public RepoStatus(Long repoId, Path targetPath, boolean abnormal, long revision,
-                      Instant lastCheckedAt, Repository repository) {
+    private RepoStatus(Long repoId, Path targetPath, boolean abnormal, long revision,
+                       Instant lastCheckedAt, Repository repository) {
         this.repoId = java.util.Objects.requireNonNull(repoId, "repoId");
         this.targetPath = java.util.Objects.requireNonNull(targetPath, "targetPath");
         this.repository = java.util.Objects.requireNonNull(repository, "repository");
@@ -186,19 +196,6 @@ public class RepoStatus {
     }
 
     /* 职责实现 :
-        取得本 repo 的 id .
-    */
-    /* 接口释意 :
-        无输入 , 输出 repoId .
-    */
-    /* 接口职责 :
-        供调用方与持久化层识别本状态行 .
-    */
-    public Long getRepoId() {
-        return repoId;
-    }
-
-    /* 职责实现 :
         查询当前的目标路径可达性 .
     */
     /* 接口释意 :
@@ -214,33 +211,6 @@ public class RepoStatus {
     */
     public boolean isAbnormal() {
         return abnormal;
-    }
-
-    /* 职责实现 :
-        取得当前的变更序号 .
-    */
-    /* 接口释意 :
-        无输入 , 输出变更序号 .
-    */
-    /* 接口职责 :
-        供外部观察这行状态被写过多少回 , 也供将来识别陈旧写入 .
-    */
-    public long getRevision() {
-        return revision;
-    }
-
-    /* 职责实现 :
-        取得上次检查的时刻 .
-    */
-    /* 接口释意 :
-        无输入 , 输出上次检查时刻 .
-    */
-    /* 接口职责 :
-        供外部判断这个 repo 多久没被查过 .
-        排查"自动维护还在不在跑"时 , 首先要看的就是它 .
-    */
-    public Instant getLastCheckedAt() {
-        return lastCheckedAt;
     }
 
     /* 职责实现 :
@@ -313,44 +283,29 @@ public class RepoStatus {
     }
 
     /* 职责实现 :
-        接受外部已观察到的"目标路径不可达" , 直接置为异常 .
-    */
-    /* 接口释意 :
-        无输入 , 输出本次状态变化 .
-    */
-    /* 接口职责 :
-        典型场合 : 一次备份因目标路径失效而失败 , 那一刻本身就是一次观察 ,
-        不必干等下一轮巡看 .
-        **它同样走那把锁 , 同样先落库后改内存** ,
-        故它与 maintain 之间不会互相覆盖 .
-        **它只报告不可达 , 不报告可达** :
-        判定"可达"需要一次真实探测 ,
-        任何人随手报一句"可达"都是不可靠的 ;
-        故"恢复"只能由 maintain / tryMaintain 的探测得出 .
-    */
-    public RepoStatusChange reportUnreachable() {
-        lock.lock();
-        try {
-            return applyAbnormal(true);
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    /* 职责实现 :
         探测目标路径 , 判定变化 , 并落库 . 调用者须已持锁 .
     */
+    /* 接口职责 :
+        **探测要问两件事 , 不是一件** :
+        一 , **它还在不在** ;
+        二 , **我们还能不能读它** .
+        原话 : "检查repo所影射的备份目标路径是否可以达到 ,
+                是否有权限对文件进行读取操作" .
+        **只查存在是不够的** :
+        一个目录可以存在 , 却对它没有读权限 ;
+        此时若报"正常" , 备份便会在扫描途中失败 ,
+        而状态却始终说正常 , 于是这个 repo 会被反复地备份 , 反复地失败 ,
+        却始终没人知道它出了事 .
+        故可读性必须一并纳入判定 .
+        **可读性用 Files.isReadable 判** :
+        对目录 , 它问的是"能不能列出其中内容" ; 对文件 , 它问的是"能不能读出其内容" ;
+        这正是备份真正要做的事 .
+    */
     private RepoStatusChange probeAndApply() {
-        boolean reachableNow = java.nio.file.Files.exists(targetPath);
+        boolean reachableNow = java.nio.file.Files.exists(targetPath)
+                && java.nio.file.Files.isReadable(targetPath);
         Instant checkedAt = Instant.now();
         return applyAbnormal(!reachableNow, checkedAt);
-    }
-
-    /* 职责实现 :
-        把"是否异常"这一判定落库 , 并在落库成功后才改动内存 . 调用者须已持锁 .
-    */
-    private RepoStatusChange applyAbnormal(boolean abnormalNow) {
-        return applyAbnormal(abnormalNow, Instant.now());
     }
 
     /* 职责实现 :
