@@ -39,12 +39,14 @@ import java.util.stream.Stream;
 /* 职责和边界 :
     1. 把一批 chunk 写入指定的 chunk 仓库 .
     2. 从指定的 chunk 仓库读回一个 chunk 的字节 .
-    3. 删除整个 chunk 仓库 .
-    4. 边界 : **不触碰数据库 , 不认识引用关系 , 不认识身份 , 不认识版本** .
-    5. 边界 : **不判断 chunk 是否该被删除** .
+    3. 列出仓库中有哪几个 chunk .
+    4. 删除仓库中的单个 chunk .
+    5. 删除整个 chunk 仓库 .
+    6. 边界 : **不触碰数据库 , 不认识引用关系 , 不认识身份 , 不认识版本** .
+    7. 边界 : **不判断 chunk 是否该被删除** .
        "哪些 chunk 已经无人需要"要问表1 , 那是数据库一侧的事 ;
        本类只管"把这个文件删掉" .
-    6. 边界 : **不保证批量操作的原子性** .
+    8. 边界 : **不保证批量操作的原子性** .
        一次要删很多文件 , 中途失败会留下删了一半的状态 ;
        彻底解决要靠上层把整批删除放进一个事务 , 那需要与 Mapper 协调 .
 */
@@ -60,10 +62,11 @@ public final class ChunkFiles {
         输入 chunk 仓库路径 , 以及"chunk 哈希 -> 该 chunk 的字节"的映射 .
     */
     /* 接口职责 :
-        **本方法是暂存区落地的那一步** :
-        备份期间新切出的 chunk 全部暂存在窗口里 ,
-        待全部文件备份完成 , 窗口被保存时 , 才由本方法真正写到磁盘上 ;
-        一次备份作废 , 磁盘上便分毫未动 .
+        **本方法把一批 chunk 写入 chunk 仓库** :
+        备份期间新切出的 chunk 由各 File 直接写入 ,
+        不再经由任何暂存区 ;
+        一次备份作废 , 磁盘上会留下已写入的 chunk 文件 ,
+        它们因事务回滚而没有引用 , 靠一次无头 chunk 扫描回收 .
         **写入前先建目录** : chunk 仓库可能尚不存在 .
         **先写临时文件 , 再原子改名** :
         直接写目标名 , 若中途断电 , 会留下一个半截的 chunk 文件 ,
@@ -79,7 +82,7 @@ public final class ChunkFiles {
                使读者要么看不到 , 要么看到完整的 .
         原子性 : **不涉及跨 chunk 的原子性** .
                本方法逐个文件写入 , 中途失败会留下"部分已写"的状态 ;
-               整批的原子性由上层 ( 窗口的提交) 承担 ,
+               整批的原子性由上层承担 ,
                它在全部文件都成功之后才去登记引用关系 .
                顺序很要紧 : **先文件 , 后引用** .
                若顺序反了 , 就会出现"引用已登记 , 文件却没写全"的悬挂状态 .
@@ -148,6 +151,59 @@ public final class ChunkFiles {
     public static byte[] readChunk(Path chunkRepoPath, String chunkHash) throws IOException {
         Path target = chunkRepoPath.resolve(ChunkNaming.chunkFileName(chunkHash));
         return Files.readAllBytes(target);
+    }
+
+    /* 职责实现 :
+        列出本 chunk 仓库中实际存在的全部 chunk 哈希 .
+    */
+    /* 接口释意 :
+        输入 chunk 仓库路径 , 输出其中全部 chunk 的哈希集合 .
+    */
+    /* 接口职责 :
+        为"清无头 chunk"提供判据的一侧 :
+        与 listLiveChunkHashes 相减 , 即得无主的 chunk .
+        **它列的是磁盘上的事实** , 不是内存镜像 ;
+        内存镜像只记着"成功备份过的 chunk" , 失败备份留下的文件它看不见 .
+        原话 : "cause chunkRepo's each chunk named chunkHash.chunk . it's easy to find and search.
+                which chunk in chunkRepo don't hit the chunkHashList get cleaned" .
+        **命名以 ChunkNaming 为准** : 文件名直接就是 chunkHash , 不带后缀 ,
+        故反解即得哈希本身 .
+        仓库目录不存在时 , 返回空集 .
+    */
+    /* 一致性 :
+        竞写 : **存在** . 列目录期间可能有备份在写入新 chunk ;
+               故列出的结果是一个时刻的快照 ,
+               据此作出的删除决定必须紧接着执行 .
+        原子性 : 单次查询是原子的 .
+    */
+    public static java.util.Set<String> listChunkHashes(Path chunkRepoPath) throws IOException {
+        throw new UnsupportedOperationException("chunk 仓库列举实现待补");
+    }
+
+    /* 职责实现 :
+        删除 chunk 仓库中的单个 chunk 文件 .
+    */
+    /* 接口释意 :
+        输入 chunk 仓库路径与 chunk 哈希 , 输出该文件此前是否存在 .
+    */
+    /* 接口职责 :
+        **它只管物理文件 , 不管引用关系** :
+        删除引用关系是数据库一侧的事 , 必须**先做** ;
+        顺序反了 , 就会留下"表里还指着 , 文件却没了"的悬挂引用 .
+        **在逐 chunk 清理的循环里绝不可用 deleteWholeRepo** :
+        后者会把整个 chunk 仓库删光 ,
+        而那一次清理要清的只是其中无主的那几块 .
+        文件不存在时 , 返回 false , 不报错 .
+    */
+    /* 一致性 :
+        竞写 : **存在** . 若此刻正有备份在写入同一个 chunk ,
+               那个文件会被一并删掉 .
+               故调用方必须保证此刻没有活跃的备份 ,
+               并保证"先清引用 , 后删文件" .
+        原子性 : 单个文件删除是原子的 .
+    */
+    public static boolean deleteOne(Path chunkRepoPath, String chunkHash) throws IOException {
+        throw new UnsupportedOperationException("chunk 文件删除实现待补");
     }
 
     /* 职责实现 :
