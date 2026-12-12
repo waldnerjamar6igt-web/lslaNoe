@@ -344,7 +344,7 @@ public interface Mapper extends ChunkRefs {
         **次序很要紧** : 不先清表1 , 无头 chunk 的判定就会读到尚未清除的行 ,
         把该删的 chunk 判成"还有人要" .
         **它取代了旧的四个方法** :
-        loadVersion / saveVersion / unLoadVersion / refreshVersion ;
+        装载 / 落库 / 卸载 / 刷新一致性 ;
         "写回"与"收尾"本就是一件事 , 不必分成两个动作 .
         原话 : "versionEngine这个组件没有存在的必要 ,
                 我认为在最新的设计和我们的一致性讨论下 ,

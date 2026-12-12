@@ -6,7 +6,7 @@ import java.util.List;
     单个文件对 chunk 的引用结果 .
     它承载"某个文件用到了哪些 chunk , 它归属哪个内部身份"这一事实 .
     它被放在 common/chunk 包 , 是因为它描述的是 chunk 的引用关系 , 而非 Version 自身的固有物 :
-    Version 产出它 , Repo 消费它 , 两者之间的传递物 .
+    Version 产出它 , 备份方消费它 , 两者之间的传递物 .
     放在 common 包同时避开了 version 与 chunk 两包互相依赖所成的环 ,
     原先那个 chunkManager 包已随该组件一同解散 .
 */
