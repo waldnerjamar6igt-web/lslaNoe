@@ -170,7 +170,8 @@ public final class ChunkWindowWatchdog {
         才能保证"销毁"与"保存"不撞车 ;
         看门狗若自己去动窗口 , 就可能与持有者同时操作 , 反而制造了竞写 .
         原话 : "它不直接触碰窗口 : 它只负责'到点了没有'这一判断 ,
-                真正的销毁交由 ChunkManager 执行 , 因为只有 ChunkManager 才是窗口的持有者" .
+                真正的销毁交由 ChunkManager 执行 , 因为只有 ChunkManager 才是窗口的持有者" ;
+               该组件现已解散 , 窗口的持有者是 Repo , 故销毁动作交回 Repo 执行 .
     */
     /* 一致性 :
         竞写 : **存在** . 巡看与持有者的关窗可能撞上 ,

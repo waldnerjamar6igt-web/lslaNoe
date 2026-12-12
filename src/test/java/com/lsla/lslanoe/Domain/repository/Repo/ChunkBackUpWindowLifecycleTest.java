@@ -28,9 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
            "chunkManager应该有设计 如果 window长时间未被关闭 ,
             那么其应该主动将 window销毁 , 以防止内存泄漏问题" .
 */
-/* 组件释意 :
-    一个只实现窗口相关接口的映射器 .
-*/
 /* 职责和边界 :
     本组测试只关心窗口的生命周期 , 不触碰真实的引用表 ;
     故给它一个空壳 , 使 Repo 得以构造出来 .

@@ -49,8 +49,9 @@ import java.util.concurrent.ConcurrentHashMap;
             以及新产生备份都直接 交给 Version 自己处理" ;
            "Version是 对应的repo里面versionId对应的 版本 的 所有数据 ... 的全部所有者" .
     **Repo 自身不执行业务动作 , 它只负责发起 , 协调 , 与边界** :
-    它持有 Version 的生命周期管理组件与 chunk 管理组件 ,
-    由它们为 Version 提供协作 , 再由 Version 完成实际的业务动作 .
+    它为 Version 提供协作 —— 具体说是**备份窗口** ,
+    再由 Version 完成实际的业务动作 ;
+    而 Version 实例的装载与卸载 , 经由持久化层完成 .
 
     **它现在直接持有备份窗口 , 不再经由什么"chunk 管理器"** :
     原设计里 , 有一个专门的 chunk 管理器持有并监控窗口的生命周期 ,
@@ -154,9 +155,16 @@ import java.util.concurrent.ConcurrentHashMap;
         排查"自动维护还在不在跑"时 , 首先要看的就是库里那一列 .
     四 , **当前打开的窗口** . 开窗时置入 , 窗口被保存或被关闭时清空 .
         它是"备份正在占用缓存"这一事实的载体 .
-    五 , 另有一项由懒加载机制产生的过程状态 : 当前是否正持有已加载的 Version .
-        该状态由 VersionEngine 维护 , 它不是对外暴露的业务状态 ,
-        只用于保证"一个操作结束后一定卸载" .
+    五 , **本对象自身不再持有任何"是否正持有 Version"的过程状态** .
+        原先的懒加载机制需要一个常驻组件去记着谁持有了哪个 Version ,
+        那个组件解散之后 , 该状态随之消失 ;
+        "一个操作结束后一定卸载"这一保证 ,
+        改由本对象自身的**操作内局部持有**来达成 :
+        备份与还原各自是一次完整的调用 ,
+        在这一次调用之内取用 , 出来即卸 , 不会跨越调用边界 .
+        原话 : "version实例 的生命周期 由 mapper进行负责即可" ;
+               "只有在需要的时候才将其实例化 对其进行操作 ,
+                操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
 */
 /* 职责和边界 :
     对于目标路径进行备份操作 , 备份产生并且维护Version . 维护自身(不可新创建自身但可以删除) .
@@ -334,10 +342,11 @@ public class Repo {
     /* 上次检查时刻 . */
     private volatile Instant lastCheckedAt;
 
-    /* 持久化抽象层 . 本 Repo 借它读写自身在数据库中的数据 .
-       它**不负责创建 Version** : Version 的创建必须经由 VersionEngine ,
-       因为 Version 的生命周期由 VersionEngine 统一管理 ,
-       而持久化层只是操作数据的抽象工具 , 不该越过 VersionEngine 去造出 Version . */
+    /* 持久化抽象层 . 本 Repo 借它读写自身与自身历史 Version 在数据库中的数据 ,
+       并经由它完成 Version 实例的装载与卸载 .
+       它**不持有任何运行时状态** : 它只是一个数据通道 ,
+       Version 实例的创建 , 装载 , 卸载都由它按需完成 ,
+       本 Repo 只决定何时去要 , 何时交还 . */
     private final Mapper mapper;
 
     /* 本 Repo 是否已被标记为待删除 . 这是"伪删除"的凭据 :
@@ -374,7 +383,7 @@ public class Repo {
     */
     /* 接口释意 :
         输入 repoId , 目标本体路径 , 本 Repo 的 chunk 仓库路径 ,
-        本 Repo 的 versionId 引用 , 持久化抽象层 , Version 生命周期管理组件 .
+        本 Repo 的 versionId 引用 , 本 Repo 的初始状态 , 持久化抽象层 .
     */
     /* 接口职责 :
         把本 Repo 的身份与目标固定下来 . 目标形态由目标路径的实际形态推得 ,
@@ -496,7 +505,7 @@ public class Repo {
             无输入 . Version 由本 Repo 自行产生 , 不向外部暴露 .
         */
         /* 接口职责 :
-            第一步经由 VersionEngine 在**数据库中**创建一个新的 Version ,
+            第一步经由 Mapper 在**数据库中**创建一个新的 Version ,
             预分配其 versionId , 该记录此时处于未初始化状态 ;
             第二步**显式加载**该 Version , 取得其实例 ;
             第三步**开一个窗口** ,
@@ -507,7 +516,7 @@ public class Repo {
             由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ;
             第五步由本 Repo 把窗口**保存** ,
             即令窗口中暂存的一切原子地落到 chunk 仓库与两张引用表 , 随即将窗口销毁 ;
-            第六步由 VersionEngine 卸载该 Version ,
+            第六步由 Mapper 卸载该 Version ,
             **卸载时把本次备份产生的数据持久化到数据库** , 使其成为本 Repo 的一个历史版本 .
             原话 : "versionEngine的generateVersion(repoId) ... 其职责是 操作数据库 ,
                     在数据库中生成未初始化的Version , 完成versionId的预先分配 ;
@@ -521,7 +530,7 @@ public class Repo {
             initBackUp 自身**不写数据库 , 也不写 chunk 仓库** , 它只在内存中完成初始化 ,
             并把新 chunk 与新身份**暂存进窗口** , 产出待刷新的缓存数据 .
             本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
-            本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 VersionEngine 取得 .
+            本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 Mapper 取得 .
             本接口只读自身 targetPath , 只写本 Repo 的 chunk 仓库 .
             **备份出错时 , 窗口必须被销毁** :
             否则本 Repo 的 chunk 机制将永远被占着 , 下一次备份再也开不了窗 .
@@ -781,7 +790,7 @@ public class Repo {
         以保证"最后走完的人留下的是最后一次探测的事实" .
         用户手动触发走的就是这条路 , 他要一个确切的答案 , 值得等这一等 .
         **它与"抢不到就让路"的那一路并存** :
-        自动维护者用的是 tryMaintainStatus , 检查正在进行时它立即让路 ,
+        自动维护者用的是 tryMaintainSelfStatus , 检查正在进行时它立即让路 ,
         绝不排队 ; 用户手动触发用的是本接口 , 宁可等 .
         两条路落在同一把锁上 , 故二者之间不会互相覆盖 .
     */
@@ -877,10 +886,11 @@ public class Repo {
         输入要还原的版本 id 与还原输出位置 .
     */
     /* 接口职责 :
-        经由 VersionEngine 加载指定版本 , 取得其实例 ,
-        调用其 restoreTo 依据内存中的元信息与本 Repo 的 chunk 文件系统组件
-        将其还原到指定位置 , 操作结束后必定卸载该版本 .
-        **本 Repo 不自行实现加载与卸载** , 那两项由 VersionEngine 承担 ;
+        经由 Mapper 加载指定版本 , 取得其实例 ,
+        调用其 restoreTo 依据内存中的元信息 ,
+        并以本 Repo 的 chunk 仓库路径为参数 , 将其还原到指定位置 ,
+        操作结束后必定卸载该版本 .
+        **本 Repo 不自行实现加载与卸载** , 那两项由 Mapper 承担 ;
         本 Repo 只决定何时加载 , 何时卸载 .
         **还原不需要另设"只读加载"这一路** :
         一个版本一旦完成备份 , 其元信息便不再变化 ;
@@ -1063,9 +1073,10 @@ public class Repo {
         原话 : "chunkRepository的职责就是 删除 对应的chunk - version 列 ,
                 并且顺便执行一次 扫描并且清除无头chunk" .
 
-        **清无头 chunk 之所以需要两个组件配合 , 单靠其一无法完成** :
-        缓存侧负责扫出哪些 chunk 已失去全部版本引用 , 并清掉它们在表2 中的行 ,
+        **清无头 chunk 之所以需要两处配合 , 单靠其一无法完成** :
+        数据侧负责扫出哪些 chunk 已失去全部版本引用 , 并清掉它们在表2 中的行 ,
         文件系统侧负责删除磁盘上对应的 chunk 文件 .
+        前者经由 Mapper 的 ChunkRefs 契约完成 , 后者经由静态工具 ChunkFiles 完成 .
         原话 : "其边界就是 清理无头chunk单靠其一个无法完成" ;
                "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限" .
         **本 Repo 不直接触碰 chunk 文件与引用表** , 这几步一律经由静态工具与持久化层完成 ;

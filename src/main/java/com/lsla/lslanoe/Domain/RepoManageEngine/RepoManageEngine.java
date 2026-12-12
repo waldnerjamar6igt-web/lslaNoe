@@ -114,7 +114,7 @@ public class RepoManageEngine {
             输入要守护的备份目标本体路径 .
         */
         /* 接口职责 :
-            经由 Repository 分配 repoId 并建立相应的存储结构 , 构造 Repo 实例 ,
+            经由 Mapper 分配 repoId 并建立相应的存储结构 , 构造 Repo 实例 ,
             登记到内存实例表 , 并返回该 repoId .
         */
         Repo repo = mapper.generateRepo(targetPath);

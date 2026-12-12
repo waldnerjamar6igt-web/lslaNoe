@@ -3,7 +3,7 @@ package com.lsla.lslanoe.Domain.repository.Version.Enum;
 /* 组件释意 :
     Version 的状态 .
     它描述的是"一个 Version 处于什么阶段 , 以及允许对它做什么" .
-    Version 的生命周期由 VersionEngine 管理 , 而 VersionEngine 在装载与卸载之间 ,
+    Version 的生命周期由 Mapper 管理 , 而 Mapper 在装载与卸载之间 ,
     需要确切知道手里的 Version 处于何种状态 , 才能决定放行哪些操作 .
     原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
             包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载" .
@@ -31,12 +31,12 @@ package com.lsla.lslanoe.Domain.repository.Version.Enum;
        INITIALIZED   : 已完成备份 , 持有还原所需的全部元信息 .
                        此时它可以被还原 , 但**不可被重复备份** .
     2. 边界 : 不含任何行为 . 对状态的检查与迁移由 Version 自身完成 ,
-       对状态的使用由 VersionEngine 完成 .
+       对状态的使用由持有该 Version 实例的一方完成 , 而实例由 Mapper 装载 .
 */
 /* 一致性 :
     **本枚举只是两个取值 , 它自身没有竞写问题** .
-    它所描述的那个阶段 , 是在 VersionEngine 的持有记录里变更的 ,
-    而那份记录以 repoId 为键 , 各 repo 各自独立 ,
+    它所描述的那个阶段 , 是在某个 Version 实例上变更的 ,
+    而实例的装载以 repoId 为键 , 各 repo 各自独立 ,
     故一个 repo 的状态迁移不会牵动另一个 .
 */
 

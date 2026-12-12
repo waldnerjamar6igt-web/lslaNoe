@@ -197,8 +197,9 @@ public interface Mapper extends ChunkRefs {
         **原先这里还装配着一个 VersionEngine** ,
         但那个组件已解散 —— Version 的生命周期本组件自己就管 ,
         无需另装一个 .
-        **chunk 仓库路径不由本组件交给 Repo 持有** :
-        它归 Repo 独占 , 本组件只是转交 .
+        **chunk 仓库路径由本组件转交 , 但不归本组件持有** :
+        它归 Repo 独占 , 本组件只是把那条路径告诉 Repo ,
+        此后一切读写都由 Repo 以参数形式发起 .
         原话 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" .
         原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
         将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;

@@ -73,19 +73,21 @@ import java.util.Set;
     边界 :
     1. **本类的调用者是 Version** . 本类作为 Version 的子组件 , 被 Version 调用 .
     2. 本类持有对 chunk 的引用 , 输出时依 chunk 哈希顺序表从 chunk 仓库读出内容并写出 .
-       **chunk 仓库归 ChunkManager 独占** , 本类只是经由它行事 ,
+       **chunk 仓库路径由调用方以参数传入** , 本类只是经由静态工具 ChunkFiles 行事 ,
        自身不留存该路径 , 也不知道 chunk 仓库在磁盘上的位置 .
+       原话 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" ;
+              "如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
     3. 本类的输出能力不依赖 Version 的文件夹结构是否已经输出 .
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
-    4. 本类不认识 Repo . 备份所需的 chunk 部件经由备份会话借入 ,
-       会话则由 Version 在备份期间转交 .
+    4. 本类不认识 Repo . 备份所需的 chunk 部件经由备份窗口借入 ,
+       窗口则由 Version 在备份期间转交 .
     5. **本类不持有真正的 chunk 缓存** , 只在 initBackUp() 执行期间经窗口读入**缓存快照**用于投票 .
        原话 : "file ... 其本质上不应该 持有 真正的缓存 ,
                只有在其执行备份期间(切片,新增chunk入库,身份识别投票) 期间其短暂的 读入 cache" .
        这既出于职责边界 , 也出于正确性 : 若各文件在 initBackUp() 内各自改写缓存 ,
        则一个文件刚登记的身份会影响另一个文件的投票 , 投票结果将随线程调度而变 .
        故投票所依据的始终是窗口打开时的那份身份快照 ,
-       而真正的刷新被推迟到全部文件 initBackUp 结束之后 , 由 ChunkManager 统一完成 .
+       而真正的刷新被推迟到全部文件 initBackUp 结束之后 , 由 Repo 统一完成 .
        **快照是不可变的 , 故可被各 File 并发只读** , 投票结果不受线程调度影响 .
     6. **本类不持有任何跨备份存活的去重凭据** . 判断"某块是否本次新出现"并裁决"由谁写盘" ,
        一律经由临时借入的窗口完成 :
@@ -97,7 +99,7 @@ import java.util.Set;
               "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
        原话 : "并且维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" ;
        该局部临时缓存在新设计中由窗口承担 , 它随本次备份存在 , 而非跨备份存活 .
-    7. 本类不分配版本 id . 版本 id 由 Repository 分配 , 经 Version 传入 .
+    7. 本类不分配版本 id . 版本 id 由 Mapper 分配 , 经 Version 传入 .
     8. **本类不自行删除与销毁** . 其生命周期完全与 Version 绑定 ,
        随 Version 的卸载或删除一并结束 .
        原话 : "file 不进行自身的删除和销毁 , 其生命周期完全和version进行绑定" .
@@ -185,7 +187,7 @@ public class File {
 
     /* 该文件所属的 Repo 的 id . 它与 versionId 同类 , 二者共同标定本文件的归属 .
        备份期间 , 本文件经由窗口与 chunk 机制打交道 ;
-       窗口是本 repo 专属的 , 故本文件无须持有一个自己的 chunk 管理器 .
+       窗口是本 repo 专属的 , 故本文件无须持有一个自己的 chunk 仓库访问器 .
        原话 : "每个Repo只能和管理维护 自身的 chunk仓库 ,
                无法察觉其他repo的chunk仓库" . */
     private final Long repoId;
@@ -537,14 +539,14 @@ public class File {
         把本文件输出到指定的路径下 .
     */
     /* 接口释意 :
-        输入目标路径 , 该路径应当是可达的 , 以及本 Repo 的 chunk 管理器 .
+        输入目标路径 , 该路径应当是可达的 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
         依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
         写出到目标路径 , 并恢复本文件在备份时刻的原文件属性 .
         本接口**不依赖 Version 的文件夹结构** , 只管输出到给定的可达路径下 .
-        **chunk 仓库路径不在本类的掌握之中** : 它归 ChunkManager 独占 ,
-        本类只是经由该组件把 chunk 字节读出来 .
+        **chunk 仓库路径不在本类的掌握之中** : 它以参数形式临时传入 ,
+        本类只是经由静态工具 ChunkFiles 把 chunk 字节读出来 .
     */
     public void outPutFileToPath(Path path, Path chunkRepoPath)
             throws java.io.IOException {
@@ -562,7 +564,7 @@ public class File {
         把本文件输出到指定目录结构下的它自己的位置 .
     */
     /* 接口释意 :
-        输入该版本文件夹结构的输出根目录 , 以及本 Repo 的 chunk 管理器 .
+        输入该版本文件夹结构的输出根目录 , 以及本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
         依本文件记录的相对路径 , 在给定的文件夹结构下定位到它自己的位置并输出 .
@@ -586,12 +588,12 @@ public class File {
         读出本文件的完整内容 .
     */
     /* 接口释意 :
-        输入本 Repo 的 chunk 管理器 .
+        输入本 Repo 的 chunk 仓库路径 .
     */
     /* 接口职责 :
         依本文件记录的 chunk 哈希顺序表 , 从 chunk 仓库逐个读出 chunk 并依序拼接 ,
         交予输出动作 .
-        读取由 ChunkManager 执行 : 本类不掌握 chunk 仓库路径 ,
+        读取由静态工具 ChunkFiles 执行 : 本类不掌握 chunk 仓库路径 ,
         只把"该读哪一块"的要求交给它 .
     */
     private byte[] readContent(Path chunkRepoPath) throws java.io.IOException {
