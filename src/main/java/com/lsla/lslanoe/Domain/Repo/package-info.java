@@ -19,13 +19,19 @@
         一 , **VersionEngine** —— Version 的生命周期管理组件 .
             Version 的创建 , 加载 , 卸载 , 由它统一驱动 .
             它是本语义空间内 , 唯一知道"有哪些 Version 存在"的地方 .
-        二 , **Enum/** —— 本语义空间用到的枚举 : 版本状态 , 目标路径可达状态的三态 .
-        三 , **BackupPathUnreachableException** —— 备份目标路径不可达异常 .
-        四 , **version/** —— Version 的内部结构子包 .
+        二 , **RepoStatus** —— Repo 的"目标路径是否可达"这一状态的独立载体 .
+            它连同自己那把锁 , 一并从 Repo 中拆了出来 ,
+            因为这个状态会被多个来源反复写入 , 需要自己守住自己那条不变量 .
+            原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+                    因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+                    竞争写入下 的一致性问题" .
+        三 , **Enum/** —— 本语义空间用到的枚举 : 版本状态 , 目标路径可达状态的三态 .
+        四 , **BackupPathUnreachableException** —— 备份目标路径不可达异常 .
+        五 , **version/** —— Version 的内部结构子包 .
             FolderStructure 与 File 承载"一个版本的全貌" ,
             ChunkBoundaryDetector , VoteCounter , FileIdGenerator 是 File 自身的机制 .
             它们是 Version 的内部零件 , 不属于本语义空间的主干 .
-        五 , **chunkManager/** —— Repo 的 chunk 机制管理层 .
+        六 , **chunkManager/** —— Repo 的 chunk 机制管理层 .
             ChunkManager 独占本 repo 的 chunk 文件仓库 , 版本 chunk 引用表 ,
             与 file 历史身份快速识别缓存 , 并对其拥有绝对掌控权 .
 

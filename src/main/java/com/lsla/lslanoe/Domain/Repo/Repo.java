@@ -96,12 +96,27 @@ import java.util.Objects;
                 这些内容不能直接交给Repo管理 , 应该 创建一个 子组件 VersionEngine 来进行管理" .
         本 Repo **不直接持有 Version** , 一律经由它取得 .
 
-    五 , 通往持久化数据的通道
+    五 , **路径可达状态的载体** .
+        即 RepoStatus . 它**已经从本 Repo 内部拆了出去** ,
+        理由 : 这个状态会被多个来源反复写入 , 需要自己守住自己那条不变量 ,
+        拆出去之后 , 它的锁便不会牵连备份与还原 .
+        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+                因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+                竞争写入下 的一致性问题" .
+
+    六 , 通往持久化数据的通道
         即读写自身数据所依赖的持久化抽象层 .
         原话 : "实例化Repo可以读写 自身及自身的历史Version在数据库中的数据" .
 */
 /* 拥有的状态 :
-    isAbnormal : 如果为 true , 则表明 Repo的要备份的目标路径失效了 (无法找到或者无法访问) , 如果为 false 则表明目标路径可以访问 , 可以正常备份 .
+    **本 Repo 不再持有路径可达状态** :
+    那个布尔量 ( isAbnormal ) 已经连同它的那把锁 ,
+    一并搬进了独立的 RepoStatus 组件 .
+    原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+            因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+            竞争写入下 的一致性问题" .
+    **本 Repo 只持有 RepoStatus 的引用** ,
+    它自己不存副本 , 故不存在"两处各说各话"的可能 .
 
     另有一项由懒加载机制产生的过程状态 : 当前是否正持有已加载的 Version . 该状态由 VersionEngine 维护 ,
     它不是对外暴露的业务状态 , 只用于保证"一个操作结束后一定卸载" .
@@ -212,8 +227,13 @@ public class Repo {
        而持久化层只是操作数据的抽象工具 , 不该越过 VersionEngine 去造出 Version . */
     private final Repository repository;
 
-    /* 目标路径是否失效 . 为 true 时表明无法找到或无法访问 , 不可备份 . */
-    boolean isAbnormal ;
+    /* 本 Repo 的路径可达状态 . 它**已经不在本对象内部** ,
+       而由一个独立的 RepoStatus 组件持有 ;
+       本 Repo 只是持有它的引用 , 并把"备份前先看它一眼"这件事交代清楚 .
+       原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+               因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+               竞争写入下 的一致性问题" . */
+    private final RepoStatus status;
 
     /* 本 Repo 是否已被标记为待删除 . 这是"伪删除"的凭据 :
        它先落在这个字段上 , 再由 repository 的写回动作扫描并真正清除全部数据 .
@@ -259,7 +279,7 @@ public class Repo {
     */
     public Repo(Long repoId, Path targetPath, Instant generateTime, List<Long> versionIds,
             ChunkManager chunkManager,
-            Repository repository, VersionEngine versionEngine) {
+            Repository repository, VersionEngine versionEngine, RepoStatus status) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
@@ -267,6 +287,7 @@ public class Repo {
         this.chunkManager = Objects.requireNonNull(chunkManager, "chunkManager");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versionEngine = Objects.requireNonNull(versionEngine, "versionEngine");
+        this.status = Objects.requireNonNull(status, "status");
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
         /* 本 Repo 既然已经造出来 , 就必须立刻拥有本 Repo 的全部 chunk 身份 ,
            否则随后的备份无从投票 , 随后的还原也无从判断 chunk 是否还存在 .
@@ -295,8 +316,19 @@ public class Repo {
         return repoType;
     }
 
+    /* 职责实现 :
+        查询本 Repo 的目标路径当前是否已失效 .
+    */
+    /* 接口释意 :
+        无输入 , 输出目标路径当前是否已失效 .
+    */
+    /* 接口职责 :
+        转交 RepoStatus 的回答 . 本 Repo 自身不再持有这个布尔量 ,
+        故不存在"内存里的 Repo 说正常 , 而状态组件说异常"的分裂 .
+        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象" .
+    */
     public boolean isAbnormal() {
-        return isAbnormal;
+        return status.isAbnormal();
     }
 
     public void backUp() {
@@ -304,7 +336,7 @@ public class Repo {
             当Repo处于 isAbnormal状态下 , 不可以进行此操作
 
         */
-        if (isAbnormal) {
+        if (status.isAbnormal()) {
             throw new IllegalStateException("repo 处于异常状态 , 不可备份: " + repoId);
         }
         if (!java.nio.file.Files.exists(targetPath)) {
@@ -388,25 +420,32 @@ public class Repo {
         versionEngine.unLoadVersion(repoId);
     }
 
-    public RepoStatusChange maintainSelfStatus(){
-        /* 职责实现 :
-            实现Repo组件承诺的维护自身状态 .
-        */
-        /* 接口释意 :
-            1. 检查repo所影射的备份目标路径是否可以达到,是否有权限对文件进行读取操作
-        */
-        /* 接口职责 :
-            检查目标路径当前是否可达 , 并据此转换自身的异常状态 ,
-            返回本次检查所发生的状态变化 . 三种结果 : 未发生变化 , 由正常变为异常 , 由异常变为正常 .
-        */
-
-        boolean reachableNow = java.nio.file.Files.exists(targetPath);
-        boolean abnormalNow = !reachableNow;
-        if (abnormalNow == isAbnormal) {
-            return RepoStatusChange.UNCHANGED;
-        }
-        isAbnormal = abnormalNow;
-        return abnormalNow ? RepoStatusChange.BECAME_ABNORMAL : RepoStatusChange.RECOVERED_NORMAL;
+    /* 职责实现 :
+        实现Repo组件承诺的 维护自身状态 .
+    */
+    /* 接口释意 :
+        检查 repo 所影射的备份目标路径是否可以达到 , 是否有权限对文件进行读取操作 .
+    */
+    /* 接口职责 :
+        检查目标路径当前是否可达 , 并据此转换自身的异常状态 ,
+        返回本次检查所发生的状态变化 . 三种结果 : 未发生变化 , 由正常变为异常 , 由异常变为正常 .
+        **本接口已把"状态"这件事整个交了出去** :
+        真正的探测 , 判定 , 落库 , 全在 RepoStatus 内部完成 ,
+        本 Repo 只是转交 .
+        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+                因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+                竞争写入下 的一致性问题" .
+        **本接口采用"排队"语义** :
+        若自动维护者此刻正在检查 , 本调用**等待**它做完 , 然后自己再探测一次 ,
+        以保证"最后走完的人留下的是最后一次探测的事实" .
+        用户手动触发走的就是这条路 , 他要一个确切的答案 , 值得等这一等 .
+        **它与"抢不到就让路"的那一路并存** :
+        自动维护者用的是 tryMaintain , 检查正在进行时它立即让路 ,
+        绝不排队 ; 用户手动触发用的是本接口 , 宁可等 .
+        两条路落在同一把锁上 , 故二者之间不会互相覆盖 .
+    */
+    public RepoStatusChange maintainSelfStatus() {
+        return status.maintain();
     }
 
     public void restoreVersionTo(Long versionId , Path path) {

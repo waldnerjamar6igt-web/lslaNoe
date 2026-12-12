@@ -58,7 +58,17 @@ import java.util.List;
        **这样安排的好处** :
        删除与随后的落库 , 落在同一次持久化往返里 ,
        上层不必操心"标记打在哪一行 , 谁来扫它 , 扫到之后做什么" .
-    7. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
+    7. **本组件把 repo 的元数据与它的状态分作两行** :
+       一 , repo 的元数据行 ( targetPath , generateTime , versionIds ) ;
+       二 , repo 的状态行 ( 是否异常 , 变更序号 , 上次检查时刻 ) .
+       之所以分行 , 是因为二者是**两条不同的不变量** ,
+       各有自己的触发时机 ; 若共处一行 , 两次写回就会互相覆盖 ,
+       后写的那一次把前一次顺手抹掉 .
+       状态行只由 RepoStatus 写 , 元数据行只由 Repo 写 .
+       原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+               因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+               竞争写入下 的一致性问题" .
+    8. **本组件只是操作数据的抽象工具 , 不负责创建 Version** :
        Version 的创建必须经由 VersionEngine .
        原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
               version的创建必须通过versionEngine进行" .
@@ -246,6 +256,39 @@ public interface Repository {
     void saveRepo(Repo repo);
 
     /* 职责实现 :
+        把一个 repo 的路径可达状态写回数据库 .
+    */
+    /* 接口释意 :
+        输入运行时 repo 状态 .
+    */
+    /* 接口职责 :
+        写回 RepoStatus 所持有的那一行 .
+        **该行独立于 repo 的元数据行 , 单独成行** :
+        "保存 repo 元数据"与"更新路径状态"是**两条不同的不变量** ,
+        各有自己的触发时机 ;
+        若二者共处一行 , 两次写回就会互相覆盖 , 后写的那次把前一次顺手抹掉 ,
+        这就是丢失更新 .
+        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
+                因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
+                竞争写入下 的一致性问题" .
+        **该行只由 RepoStatus 写** , 别的组件连碰都不碰 ,
+        于是这一行上的并发问题 , 收敛在 RepoStatus 内部一把锁里 .
+    */
+    void saveRepoStatus(RepoStatusState state);
+
+    /* 职责实现 :
+        读出一个 repo 的路径可达状态 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        供 Repo 在实例化时 , 把该 repo 的初始状态喂给 RepoStatus .
+        该 repo 从未检查过时 , 返回 null .
+    */
+    RepoStatusState loadRepoStatus(Long repoId);
+
+    /* 职责实现 :
         删除一个 repo 在数据库中的记录 .
     */
     /* 接口释意 :
@@ -355,6 +398,30 @@ public interface Repository {
     */
     record AutoBackupState(Long repoId, java.time.Duration interval,
                            java.time.Instant lastBackupTime, java.time.Instant nextBackupTime) {
+    }
+
+    /* 组件释意 :
+        一个 repo 的路径可达状态 , 在数据库中对应的那一行 .
+        它**单独成行** , 不与 repo 的元数据混在一处 ,
+        理由见 saveRepoStatus .
+    */
+    /* 影射的数据 :
+        1. repoId : 所属 repo , 亦是本行的主键 .
+        2. abnormal : 目标路径当前是否已失效 .
+        3. revision : 变更序号 , 每落一次库自增 . 用于识别陈旧写入 .
+        4. lastCheckedAt : 上次检查时刻 .
+    */
+    /* 拥有的状态 :
+        无 . 这是一个不可变的行 .
+    */
+    /* 职责和边界 :
+        1. 只承载 RepoStatus 所需的状态字段 .
+        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) ,
+           那些归 saveRepo .
+        3. 边界 : 不含 chunk 相关字段 , 不含 Version 相关字段 .
+    */
+    record RepoStatusState(Long repoId, boolean abnormal, long revision,
+                           java.time.Instant lastCheckedAt) {
     }
 
 }
