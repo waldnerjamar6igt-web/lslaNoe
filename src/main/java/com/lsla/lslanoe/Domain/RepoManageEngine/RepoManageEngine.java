@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.RepoManageEngine;
 
-import com.lsla.lslanoe.Domain.Persistence.Repository;
-import com.lsla.lslanoe.Domain.Repo.Repo;
+import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.Repo.Repo;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -28,10 +28,24 @@ import java.util.List;
     3. 本组件不持有 chunk 机制的任何部件 , chunk 相关组件只属于 Repo .
     4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
 */
+/* 一致性 :
+    **本组件管的是 Repo 实例的生死 , 它面对的竞写主要有两类** :
+    一 , **两个来源同时创建同一个 repo** :
+        创建要分配 repoId , 这一步由 Mapper 内部的唯一约束保证 ;
+        本组件的实例表以 repoId 为键 , 重复的创建只会覆盖同一项 , 无害 .
+    二 , **删除与备份 / 还原撞上** :
+        removeRepo 取出实例并从表里移除 , 随即调用该实例的 removeSelf ;
+        若此刻有一次备份正在进行 , 二者会同时动同一个 repo 的 chunk 仓库 ;
+        真正把两者隔开的 , 是 Repo 内部那把锁 ——
+        本组件只负责"把实例从表里摘掉" , 动作本身由 Repo 裁决 .
+    三 , **本组件自身不做任何加锁** :
+        它的实例表是并发表 , 故"取实例"与"移除实例"是原子的 ;
+        但"取出之后做什么" , 不归它管 .
+*/
 public class RepoManageEngine {
 
     /* 持久化抽象层 . 本引擎的一切持久化动作都经由它 . */
-    private final Repository repository;
+    private final Mapper mapper;
 
     /* 以 repoId 为索引的 Repo 实例表 . */
     private final java.util.Map<Long, Repo> repos = new java.util.concurrent.ConcurrentHashMap<>();
@@ -40,13 +54,13 @@ public class RepoManageEngine {
         构造一个 Repo 管理引擎 , 指定其依赖的持久化抽象层 .
     */
     /* 接口释意 :
-        输入 Repository .
+        输入 Mapper .
     */
     /* 接口职责 :
-        把"本引擎的一切持久化动作都经由 Repository"这一约束固定下来 .
+        把"本引擎的一切持久化动作都经由 Mapper"这一约束固定下来 .
     */
-    public RepoManageEngine(Repository repository) {
-        this.repository = repository;
+    public RepoManageEngine(Mapper mapper) {
+        this.mapper = mapper;
     }
 
     public void uploadAllRepo() {
@@ -60,7 +74,7 @@ public class RepoManageEngine {
             从数据库取出全部 repo , 逐个构造为内存实例并登记 ,
             使软件启动后这些 repo 即处于被管理的状态 .
         */
-        for (Repo repo : repository.loadRepos()) {
+        for (Repo repo : mapper.loadRepos()) {
             repos.put(repo.getRepoId(), repo);
         }
     }
@@ -103,7 +117,7 @@ public class RepoManageEngine {
             经由 Repository 分配 repoId 并建立相应的存储结构 , 构造 Repo 实例 ,
             登记到内存实例表 , 并返回该 repoId .
         */
-        Repo repo = repository.generateRepo(targetPath);
+        Repo repo = mapper.generateRepo(targetPath);
         repos.put(repo.getRepoId(), repo);
         return repo.getRepoId();
     }
