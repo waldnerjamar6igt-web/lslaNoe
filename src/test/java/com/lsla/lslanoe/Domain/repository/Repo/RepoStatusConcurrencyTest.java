@@ -98,11 +98,8 @@ class RepoStatusConcurrencyTest {
         @Override public Repo generateRepo(Path targetPath) { throw new UnsupportedOperationException(); }
         @Override public Long generateVersion(Long repoId) { throw new UnsupportedOperationException(); }
         @Override public List<Repo> loadRepos() { throw new UnsupportedOperationException(); }
-        @Override public com.lsla.lslanoe.Domain.repository.Version.Version loadVersion(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
-        @Override public void saveVersion(com.lsla.lslanoe.Domain.repository.Version.Version version) { throw new UnsupportedOperationException(); }
-        @Override public void unLoadVersion(com.lsla.lslanoe.Domain.repository.Version.Version version) { throw new UnsupportedOperationException(); }
-        @Override public List<String> listChunkHashesOfVersion(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
-        @Override public List<String> removeVersion(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
+        @Override public com.lsla.lslanoe.Domain.repository.Version.Version get(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
+        @Override public void save(com.lsla.lslanoe.Domain.repository.Version.Version version) { throw new UnsupportedOperationException(); }
         @Override public void saveRepo(Repo repo) { throw new UnsupportedOperationException(); }
         @Override public void withinTransaction(Runnable action) { action.run(); }
         @Override public RepoStatusState loadRepoStatus(Long repoId) { return null; }
@@ -110,17 +107,14 @@ class RepoStatusConcurrencyTest {
         @Override public void removeRepo(Long repoId) { throw new UnsupportedOperationException(); }
         @Override public boolean isRepoRemoved(Long repoId) { throw new UnsupportedOperationException(); }
         @Override public boolean isVersionRemoved(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
-        @Override public void refreshVersion(com.lsla.lslanoe.Domain.repository.Version.Version version) { throw new UnsupportedOperationException(); }
         @Override public AutoBackupState loadAutoBackupState(Long repoId) { throw new UnsupportedOperationException(); }
         @Override public void saveAutoBackupState(AutoBackupState state) { throw new UnsupportedOperationException(); }
         @Override public List<Long> listVersionIds(Long repoId) { throw new UnsupportedOperationException(); }
         @Override public void writeVersionRef(String chunkHash, Long versionId) { throw new UnsupportedOperationException(); }
         @Override public void writeFileRef(String chunkHash, Long intnlFileId) { throw new UnsupportedOperationException(); }
-        @Override public void writePendingFileRef(String chunkHash) { throw new UnsupportedOperationException(); }
-        @Override public void refreshIdentities(List<String> chunkHashes, Long intnlFileId) { throw new UnsupportedOperationException(); }
         @Override public void removeVersionRefs(Long versionId) { throw new UnsupportedOperationException(); }
+        @Override public void removeFileRefs(String chunkHash) { throw new UnsupportedOperationException(); }
         @Override public java.util.Set<String> listLiveChunkHashes() { throw new UnsupportedOperationException(); }
-        @Override public java.util.Set<Long> listIntnlFileIds(String chunkHash) { throw new UnsupportedOperationException(); }
         @Override public java.util.Map<String, java.util.Set<Long>> listAllFileRefs() { return java.util.Map.of(); }
         @Override public void removeAllRepoRefs() { throw new UnsupportedOperationException(); }
     }

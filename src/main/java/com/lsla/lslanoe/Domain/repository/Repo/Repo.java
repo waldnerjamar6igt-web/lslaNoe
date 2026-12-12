@@ -501,6 +501,28 @@ public class Repo {
         return generateTime;
     }
 
+    /* 职责实现 :
+        查询本 Repo 的目标路径当前是否已失效 .
+    */
+    /* 接口释意 :
+        无输入 , 输出目标路径当前是否已失效 .
+    */
+    /* 接口职责 :
+        供备份动作作为前置条件 , 供查询引擎展示状态 .
+        **本读取不加锁** :
+        可达性以 volatile 存放 , 读到的必是一个完整的值 , 只是可能是稍旧的一个 ;
+        而"稍旧"对"能不能备份"这个判断而言 , 是可以接受的 ,
+        为此把读者堵在锁外 , 反倒不划算 .
+    */
+    /* 一致性 :
+        竞写 : 存在 , 但只有"稍旧"的风险 . 本读取不加锁 ,
+               读到的是一个完整值 , 可能是上一轮检查的结果 .
+        原子性 : 不涉及 . 单个 boolean 的读取天然是原子的 .
+    */
+    public boolean isAbnormal() {
+        return abnormal;
+    }
+
     public RepoType getRepoType() {
         return repoType;
     }
