@@ -5,6 +5,7 @@ import com.lsla.lslanoe.Domain.repository.Version.Version;
 import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkRefs;
 
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 
 /* 组件释意 :
@@ -111,6 +112,12 @@ import java.util.List;
        一 , **创建** ( generateVersion ) : 在数据库中建立一条 Version 记录 ,
            预分配其 versionId , 并写入该 Repo 的备份目标路径 ;
            **只落库 , 不加载** .
+           **它建出来的那一行 , 必定是在一次备份的事务之内** :
+           事务提交 , 它便是一个完整的版本 ; 事务回滚 , 它不曾存在过 ;
+           故库里不会留下"只有 id 没有内容"的幽灵版本 .
+           原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                   不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                   只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
        二 , **加载** ( loadVersion ) : 把数据库中的 Version 读成内存里的实例 ,
            连同其文件夹结构 , 文件元信息与 chunk 顺序表一并取出 , 返回其引用 .
        三 , **卸载** ( unLoadVersion ) : 把内存中 Version 的全部状态写回数据库 ,
@@ -129,12 +136,19 @@ import java.util.List;
 */
 /* 一致性 :
     **本组件是全系统持久化一致性的最终落点** , 它的一举一动都落在竞写的射程之内 .
-    一 , **它不提供跨多次调用的原子性** :
+    一 , **它以一个事务边界 , 换取"库里只有完整的 Version"这条不变量** :
         一次备份要写很多东西 ( 版本元信息 , 若干文件 , 若干 chunk 引用 ) ,
-        若分多次调用 , 中途失败就会留下半成品 .
-        解决办法有二 : 其一 , 由调用方把这些调用包进一个事务 ;
-        其二 , **改变次序 , 使中间态无害** .
-        本设计取的是第二条 :
+        若分多次调用 , 中途失败就会留下半成品 ;
+        而半成品版本 , 恰恰是"幽灵Version" .
+        故本组件提供 withinTransaction ,
+        把一次备份的全部写入包进一个事务 :
+        提交 , 库里便是一个完整的版本 ; 回滚 , 库里便不曾有过它 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
+        **事务只管数据库一侧** :
+        chunk 文件是文件系统上的东西 , 事务管不着 ,
+        故那次备份的次序仍须遵守 :
         **先落 chunk 文件 , 后落引用关系** ,
         这样即使中途失败 , 最多留下几个无人引用的 chunk 文件 ,
         靠一次全量清除即可回收 , 而不会留下"引用已登记 , 文件却不存在"的悬挂引用 .
@@ -236,7 +250,7 @@ public interface Mapper extends ChunkRefs {
                 此时versionEngine只是在数据库中创建 , 不对其进行加载 ,
                 要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载" .
         **它把该 Repo 的 targetPath 一并写入这条记录** ,
-        所以 Version.initBackUp() 这个接口 不需要传入参数 .
+        所以 Version.backUp() 这个接口 不需要传入参数 .
         原话 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
                 所以 version.initBackUp() 这个接口 不需要传入参数" .
@@ -314,8 +328,9 @@ public interface Mapper extends ChunkRefs {
         三 , 每个文件的历史身份 ( fileId 与 intnlFileId ) ;
         四 , 每个文件的 chunk 哈希顺序表 .
         使运行时状态与数据库状态保持一致 .
-        **Version 的备份动作 ( initBackUp ) 自身不写数据库** ,
-        备份产生的数据统一在卸载时落库 .
+        **Version 的备份动作 ( backUp ) 自身不写数据库** ,
+        备份产生的数据统一在卸载时落库 ;
+        而这一次落库 , 与建记录同在一次备份的事务之内 .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
@@ -469,6 +484,47 @@ public interface Mapper extends ChunkRefs {
                删一半的 repo , 比没删更糟 .
     */
     void saveRepo(Repo repo);
+
+    /* 职责实现 :
+        把一批数据库写入包进一个事务 .
+    */
+    /* 接口释意 :
+        输入要执行的数据库动作 .
+    */
+    /* 接口职责 :
+        **本方法是"库里只有完整的 Version"这条不变量的执行者** :
+        一次备份要写很多东西 —— 版本元信息 , 全部文件 , 全部 chunk 引用 ;
+        若这些写分多次各自提交 , 中途失败就会留下半成品 ,
+        而半成品版本 , 恰恰是"幽灵Version" .
+        故备份的全过程被包进本方法 :
+        一 , 动作全部成功 , 事务提交 , 库里便是一个完整的版本 ;
+        二 , 动作中途失败 , 事务回滚 , 库里便不曾有过那个版本 ,
+            连同预分配的 versionId 一并消失 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
+        **它由 Repo 在一次备份的开头调用 , 把整次备份的写入收在一处** :
+        备份的编排仍归 Repo , 但"这些写入同生共死"这件事 ,
+        只有持久化层能兑现 .
+        **它只管数据库一侧** :
+        chunk 文件在文件系统上 , 事务管不着 ;
+        故那次备份仍须遵守"先落 chunk 文件 , 后落引用关系"的次序 ,
+        免得失败时留下悬挂引用 .
+        **嵌套调用不作处理** :
+        本方法不支持重入 ; 若动作内部又调本方法 ,
+        实现方须自行保证语义正确 .
+        失败场景 : 动作本身抛出异常 , 则事务回滚 , 异常向上传递 .
+    */
+    /* 一致性 :
+        竞写 : **存在** . 事务隔离的是本事务内的写入 ,
+               但它不阻止别的事务读到中间态 ,
+               除非隔离级别设为可串行化 .
+               故"备份期间别人看到了什么"仍由上层裁决 ,
+               上层的那把锁 ( 开窗闸门 ) 必须与本方法配对使用 .
+        原子性 : **这正是本方法存在的全部理由** :
+                 本方法之内的一批写入 , 要么全成 , 要么全不成 .
+    */
+    void withinTransaction(Runnable action) throws SQLException;
 
     /* 职责实现 :
         读出一个 repo 的路径可达状态 .

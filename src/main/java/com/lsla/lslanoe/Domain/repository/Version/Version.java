@@ -1,9 +1,8 @@
 package com.lsla.lslanoe.Domain.repository.Version;
 
-import com.lsla.lslanoe.Domain.repository.Version.Enum.VersionState;
 import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.File;
 import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.FolderStructure;
-import com.lsla.lslanoe.Domain.repository.Version.util.FileIdGenerator;
+import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.TargetTreeScanner;
 import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.repository.common.chunk.FileRef;
 
@@ -62,11 +61,18 @@ import java.util.Objects;
             version 实例 的生命周期 由 mapper进行负责即可" .
 
     **它同时是"目标树扫描"这件事的归属者** :
-    扫描由本类的静态方法 scanTargetTree 承担 , 它产出本版本的文件夹结构
-    与全部未初始化的 File .
-    之所以收在本类而非另立组件 , 是因为扫描的产物正是"一个版本的全貌" ,
-    而"版本的全貌"是本类的固有物 ;
+    扫描由静态工具 TargetTreeScanner 承担 , 它产出本版本的文件夹结构
+    与全部尚未完成切分的 File .
+    之所以收在 VersionMetaInfo 包而非另立组件 , 是因为扫描的产物正是
+    "一个版本的全貌" , 而那正是 VersionMetaInfo 这个包的全部内容 ;
     且扫描结果只依赖目标树与 versionId , 不依赖任何实例状态 , 故它是静态方法 .
+    **扫描与填充都不对外界暴露** :
+    它们是"备份"这一步内部的工具 ,
+    外部只需调用 backUp 这一个动作 , 便完成从扫描到入库的全过程 ,
+    无须知道中间有哪几步 .
+    原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+            其本质上就是工具静态函数 ,
+            甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
 */
 /* 影射的数据 :
     一 , 自身的身份与产生时刻
@@ -118,19 +124,39 @@ import java.util.Objects;
     经加载之后 , 内存中才持有上述文件夹结构与文件 , 且还原只依赖内存中的这份数据 .
     用户原话 : "metaData 应该是 在 不加载的时候 只是在 DB里面 , 加载的时候 同时在DB和 内存里面 ,
     还原依靠的是内存中的Version的 metaData , 文件结构 和 chunkHash顺序表" .
+    **但"空壳"只存在于一次备份进行之中 , 而不会出现在数据库里** :
+    备份中的那个版本 , 其内容在事务之内被一次性填满 ,
+    事务提交之后 , 库里的版本便总是完整的 ;
+    备份失败则整体回滚 , 库里不会留下半个版本 .
+    原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+            不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+            只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
 */
 /* 拥有的状态 :
-    一 , 初始化是否完成 . 未初始化的版本不得参与还原 .
-        它由备份填充或从数据库加载时确立 .
-    二 , 当前状态 . 即未初始化 , 已初始化 . 只有这两个状态 ,
-        "已加载可写"与"已加载只读"已被取消 :
-        只读与否不再由版本自身记录 , 而是由**用哪种场合加载它**来决定 .
+    一 , **本类不再持有"是否已初始化"这一状态** .
+        原先它靠一个状态位来回答"这个版本能不能还原" ,
+        而现在这个问题不再成立 :
+        **只要一个 Version 存在于数据库中 , 它就一定是完整的** ,
+        不存在"半截的版本" , 也不存在"幽灵版本" .
+        这条不变量由**事务**保证 :
+        备份过程中的建记录 , 写引用 , 写元信息 ,
+        全在一个事务之内 ; 备份失败则整体回滚 ,
+        库里不会留下一个只有 id 而没有内容的版本 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" ;
+               "Version也不需要 isWritable这个状态了" .
+        连带取消的还有那个"是否允许写入"的自查 :
+        备份的对象永远是一个刚刚建出来的新版本 ,
+        不存在"对某个已完成的历史版本再备份一次"这种路径 ,
+        故无须一个状态位去挡它 .
         依据 : "versionEngine不需要实现Version的只读 加载了 ,
                 version也不需要拥有 只读的状态 , 其只要 初始化或者未初始化状态即可" .
-        状态的检查与迁移由本类自身完成 :
-        备份动作把它推到已初始化 , 持久化层在装载一个已持有元信息的版本时 ,
-        也直接把它造在已初始化态 ;
-        本类只依据它决定放行哪些写入 .
+    二 , **它自己的元信息** : 文件夹结构 , 全部文件 ,
+        以及它们的 chunk 顺序表与内部身份 .
+        这些在备份期间一次性定下 , 此后只读 .
+    三 , **一个待删除标记** ( isRemoved ) : 那是"伪删除"的凭据 ,
+        详见 removeSelf .
 */
 /* 职责和边界 :
     配合Repo所有的chunk文件 , 利用Version 自身的数据 , 将 repo的历史形态 还原到 指定路径下 .
@@ -142,17 +168,18 @@ import java.util.Objects;
        原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
               versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
               然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
-       故本类的 initBackUp 与 restoreTo 是 public , 由 Repo 直接调用 ;
+       故本类的 backUp 与 restoreTo 是 public , 由 Repo 直接调用 ;
        但外部不得绕过 Repo 直接使用本类做任何事 .
+       原话 : "甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
     4. 构造器对外可见 , 是因为持久化层需要据此产出
-       "已分配 id 但未初始化"或"已持有元信息"的实例 ;
+       "已分配 id 的空壳"或"已持有元信息"的实例 ;
        但外部不得绕过 Repo 直接使用本类做任何事 .
     5. 输出的实质动作由子组件完成 : 目录结构由 FolderStructure 输出 , 文件由 File 输出 ,
        本类只负责编排它们的先后次序 .
     6. **本类只读内存缓存 , 绝对不改写它** .
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
-       故本类的 initBackUp 只**产出**汇总结果 , 由调用方转交持有窗口的一方统一落库 .
+       故本类的 backUp 只**产出**汇总结果 , 由调用方转交持有窗口的一方统一落库 .
     7. **本类不持有 chunk 部件** . 备份期间所需的 chunk 备份窗口 ,
        一律由外部以参数传入 , 本类只是向下转交 , 自身不留存 ;
        切分与投票是 File 自身的机制 , 不经本类转交 .
@@ -165,9 +192,16 @@ import java.util.Objects;
     8. **本类不自行创建 Version** . 它的创建必须经由持久化层 ,
        因为 Version 的生命周期由持久化层统一管理 .
     9. **本类不自行删除自己** . 它的销毁随持久化层的卸载与删除一并发生 .
-    10. **扫描由本类的静态方法承担** , 产出本版本的文件夹结构与全部未初始化的 File .
+    10. **扫描由静态工具 TargetTreeScanner 承担** ,
+        产出本版本的文件夹结构与全部尚未完成切分的 File ,
+        再由本类的 fill 把它们收进本版本 .
         扫描只读目标树 , 不写任何东西 ; 它不切分文件 , 不写 chunk 仓库 , 不改写缓存 ,
         不触碰数据库 . 这些是各 File 自身的职责 .
+        **扫描与填充都不对外界暴露** :
+        它们是备份这一步内部的工具 ,
+        外部只需调用 backUp 这一个动作 , 便完成从扫描到入库的全过程 .
+        原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+                其本质上就是工具静态函数" .
     11. **本类不写数据库** :
         本包 ( version ) 根本不导入任何持久化相关的类型 ,
         数据库的访问路径对本包不存在 , 而非"存在但不使用" .
@@ -176,6 +210,18 @@ import java.util.Objects;
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 unLoadVersion 实现" .
+    12. **本类也不持有"是否已初始化"或"是否允许写入"的状态** :
+        那两个状态位 , 连同 VersionState 那个枚举 , 一并取消了 .
+        "库里是否存在一个半截的版本"这个问题 ,
+        改由**事务**回答 , 而不是由本类自己记一个位 .
+        原话 : "Version也不需要 isWritable这个状态了" .
+    13. **本类不提供面向使用者的纯读查询** :
+        版本的具体信息该由谁呈现 , 是查询侧的职责 ,
+        将来由 QueryEngine 承担 ;
+        本类那些 getter 只是**为持久化层**而设 ,
+        不是给外部看的窗口 .
+        原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
+                后面如果用户需要的话 就让 QueryEngine去实现即可" .
 */
 
 public class Version {
@@ -202,21 +248,13 @@ public class Version {
     /* 本版本内每个文件的内存投影 . 还原时据此重建每个文件 . */
     private List<File> files = List.of();
 
-    /* 本版本是否已经被初始化并填充过数据 . 未初始化的版本不得参与还原 . */
-    private boolean initialized;
-
-    /* 本版本当前的状态 . 即未初始化 , 已初始化 .
-       未初始化的版本可以被备份 , 但不可被还原 ;
-       已初始化的版本可以被还原 , 但不可被重复备份 . */
-    private VersionState state = VersionState.UNINITIALIZED;
-
     /* 本版本是否已被标记为待删除 . 这是"伪删除"的凭据 :
        它先落在这个字段上 , 再由 repository 的写回动作扫描并真正清除本版本的元信息 .
        原话 : "version.removeSelf(); 的实现机制应该同理" . */
     private boolean isRemoved;
 
     /* 职责实现 :
-        构造一个空壳版本对象 . 用于"已分配 id 但尚未初始化"的场合 .
+        构造一个空壳版本对象 . 用于"已分配 id , 备份尚在进行"的场合 .
     */
     /* 接口释意 :
         输入所属 repoId , 本版本 versionId , 产生时间 , 以及本版本的备份目标根路径 .
@@ -224,6 +262,13 @@ public class Version {
     /* 接口职责 :
         建立版本的身份信息与它的备份目标 .
         文件夹结构与文件在此尚不存在 , 它们在备份填充或从数据库加载时才有 .
+        **这个空壳绝不会进入数据库** :
+        它只在一次备份进行之中短暂存在 ,
+        备份成功则被填满并随事务一同提交 , 失败则连同事务一并回滚 ;
+        故库里不会留下"只有 id 没有内容"的幽灵版本 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
         **目标根路径在构造时即已确定** : 它随版本的诞生一同落入数据库 ,
         版本备份的是哪个路径 , 自其诞生起就是确定的事实 ,
         不该等到备份那一刻才去查 .
@@ -248,8 +293,9 @@ public class Version {
         文件夹结构 , 文件列表 .
     */
     /* 接口职责 :
-        使本版本一经构造即持有还原所需的全部元信息 , 自此处于已初始化状态 ,
-        可以直接参与还原 . 元信息的组装收在本类内部 , 使调用方只需提供数据而无须触碰本类的内部状态 .
+        使本版本一经构造即持有还原所需的全部元信息 ,
+        它自此即可参与还原 . 元信息的组装收在本类内部 ,
+        使调用方只需提供数据而无须触碰本类的内部状态 .
         **chunk 仓库路径不在其中** : 还原所需的是那条 chunk 仓库路径 ,
         它在还原时由调用方以参数传入 .
     */
@@ -258,8 +304,6 @@ public class Version {
         this(repoId, versionId, generateTime, targetPath);
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
-        this.initialized = true;
-        this.state = VersionState.INITIALIZED;
     }
 
     /* 职责实现 :
@@ -276,155 +320,133 @@ public class Version {
         return targetPath;
     }
 
+    /* 职责实现 :
+        暴露本版本所属的 Repo 的 id .
+    */
+    /* 接口释意 :
+        无输入 , 输出所属 repoId .
+    */
+    /* 接口职责 :
+        供持久化层在落库时标明这份元信息属于哪个 repo .
+    */
     public Long getRepoId() {
         return repoId;
     }
 
+    /* 职责实现 :
+        暴露本版本的 id .
+    */
+    /* 接口释意 :
+        无输入 , 输出本版本的 versionId .
+    */
+    /* 接口职责 :
+        供持久化层在落库时标明这份元信息属于哪个版本 ;
+        也是 chunk 引用登记时 , 表1 ( chunkHash-versionId ) 的那一半 .
+    */
     public Long getVersionId() {
         return versionId;
     }
 
+    /* 职责实现 :
+        暴露本版本的产生时刻 .
+    */
+    /* 接口释意 :
+        无输入 , 输出产生时刻 .
+    */
+    /* 接口职责 :
+        供持久化层落库 ;
+        面向使用者的呈现 , 归查询侧的 QueryEngine .
+        原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
+                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+    */
     public Instant getGenerateTime() {
         return generateTime;
     }
 
+    /* 职责实现 :
+        暴露本版本的文件夹结构 .
+    */
+    /* 接口释意 :
+        无输入 , 输出本版本的文件夹结构 .
+    */
+    /* 接口职责 :
+        **它只服务于持久化层** : 落库时要把文件夹结构写进数据库 , 得先拿到它 .
+        **面向使用者的只读查询 , 目前不需要** :
+        版本的具体信息该由谁呈现 , 是查询侧的职责 ,
+        将来由 QueryEngine 承担 , 不由本类开一个对外的查询口 .
+        原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
+                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+    */
     public FolderStructure getFolderStructure() {
         return folderStructure;
     }
 
+    /* 职责实现 :
+        暴露本版本内的全部文件 .
+    */
+    /* 接口释意 :
+        无输入 , 输出本版本内各文件的只读视图 .
+    */
+    /* 接口职责 :
+        **它只服务于持久化层** : 落库时要把全部文件的基本信息 ,
+        历史身份与 chunk 顺序表写进数据库 , 得先拿到它们 .
+        **面向使用者的只读查询 , 目前不需要** :
+        版本的具体信息该由谁呈现 , 是查询侧的职责 ,
+        将来由 QueryEngine 承担 , 不由本类开一个对外的查询口 .
+        原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
+                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+    */
     public List<File> getFiles() {
         return Collections.unmodifiableList(files);
     }
 
-    public boolean isInitialized() {
-        return initialized;
-    }
-
-    public VersionState getState() {
-        return state;
-    }
-
     /* 职责实现 :
-        扫描备份目标树 , 产出本版本的文件夹结构与全部未初始化的 File .
+        扫描备份目标树 , 产出本版本的文件夹结构与全部尚未完成切分的 File .
     */
     /* 接口释意 :
         输入备份目标根路径 , 本版本的 versionId , 以及本版本所属的 repoId ;
         输出本次扫描的结果 .
     */
     /* 接口职责 :
-        本方法是**静态**的 , 因为它不依赖本类的任何实例状态 :
-        扫描的结果完全由"目标树长什么样"与"这批文件属于哪个版本"决定 ,
-        与某个具体 Version 实例无关 . 它是一个纯函数 .
-        它产出两样东西 :
-        一 , **文件夹结构** : 目标目录树的投影 . 根节点代表目标根本身 ,
-            它的相对路径为空 ; 其下各级子目录依相对路径定位 .
-            **若备份目标是一个文件而非目录 , 则没有文件夹结构 , 该项为 null** .
-        二 , **全部未初始化的 File** : 目标树中每一个常规文件的内存投影 .
-            它们已持有相对路径 , 原文件属性 , 文件身份与所属版本 id ,
-            但**尚未初始化** : chunk 哈希顺序表为空 , 内部身份为 null ,
-            尚未完成切分与投票 . 切分与投票由各 File 自身的 initBackUp() 完成 .
-        **相对路径的基准是备份目标根本身** :
-        若目标为目录 /a/b/c , 则其中的 /a/b/c/x/y.txt 的相对路径是 x/y.txt ,
-        不含目录名 c —— 目录名由还原时的输出根承担 .
-        若目标为单个文件 /a/b/notes.txt , 则该文件的相对路径是 notes.txt .
-        文件身份由 FileIdGenerator 依"当前时刻 + 相对路径"生成 , 无需协调即可唯一 ,
-        故本方法无须向数据库取号 .
-        **产出的每个 File 都带有本 repo 的 id** :
-        它与 versionId 同类 , 二者共同标定本文件的归属 ,
-        使本文件在备份期间的每一次 chunk 读写都明确地落在本 repo 上 .
-        **符号链接直接跳过** : 不跟随 , 也不入清单 . 跟随链接会使同一份内容
-        以多条路径重复入账 , 且可能绕出目标根 , 破坏"备份范围 = 目标根"的约定 .
-        **本方法只读目标树 , 不写任何东西** :
+        **本方法不向外暴露** : 它是备份这一步内部的工具 ,
+        外部只需调用 backUp 这一个动作 , 便完成从扫描到入库的全过程 .
+        原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+                其本质上就是工具静态函数 ,
+                甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
+        扫描的实质由静态工具 TargetTreeScanner 承担 ; 本方法只是它的转交 ,
+        使"扫描的产物装在本版本里"这一关系仍由本类表达 .
+        **它只读目标树 , 不写任何东西** :
         它不切分文件 , 不写 chunk 仓库 , 不改写缓存 , 不触碰数据库 .
-        本方法只负责"这个版本里有哪些目录 , 有哪些文件 , 它们各自是什么样" ,
         至于文件的内容如何切分入库 , 那是各 File 自身的职责 .
         失败场景 : 目标路径不可达 , 或遍历过程中遇到不可读的条目 , 抛出 IOException .
     */
-    public static ScanResult scanTargetTree(Path targetRootPath, Long versionId, Long repoId)
-            throws java.io.IOException {
-        throw new UnsupportedOperationException("目标树扫描实现待补");
-    }
-
-    /* 组件释意 :
-        一次目标树扫描的结果 .
-    */
-    /* 影射的数据 :
-        一 , 扫描得到的文件夹结构 . 目标为单个文件时为 null .
-        二 , 扫描得到的全部 File , 均处于未初始化状态 .
-    */
-    /* 拥有的状态 :
-        无 . 不可变值对象 .
-    */
-    /* 职责和边界 :
-        1. 只承载一次扫描的产出 , 供 Version 在备份开始时填充自身 .
-        2. 边界 : 不触碰文件系统 , 不触碰数据库 , 不触碰 chunk 机制 .
-           它只是数据的搬运 .
-    */
-    public record ScanResult(FolderStructure folderStructure, List<File> files) {
+    private static TargetTreeScanner.ScanResult scanTargetTree(Path targetRootPath,
+            Long versionId, Long repoId) throws java.io.IOException {
+        return TargetTreeScanner.scan(targetRootPath, versionId, repoId);
     }
 
     /* 职责实现 :
-        检查本版本当前是否允许写入 .
-    */
-    /* 接口释意 :
-        无输入 , 输出是否允许写入 .
-    */
-    /* 接口职责 :
-        供本类的各写入动作在动作开始前自查 .
-        只有尚未初始化的版本才允许写入 —— 已完成备份的版本 ,
-        其元信息是既成事实 , 不可再改 .
-    */
-    private boolean isWritable() {
-        return state == VersionState.UNINITIALIZED;
-    }
-
-    /* 职责实现 :
-        状态变更 : 标记本版本已被初始化 .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        在本版本完成备份时调用 , 表示本版本自此持有还原所需的全部元信息 ,
-        状态由未初始化转为已初始化 .
-        **本方法为 public , 但只能由 Mapper 调用** :
-        Mapper 与本类不在同一个包 , 本可用 package-private 覆盖不到 ;
-        但持久化层需要在装载一个已初始化的版本时 ,
-        直接造出一个处于"已初始化"状态的实例 ,
-        故此处以 public 加调用者约束的方式表达 .
-        外部不得绕过持久化层自行改变本类的状态 .
-        原话 : "versionEngine这个组件没有存在的必要 ,
-                我认为在最新的设计和我们的一致性讨论下 ,
-                version 实例 的生命周期 由 mapper进行负责即可" .
-    */
-    public void markInitialized() {
-        if (!isWritable()) {
-            throw new IllegalStateException(
-                    "version 当前状态不允许标记初始化: " + versionId + " , 状态: " + state);
-        }
-        this.initialized = true;
-        this.state = VersionState.INITIALIZED;
-    }
-
-    /* 职责实现 :
-        状态变更 : 填充本版本的文件夹结构与文件 .
+        填充本版本的文件夹结构与文件 .
     */
     /* 接口释意 :
         输入文件夹结构与文件列表 .
     */
     /* 接口职责 :
         在扫描与切分完成后调用 , 使本版本具备还原能力 .
-        **本方法为 public , 但只能由 Mapper 调用** . 同 markInitialized .
+        **本方法不向外暴露** : 它是备份这一步内部的工具 ,
+        外部只需调用 backUp 这一个动作 , 便完成从扫描到入库的全过程 .
+        原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+                其本质上就是工具静态函数 ,
+                甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
+        **它不需要任何状态检查** :
+        备份的对象永远是一个刚刚建出来的新版本 ,
+        不存在"对某个已完成的历史版本再填一次"这种路径 ,
+        故无须一个"是否允许写入"的状态位去挡它 .
+        原话 : "Version也不需要 isWritable这个状态了" .
     */
-    public void fill(FolderStructure folderStructure, List<File> files) {
-        if (!isWritable()) {
-            throw new IllegalStateException(
-                    "version 当前状态不允许填充: " + versionId + " , 状态: " + state);
-        }
+    private void fill(FolderStructure folderStructure, List<File> files) {
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
-        this.initialized = true;
-        this.state = VersionState.INITIALIZED;
     }
 
     /* 职责实现 :
@@ -436,11 +458,12 @@ public class Version {
     */
     /* 接口职责 :
         本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
-        它把此前分散在 Version 之上的初始化编排收纳进来 , 使"备份"这一动作
-        在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 .
+        它把此前分散在 Version 之上的编排收纳进来 , 使"备份"这一动作
+        在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 ;
+        扫描与填充都收在这一个动作之内 , 外部无须知道中间有哪几步 .
 
-        **本接口只做内存中的初始化 , 不写数据库** :
-        它把本版本实例化出来 , 扫描目标树 , 令各 File 完成切分与投票 ,
+        **本接口只做内存中的准备 , 不写数据库** :
+        它扫描目标树 , 令各 File 完成切分与投票 ,
         把新 chunk 写入 chunk 仓库 , 并产出待刷新的缓存数据 .
         本版本备份产生的一切数据 ( 文件夹结构 , 全部文件的基本信息 ,
         文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
@@ -454,9 +477,10 @@ public class Version {
         内存与数据库的边界因而清晰 .
 
         其内部包含三部分 :
-        一 , **扫描** : 调用本类的静态方法 scanTargetTree , 遍历目标树 ,
-            产出本版本的文件夹结构与全部 File .
-            此时的 File 均未初始化 : 它们已持有相对路径与文件身份 ,
+        一 , **扫描** : 经由静态工具 TargetTreeScanner 遍历目标树 ,
+            产出本版本的文件夹结构与全部 File ,
+            再由本类的 fill 把它们收进本版本 .
+            此时的 File 均未完成切分 : 它们已持有相对路径与文件身份 ,
             但没有 chunk 哈希顺序表 , 也没有内部身份 .
         二 , **向各 File 转交窗口** :
             本接口收到的 chunk 备份窗口 ( ChunkBackUpWindow ) ,
@@ -477,6 +501,12 @@ public class Version {
                 且各 File 就"谁写这块 chunk"的争夺被窗口的并发集合原子地裁决 ,
                 不依赖线程调度 .
                 投票所依据的始终是上一次备份留下的身份分布 , 结果不受线程调度影响 .
+        **扫描与填充都不对外界暴露** :
+        外部只需调用本接口这一个动作 , 便完成从扫描到入库的全过程 ,
+        无须知道中间有哪几步 .
+        原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+                其本质上就是工具静态函数 ,
+                甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
         **本接口不改写 chunk 缓存 , 也不写 chunk 的引用关系** :
         那属于缓存与引用关系的维护 , 归 Repo 承担 .
         本接口只**产出**汇总结果 , 交由调用方转交 Repo 统一落库 .
@@ -500,16 +530,19 @@ public class Version {
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
                 所以 version.initBackUp() 这个接口 不需要传入参数" ;
                "现在 version的 initBackUp接口, 直接需要 chunkFileSys作为 参数" .
-        本接口只可在**尚未初始化**时调用 ; 已完成备份的版本调用本接口将被拒绝 .
+        **它不需要任何状态检查** :
+        备份的对象永远是一个刚刚建出来的新版本 ,
+        不存在"对某个已完成的历史版本再备份一次"这种路径 ,
+        故无须一个"是否允许写入"的状态位去挡它 .
+        原话 : "Version也不需要 isWritable这个状态了" .
+        **备份失败 , 这个版本便不存在** :
+        建记录 , 写引用 , 写元信息 , 全在一个事务之内 ;
+        失败则整体回滚 , 库里不会留下半个版本 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
     */
-    public BackUpSummary initBackUp(ChunkBackUpWindow window) throws java.io.IOException {
-        if (!isWritable()) {
-            throw new IllegalStateException(
-                    "version 当前状态不允许备份: " + versionId + " , 状态: " + state);
-        }
-        if (initialized) {
-            throw new IllegalStateException("version 已完成备份, 不可重复备份: " + versionId);
-        }
+    public BackUpSummary backUp(ChunkBackUpWindow window) throws java.io.IOException {
         throw new UnsupportedOperationException("版本备份实现待补");
     }
 
@@ -553,17 +586,18 @@ public class Version {
         原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
                 versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
                 然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+        **它不需要检查"这个版本是否已初始化"** :
+        凡是能被还原的版本 , 都来自数据库 ;
+        而**只要一个 Version 存在于数据库中 , 它就一定是完整的** ,
+        不存在半截的版本 , 也不存在幽灵版本 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
     */
     public void restoreTo(Path targetPath, Path chunkRepoPath)
             throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
         Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
-        if (!initialized) {
-            throw new IllegalStateException("version 尚未初始化, 不能还原: " + versionId);
-        }
-        if (state == VersionState.UNINITIALIZED) {
-            throw new IllegalStateException("version 尚未装载, 不能还原: " + versionId);
-        }
         java.nio.file.Files.createDirectories(targetPath);
         if (folderStructure != null) {
             folderStructure.outPutFolderStructureTo(targetPath);
@@ -609,7 +643,7 @@ public class Version {
         至于那些 chunk 是否已无人需要 , 要问全表才知道 .
         那件事归 Repo .
         原话 : "而不包括 删除 chunk 文件" .
-        **本方法为 public , 但只能由 Mapper 调用** . 同 markInitialized .
+        **本方法为 public , 但只能由 Mapper 调用** . 同 removeSelf 的调用者约束 .
     */
     public void removeSelf() {
         /* 一 , 打标记 . 本版本自此进入待删除状态 .
@@ -617,11 +651,10 @@ public class Version {
            它的全部 File , 它的 FolderStructure , 以及它自身的记录 . */
         this.isRemoved = true;
         /* 二 , 清空本版本在内存中持有的元信息 :
-           它的文件夹结构 , 它的全部文件 , 以及"已初始化"这个状态本身 .
+           它的文件夹结构 , 它的全部文件 .
            这些数据自此不再有用 , 留着只会占内存 . */
         this.folderStructure = null;
         this.files = List.of();
-        this.initialized = false;
     }
 
     /* 职责实现 :

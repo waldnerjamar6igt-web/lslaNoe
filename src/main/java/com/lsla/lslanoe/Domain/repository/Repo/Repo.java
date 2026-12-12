@@ -198,7 +198,7 @@ import java.util.concurrent.ConcurrentHashMap;
        备份的内在过程由 Version 完成 , 本 Repo 不代为编排 .
     6. **本 Repo 是备份窗口的开窗者与保存者** :
        备份开始前 , 本 Repo 开一个窗口 ,
-       交给 Version.initBackUp , 再由 Version 层层传给各 File ;
+       交给 Version.backUp , 再由 Version 层层传给各 File ;
        全部文件备份完成后 , 本 Repo 保存该窗口 .
        窗口保存之前 , 仓库分毫未动 ; 保存之时 , 一切原子落地 , 随即将窗口销毁 .
        备份出错 , 本 Repo 关闭该窗口 , 把一切丢弃 ,
@@ -512,8 +512,9 @@ public class Repo {
             窗口携带着此刻的身份识别缓存快照 ,
             它反映的是上一次备份留下的身份分布 ,
             整个备份期间不再变化 ;
-            第四步调用 Version 的 initBackUp , 把该窗口传入 ,
+            第四步调用 Version 的 backUp , 把该窗口传入 ,
             由 Version 内部扫描目标树 , 多线程地令各 File 各自完成切分与投票 ;
+            扫描与填充都在这一步内部完成 , 对外只有一个 backUp 这一个动作 ;
             第五步由本 Repo 把窗口**保存** ,
             即令窗口中暂存的一切原子地落到 chunk 仓库与两张引用表 , 随即将窗口销毁 ;
             第六步由 Mapper 卸载该 Version ,
@@ -526,8 +527,20 @@ public class Repo {
                     .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp() ;
                     .initBackUp()不做数据库的写入 , 将Version备份产生的数据的持久化到数据库
                     由 unLoadVersion 实现" .
-            **数据库写入只发生在两处** : 第一步的建记录 , 与第六步的卸载持久化 .
-            initBackUp 自身**不写数据库 , 也不写 chunk 仓库** , 它只在内存中完成初始化 ,
+            **数据库写入只发生在两处** : 第一步的建记录 , 与第六步的卸载持久化 ;
+            而这两处**同在一个事务之内** :
+            事务提交 , 库里便是一个完整的版本 ; 事务回滚 , 库里便不曾有过它 .
+            **这条不变量 , 取代了 Version 自身那个"是否已初始化"的状态位** :
+            只要一个 Version 存在于数据库中 , 它就一定是完整的 ,
+            不存在"半截的版本" , 也不存在"幽灵版本" .
+            原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                    不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                    只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
+            **chunk 文件不归事务管** :
+            它们在文件系统上 , 事务回滚不了 ;
+            故那次备份的次序仍是"先落 chunk 文件 , 后落引用关系" ,
+            失败时最多留下几个无人引用的 chunk 文件 , 而不会留下悬挂引用 .
+            backUp 自身**不写数据库 , 也不写 chunk 仓库** , 它只在内存中完成初始化 ,
             并把新 chunk 与新身份**暂存进窗口** , 产出待刷新的缓存数据 .
             本 Repo 的职责限于**调用 Version 完成备份** , 备份的内在过程由 Version 自行完成 ,
             本 Repo 不代为编排 ; 同样 , 本 Repo 不直接持有 Version , 一律经由 Mapper 取得 .
@@ -537,45 +550,61 @@ public class Repo {
             故本接口用 try-finally 保证 : 无论备份成功与否 ,
             都走到"窗口要么被保存 , 要么被关闭"这一步 , 不会留下悬着的窗口 .
         */
-        Long versionId = mapper.generateVersion(repoId);
-        Version version = mapper.loadVersion(repoId, versionId);
-        if (version == null) {
-            throw new IllegalStateException("版本加载失败: repo " + repoId + " , version " + versionId);
-        }
-        /* 开窗 . 窗口由本 Repo 持有并监控其整个生命周期 :
-           它携带着此刻的身份识别缓存快照 ( 不可变 , 各 File 并发只读 ,
-           故并发投票的结果不受线程调度影响 ) ,
-           它同时使本次备份占住了本 Repo 的 chunk 机制 ,
-           别的备份再来开窗会被直接拒绝 , 提示"备份正在占用缓存" . */
-        ChunkBackUpWindow window = openBackUpWindow(versionId);
-        boolean saved = false;
+        /* 整次备份被包进一个事务 :
+           建记录 , 写引用 , 写元信息 , 全在其中 ;
+           中途失败则整体回滚 , 库里不会留下半个版本 .
+           **这条不变量取代了 Version 自身那个"是否已初始化"的状态位** :
+           只要一个 Version 存在于数据库中 , 它就一定是完整的 .
+           原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                   不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+                   只要备份失败那么直接回滚 , 不需要留下幽灵Version" . */
         try {
-            Version.BackUpSummary summary = version.initBackUp(window);
-            /* 备份完成后 , 由本 Repo 负责保存窗口 :
-               Version 与 File 期间只在窗口里暂存 , 从未直接改动仓库 .
-               保存时 , 窗口中的一切才原子地落到 chunk 仓库与两张引用表 ,
-               随即将窗口销毁 , 本 Repo 的 chunk 机制重回空闲 .
-               **窗口的保存与关闭接口只由本 Repo 调用** . */
-            saveWindow(versionId);
-            saved = true;
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException("备份失败: repo " + repoId, e);
+            mapper.withinTransaction(() -> {
+                Long versionId = mapper.generateVersion(repoId);
+                Version version = mapper.loadVersion(repoId, versionId);
+                if (version == null) {
+                    throw new IllegalStateException(
+                            "版本加载失败: repo " + repoId + " , version " + versionId);
+                }
+                /* 开窗 . 窗口由本 Repo 持有并监控其整个生命周期 :
+                   它携带着此刻的身份识别缓存快照 ( 不可变 , 各 File 并发只读 ,
+                   故并发投票的结果不受线程调度影响 ) ,
+                   它同时使本次备份占住了本 Repo 的 chunk 机制 ,
+                   别的备份再来开窗会被直接拒绝 , 提示"备份正在占用缓存" . */
+                ChunkBackUpWindow window = openBackUpWindow(versionId);
+                boolean saved = false;
+                try {
+                    Version.BackUpSummary summary = version.backUp(window);
+                    /* 备份完成后 , 由本 Repo 负责保存窗口 :
+                       Version 与 File 期间只在窗口里暂存 , 从未直接改动仓库 .
+                       保存时 , 窗口中的一切才原子地落到 chunk 仓库与两张引用表 ,
+                       随即将窗口销毁 , 本 Repo 的 chunk 机制重回空闲 .
+                       **窗口的保存与关闭接口只由本 Repo 调用** . */
+                    saveWindow(versionId);
+                    saved = true;
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("备份失败: repo " + repoId, e);
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException("chunk 窗口提交失败: repo " + repoId, e);
+                } finally {
+                    /* 备份出错时 , 窗口里的东西统统丢弃 , 仓库分毫未动 ;
+                       但窗口必须让位 , 否则下一次备份无法开窗 .
+                       closeWindow 是幂等的 : 窗口若已被保存 , 它什么也不做 . */
+                    if (!saved) {
+                        closeWindow();
+                    }
+                }
+                /* 卸载该 Version : 它同时把本次备份产生的数据持久化到数据库 ,
+                   使其成为本 Repo 的一个历史版本 .
+                   **卸载之后 , 这个 Version 实例便不再被任何人持有** ,
+                   它随即可以被回收 ;
+                   这是"Version 实例的生命周期由 mapper 负责"的具体体现 .
+                   它仍在事务之内 , 故元信息与那条版本记录同生共死 . */
+                mapper.unLoadVersion(version);
+            });
         } catch (java.sql.SQLException e) {
-            throw new IllegalStateException("chunk 窗口提交失败: repo " + repoId, e);
-        } finally {
-            /* 备份出错时 , 窗口里的东西统统丢弃 , 仓库分毫未动 ;
-               但窗口必须让位 , 否则下一次备份无法开窗 .
-               closeWindow 是幂等的 : 窗口若已被保存 , 它什么也不做 . */
-            if (!saved) {
-                closeWindow();
-            }
+            throw new IllegalStateException("备份事务失败: repo " + repoId, e);
         }
-        /* 卸载该 Version : 它同时把本次备份产生的数据持久化到数据库 ,
-           使其成为本 Repo 的一个历史版本 .
-           **卸载之后 , 这个 Version 实例便不再被任何人持有** ,
-           它随即可以被回收 ;
-           这是"Version 实例的生命周期由 mapper 负责"的具体体现 . */
-        mapper.unLoadVersion(version);
     }
 
     /* 职责实现 :

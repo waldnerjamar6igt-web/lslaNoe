@@ -104,6 +104,7 @@ class RepoStatusConcurrencyTest {
         @Override public List<String> listChunkHashesOfVersion(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
         @Override public List<String> removeVersion(Long repoId, Long versionId) { throw new UnsupportedOperationException(); }
         @Override public void saveRepo(Repo repo) { throw new UnsupportedOperationException(); }
+        @Override public void withinTransaction(Runnable action) { action.run(); }
         @Override public RepoStatusState loadRepoStatus(Long repoId) { return null; }
         @Override public void saveRepoStatus(RepoStatusState state) { throw new UnsupportedOperationException(); }
         @Override public void removeRepo(Long repoId) { throw new UnsupportedOperationException(); }

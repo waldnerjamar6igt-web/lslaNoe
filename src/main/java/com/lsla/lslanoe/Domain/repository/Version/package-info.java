@@ -21,7 +21,13 @@
                     其应该在 VersionMetaInfo这个包内" .
         三 , **File** 与 **FolderStructure** —— Version 的内部结构 .
             二者合起来构成"一个历史版本的全貌" , 使 Version 具备还原能力 .
-        四 , **Enum/VersionState** —— Version 的状态 .
+        四 , **TargetTreeScanner** —— 目标树扫描 .
+            它是一个**无状态的静态工具** ,
+            产出本版本的文件夹结构与全部文件 ;
+            它不向外暴露 , 外部只需调用 Version.backUp 这一个动作 .
+            原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
+                    其本质上就是工具静态函数 ,
+                    甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
         五 , **util/** —— Version 专属的静态工具 :
             切点判定契约 , 投票计票 , 文件身份生成 .
 
@@ -35,5 +41,13 @@
     原话 : "versionEngine这个组件没有存在的必要 ,
             我认为在最新的设计和我们的一致性讨论下 ,
             version 实例 的生命周期 由 mapper进行负责即可" .
+    **本包也不再为 Version 记录"是否已初始化"的状态** :
+    只要一个 Version 存在于数据库中 , 它就一定是完整的 ;
+    这条不变量由事务保证 , 由持久化层兑现 ,
+    不由业务对象自己记一个状态位 .
+    原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+            不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
+            只要备份失败那么直接回滚 , 不需要留下幽灵Version" ;
+           "Version也不需要 isWritable这个状态了" .
 */
 package com.lsla.lslanoe.Domain.repository.Version;
