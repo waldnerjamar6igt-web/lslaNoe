@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.Persistence;
 
 import com.lsla.lslanoe.Domain.Repo.Repo;
-import com.lsla.lslanoe.Domain.Repo.version.Version;
+import com.lsla.lslanoe.Domain.Repo.Version;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -28,7 +28,7 @@ import java.util.List;
     原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
             version的创建必须通过versionEngine进行" .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     本组件自身不持有业务数据 , 只持有数据库连接等基础设施 . 业务数据在数据库中 .
 */
 /* 拥有的状态 :
@@ -258,7 +258,7 @@ public interface Repository {
     /* 组件释意 :
         自动备份状态 .
     */
-    /* 持有的数据 :
+    /* 影射的数据 :
         1. repoId : 所属 repo .
         2. interval : 自动备份间隔 .
         3. lastBackupTime : 上次备份时间 .

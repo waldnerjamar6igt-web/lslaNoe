@@ -11,7 +11,7 @@ import java.nio.file.Path;
     注 : 原话中的 sfcFileId , 在当前设计中即 File 所持有的 fileId ,
     该字段名已由 sfcFileId 改名为 fileId .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     无 . 只持有常量与方法 .
 */
 /* 拥有的状态 :

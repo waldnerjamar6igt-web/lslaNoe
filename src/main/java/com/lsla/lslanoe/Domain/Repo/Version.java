@@ -1,6 +1,8 @@
-package com.lsla.lslanoe.Domain.Repo.version;
+package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
+import com.lsla.lslanoe.Domain.Repo.version.File;
+import com.lsla.lslanoe.Domain.Repo.version.FolderStructure;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.FileRef;
@@ -12,12 +14,31 @@ import java.util.List;
 import java.util.Objects;
 
 /* 组件释意 :
-    因为对于性能的考虑 , 将其从Repo中分离 . 在语义和思维逻辑上是Repo的一部分 .
-    Version 是 其上级repo 在 备份其影射的目标 产生的历史版本 在内存中的单例影射 . 本质上较重 .
-    它是 **VersionEngine 的子组件** : Version 的创建 , 加载 , 只读加载与卸载 ,
+    Version 是 **repo 的逻辑语义空间内的两大主业务对象之一** ,
+    与 Repo 同属一个语义空间 , 同处一个包 .
+    原话 : "首先得设计 repo这个包 , 这个包就是整个 逻辑语义空间 ,
+            里面组件主要包括repo和version , 这两个是很重要的业务对象" ;
+           "Version和Repo应该是位于同一个包内" .
+
+    **它是"某个 repo 之下 , 某个 versionId 所对应的那一个版本"的全部数据的所有者** :
+    即该版本的文件夹结构 , 全部文件的基本数据 , 每个文件的 chunk 顺序表 ,
+    该版本产生的身份识别标记 , 以及该版本的 chunk 引用标记 .
+    原话 : "Version是 对应的repo里面versionId对应的 版本 的 所有数据
+            (需要的chunk文件 , 其产生的身份识别标记 , 版本chunk引用标记 , chunkOrderList等)
+            的全部所有者"
+
+    **它的大部分业务操作都是有 一致性需要的** :
+    它的初始备份 , 删除 , 以及还原操作 , 都需要悲观锁来保证一致性 ,
+    因为这些操作都会触及本 repo 的 chunk 仓库 , 而 chunk 仓库被多个版本共享 .
+    原话 : "并且其大部分业务操作 都是 有 着 一致性需要的 ,
+            所以将其 拆分出来 , 但是由于当前的备份机制 , 导致其 初始备份 , 删除 ,
+            以及还原操作 都需要悲观锁 来保证一致性" .
+
+    **它是 VersionEngine 的子组件** : Version 的创建 , 加载与卸载 ,
     全部由 VersionEngine 统一管理 , 本类不自行决定自己何时被造出 , 何时被销毁 .
     原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
             包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载" .
+
     **它同时是"目标树扫描"这件事的归属者** :
     扫描由本类的静态方法 scanTargetTree 承担 , 它产出本版本的文件夹结构
     与全部未初始化的 File .
@@ -25,9 +46,23 @@ import java.util.Objects;
     而"版本的全貌"是本类的固有物 ;
     且扫描结果只依赖目标树与 versionId , 不依赖任何实例状态 , 故它是静态方法 .
 */
-/* 持有的数据 :
-    持有其所对应的历史下的 文件结构 , 文件的基本数据metaData , 并且持有每个文件切片后的chunk顺序表,因此具有将其还原的能力 ,
-    但因为同一个Repo下的不同Version共用同一个chunk仓库(该仓库由 ChunkManager 独占) , 所有Version的还原得借助Repo .
+/* 影射的数据 :
+    一 , 自身的身份与产生时刻
+        即本版本是谁的 , 它是哪一版 , 它是什么时候产生的 .
+        它与所属的 repoId 共同标定本版本的归属 .
+
+    二 , 该历史版本的全貌
+        即这个版本里有哪些目录 , 每个目录什么样 , 有哪些文件 , 每个文件什么样 ,
+        以及每个文件的内容被切成了哪些 chunk .
+        承载它的两个子组件是 FolderStructure 与 File .
+
+    三 , 本版本产生的身份识别标记
+        即本版本的每个文件 , 经投票定出的内部身份 .
+        它是本版本对历史文件身份的认定 , 归本版本所有 .
+
+    四 , 本版本的 chunk 引用标记
+        即本版本用到了哪些 chunk , 这个 chunk 又归属哪些内部文件身份 .
+        它是一份**声明** , 而非 chunk 本身 .
 
     五 , 它的备份目标根路径
         即**它备份的是哪棵树** . 这条路径在版本创建时便已确定 , 随版本一同落库 .
@@ -37,13 +72,15 @@ import java.util.Objects;
                "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
                 直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" .
 
-    一 , 自身的身份与产生时刻
-        即本版本是谁的 , 它是哪一版 , 它是什么时候产生的 .
-
-    二 , 该历史版本的全貌
-        即这个版本里有哪些目录 , 每个目录什么样 , 有哪些文件 , 每个文件什么样 ,
-        以及每个文件的内容被切成了哪些 chunk .
-        承载它的两个子组件是 FolderStructure 与 File .
+    **chunk 文件本身不归本版本独占** :
+    同一个 repo 下的不同 version 共用同一个 chunk 仓库 ,
+    去重决定了同一份内容在多个版本间只有一份 chunk .
+    故 chunk 的**内容**归 chunk 仓库 ( ChunkManager ) 所有 ,
+    本版本只是通过自己的 chunk 引用标记 , 声明"我需要它们" ;
+    删掉本版本时 , 也只是释放本版本对它们的那一份引用 ,
+    而非删除它们 .
+    原话 : "因为同一个Repo下的不同Version共用同一个chunk仓库(该仓库由 ChunkManager 独占) ,
+            所有Version的还原得借助Repo" .
 
     关于 lazyLoad : 元信息的**权威副本在数据库** . Version 实例在未加载时是空壳(只有 id 与归属) ,
     经加载之后 , 内存中才持有上述文件夹结构与文件 , 且还原只依赖内存中的这份数据 .
@@ -265,7 +302,7 @@ public class Version {
     /* 组件释意 :
         一次目标树扫描的结果 .
     */
-    /* 持有的数据 :
+    /* 影射的数据 :
         一 , 扫描得到的文件夹结构 . 目标为单个文件时为 null .
         二 , 扫描得到的全部 File , 均处于未初始化状态 .
     */
@@ -305,8 +342,9 @@ public class Version {
         在本版本完成备份时调用 , 表示本版本自此持有还原所需的全部元信息 ,
         状态由未初始化转为已初始化 .
         **本方法为 public , 但只能由 VersionEngine 调用** :
-        VersionEngine 与本类分处两个包 ( Domain.Repo 与 Domain.Repo.version ) ,
-        package-private 在这里无法覆盖到调用方 , 故以 public 加调用者约束的方式表达 .
+        VersionEngine 与本类同处 Domain.Repo 包 , 本可用 package-private 覆盖到调用方 ;
+        但本类的构造器与状态迁移方法对外可见 , 是为了让持久化层也能装配它 ,
+        故此处仍以 public 加调用者约束的方式表达 .
         外部不得绕过 VersionEngine 自行改变本类的状态 .
     */
     public void markInitialized() {
@@ -428,7 +466,7 @@ public class Version {
     /* 组件释意 :
         一次备份的汇总结果 .
     */
-    /* 持有的数据 :
+    /* 影射的数据 :
         一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 .
         二 , 本版本全部文件的 chunk 哈希顺序表去重后的集合 .
         三 , 本版本的 versionId .

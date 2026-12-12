@@ -7,7 +7,7 @@ package com.lsla.lslanoe.Domain.Repo;
     然后 异常处理器接收异常 , 对于抛出异常的repo执行和用户手动触发同样的
     直接调用 autoRepoMaintainer 立即执行一次 自动维护" .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     抛出异常时所属的 Repo 的 id , 以及异常描述 .
 */
 /* 拥有的状态 :

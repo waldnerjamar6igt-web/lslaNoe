@@ -64,7 +64,7 @@ import java.util.concurrent.ConcurrentHashMap;
     原话 : "并且还提供 chunkBackUpWindow在被创建给出去的时候 的最新身份识别缓存的快照副本 ,
             提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId>"
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , **窗口打开时的身份识别缓存快照** . chunk 哈希 -> 命中它的内部文件身份集合 .
         各 File 依此投票 . 不可变 , 故可并发只读 .
     二 , **本窗口新登记的身份** . chunk 哈希 -> 内部文件身份 .

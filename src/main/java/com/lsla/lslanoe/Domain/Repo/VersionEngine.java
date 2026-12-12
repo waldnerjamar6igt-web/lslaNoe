@@ -2,7 +2,7 @@ package com.lsla.lslanoe.Domain.Repo;
 
 import com.lsla.lslanoe.Domain.Persistence.Repository;
 import com.lsla.lslanoe.Domain.Repo.Enum.VersionState;
-import com.lsla.lslanoe.Domain.Repo.version.Version;
+import com.lsla.lslanoe.Domain.Repo.Version;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -10,6 +10,11 @@ import java.util.Map;
 
 /* 组件释意 :
     Version 生命周期 管理组件 .
+    它是 **repo 的逻辑语义空间内 , Version 的生命周期管理者** ,
+    与 Repo , Version 同处一个包 .
+    原话 : "首先得设计 repo这个包 , 这个包就是整个 逻辑语义空间 ,
+            里面组件主要包括repo和version , 这两个是很重要的业务对象" ;
+           "versionEngine是为了管理version的生命周期的子组建" .
     它负责 Version 的**全部生命周期动作** : 创建 , 懒加载 , 卸载 .
     原话 : "Version这个对象的 生命周期比较复杂 , 我认为需要 组建来管理Version的生命周期 ,
             包括 创建 , 懒加载 , 只读加载(此时Version不允许写操作) , 和 卸载 ,
@@ -57,7 +62,7 @@ import java.util.Map;
         而非"全局至多一个 Version" . 不同 repo 的 Version 各自独立 ,
         一个 repo 的加载与卸载不会牵动另一个 repo .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , 通往持久化数据的通道 .
         即创建 Version , 读取 Version , 把 Version 的变更写回数据库所依赖的抽象层 .
     二 , 当前在内存中持有的 Version , **按 repoId 分区** .
@@ -84,8 +89,9 @@ import java.util.Map;
     5. 删除 Version : 删除一段历史 , 并交还该版本曾占用的 chunk 哈希清单 .
     7. **驱动 Version 的状态迁移** : 本组件是 Version 生命周期的唯一管理者 ,
        故状态迁移 ( 置可写 / 置只读 / 标记初始化 / 填充 / 清空 ) 一律由本组件发起 .
-       Version 与本组件分处两个包 , 这些状态迁移方法因此是 public ,
-       但其调用者只有本组件 .
+       Version 与本组件同处 Domain.Repo 包 , 这些状态迁移方法因此可以 package-private ;
+       但它们现为 public , 是因为本类的构造与持久化层的装配也需要触达 ,
+       故以 public 加调用者约束的方式表达 , 其调用者只有本组件 .
     **本组件不提供备份与还原接口** : 那两者是 Version 自身的行为 ,
     由 Repo 取得 Version 实例后直接调用 .
     边界 :
@@ -134,7 +140,7 @@ import java.util.Map;
     **它只记录内存中的持有** : 数据库里已经存在却尚未加载的 Version ,
     不在本记录之内 —— 那种 Version 此刻没有实例 , 无从记录状态 .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     当前所持的 Version , 以及它的状态 .
 */
 /* 拥有的状态 :

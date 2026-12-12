@@ -11,7 +11,7 @@ package com.lsla.lslanoe.Domain.Repo.version;
     它与 File 的切分机制同属一套 , 故同在 version 包 .
     它与 ChunkNaming 一样是**对外共享的契约** : 实现方由外部提供 , 故为 public .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     无 . 本接口不规定实现方持有何种数据 .
 */
 /* 拥有的状态 :

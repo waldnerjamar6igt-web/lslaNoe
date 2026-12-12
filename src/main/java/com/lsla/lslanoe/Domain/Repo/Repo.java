@@ -4,16 +4,37 @@ import com.lsla.lslanoe.Domain.Repo.Enum.RepoStatusChange;
 import com.lsla.lslanoe.Domain.Persistence.Repository;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkBackUpWindow;
 import com.lsla.lslanoe.Domain.Repo.chunkManager.ChunkManager;
-import com.lsla.lslanoe.Domain.Repo.version.Version;
+import com.lsla.lslanoe.Domain.Repo.Version;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 
-/* 组件释意
-    这是一个较重的业务对象 , 是单例对象 , 每个 Repo 都是该自动备份软件备份目标仓库的 投影 .
-    需要在内存中持续存在 , 直到 整个软件 在 用户要求 下 对 其影射的 目标目录 彻底停止维护(删除) , Repo才进行销毁 .
+/* 组件释意 :
+    Repo 是 **repo 的逻辑语义空间内的两大主业务对象之一** ,
+    与 Version 同属一个语义空间 , 同处一个包 .
+    原话 : "首先得设计 repo这个包 , 这个包就是整个 逻辑语义空间 ,
+            里面组件主要包括repo和version , 这两个是很重要的业务对象" .
+
+    **它是"一个被备份的目标"的内存投影** :
+    每个 Repo 对应本自动备份软件所影射的一个备份目标 ,
+    该目标只能是一个文件或一个文件夹 .
+    原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
+
+    **它需要在内存中持续存在** ,
+    直到整个软件在用户要求下 , 对其影射的目标目录彻底停止维护(删除) , Repo 才进行销毁 .
+
+    **它对外提供的三个业务动作 , 全部交给 Version 自己去处理** :
+        一 , **新产生备份** —— 由 Version 完成切分 , 投票 , 与本版本的 chunk 引用登记 ;
+        二 , **删除特定版本** —— 由 Version 释放它对 chunk 的引用 , 并交由 chunk 侧清理无头 chunk ;
+        三 , **还原特定版本** —— 由 Version 依其影射的元信息与 chunk 顺序表 , 把该历史形态还原到指定路径下 .
+    原话 : "首先repo 现在的职责 就是 进行 删除特定版本 , 还原特定版本 ,
+            以及新产生备份都直接 交给 Version 自己处理" ;
+           "Version是 对应的repo里面versionId对应的 版本 的 所有数据 ... 的全部所有者" .
+    **Repo 自身不执行业务动作 , 它只负责发起 , 协调 , 与边界** :
+    它持有 Version 的生命周期管理组件与 chunk 管理组件 ,
+    由它们为 Version 提供协作 , 再由 Version 完成实际的业务动作 .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , 自身的身份与目标 .
         即本 Repo 是谁 , 它守护的是哪个路径 , 那个路径是个目录还是个文件 .
         原话 : "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .

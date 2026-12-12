@@ -9,7 +9,7 @@ import java.util.List;
     Version 产出它 , chunk 缓存组件消费它 , 两者之间的传递物 .
     放在 chunkManager 包同时避开了 version 与 chunkManager 两包互相依赖所成的环 .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     该文件本次用到的 chunk 哈希顺序表 , 与投票定出的内部身份 .
 */
 /* 拥有的状态 :

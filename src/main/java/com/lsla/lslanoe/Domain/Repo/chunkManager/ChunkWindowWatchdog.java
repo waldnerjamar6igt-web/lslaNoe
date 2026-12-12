@@ -32,7 +32,7 @@ import java.util.function.LongSupplier;
     它只负责"到点了没有"这一判断 , 真正的销毁交由 ChunkManager 执行 ,
     因为只有 ChunkManager 才是窗口的持有者 .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , **巡看动作** . 到点时调用 , 由 ChunkManager 提供 .
     二 , **闲置阈值** . 由 ChunkManager 提供 , 使阈值可被调整 .
     三 , **调度器** . 一个单线程的定时调度器 , 承载巡看 .

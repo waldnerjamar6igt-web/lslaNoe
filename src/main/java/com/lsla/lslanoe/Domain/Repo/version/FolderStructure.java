@@ -15,7 +15,7 @@ import java.util.Set;
     node have the folder's meta data . tree's struction and order are the folder's struction and order" .
     因此本类是一棵树 , 每个节点(即每个文件夹)各自持有自己的原文件属性 .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , 该文件夹在备份时刻的原文件属性
         即这个目录本身是什么样 : 最后修改时间 , POSIX 权限位 , 属主与属组 .
 

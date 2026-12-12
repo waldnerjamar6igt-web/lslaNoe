@@ -8,7 +8,7 @@ package com.lsla.lslanoe.Domain.Repo.chunkManager;
     抽出来是为了让这个约定只有一份 , 避免两处各写各的 .
     原话 : "我认为应该让切出来的chunk的文件名 直接就是 chunkHash 而不需要后缀了" .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     无 . 只持有常量与方法 .
 */
 /* 拥有的状态 :

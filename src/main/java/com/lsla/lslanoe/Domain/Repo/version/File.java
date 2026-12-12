@@ -25,11 +25,11 @@ import java.util.Set;
     二者都是"一个文件如何完成自己的备份"的组成部分 ,
     与"缓存怎么刷新" , "chunk 文件怎么存"互不相干 .
     依据 : "切分和投票的机制可以做成File的静态函数方法" ;
-           "chunkRepository ... 其职责紧密依附于其持有的数据 , 而不管 chunk的切分 和 投票" ;
+           "chunkRepository ... 其职责紧密依附于其影射的数据 , 而不管 chunk的切分 和 投票" ;
            "chunkCacheInRAM 持有的是 缓存 , 包括 chunk版本引用关系 chunkHash - versionId
             和 chunk与文件引用关系chunkHash-intnlFileId" .
 */
-/* 持有的数据 :
+/* 影射的数据 :
     一 , 该文件在备份时刻的原文件属性
         即这个文件本身是什么样 : 字节数 , 最后修改时间 , POSIX 权限位 , 属主与属组 .
         原话 : "fileMetaDatas : a list . every Node 'fileMetaData' contains the meta data of each file in target folder ." .
@@ -48,7 +48,7 @@ import java.util.Set;
         **本类不持有任何 chunk 部件** .
         chunk 备份窗口 ( ChunkBackUpWindow ) 是在 initBackUp() 执行期间**临时借入**的 ;
         切分与投票则是本类自身的静态方法 , 无须向外部借 .
-        依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
+        依据 : "file 影射的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限 , 其本质上不应该 持有 真正的缓存" .
         **"chunk 仓库的写入权限"在此理解为行为上的权限 , 而非字段上的持有** :
         写入能力由窗口在期间临时授予 , 备份一结束便随之收回 .
@@ -168,7 +168,7 @@ public class File {
         **本构造器不接收任何 chunk 部件** : chunk 备份窗口 ,
         是在 initBackUp() 执行期间**临时借入**的 ,
         本文件自身不留存它们的任何引用 .
-        依据 : "file 持有的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
+        依据 : "file 影射的数据 是 其影射的历史版本的文件的 基本信息 , 和真实匹配的身份 ,
                 以及chunk仓库的写入权限" .
         **两种构造场合** :
         一 , **扫描产出** : 由 Version 的静态扫描方法调用 ,
@@ -375,7 +375,7 @@ public class File {
         单块切分结果的消费者 .
         以回调形式承载"块已切出 , 请接收"这一动作 .
     */
-    /* 持有的数据 :
+    /* 影射的数据 :
         无 . 只承载一个动作 .
     */
     /* 拥有的状态 :
