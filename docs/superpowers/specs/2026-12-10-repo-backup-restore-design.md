@@ -24,13 +24,13 @@
 - `src/main/java/com/lsla/lslanoe/Domain/Repo/Version.java`
 - `src/main/java/com/lsla/lslanoe/Domain/Repo/Enum/RepoStatusChange.java`
 - `src/main/java/com/lsla/lslanoe/Domain/RepoManageEngine/RepoManageEngine.java`
-- `过程描述.md`（用户原话，chunk 方案的唯一出处）
+- 用户原始需求笔记（chunk 方案的唯一出处；该笔记已于 2026-12-12 删除，内容见 git 历史）
 - `docs/RequirmentAnalys/产品需求文档.md`（PRD）
 - `docs/RefineDesign/用户沟通上下文.md`（用户原话，组件边界）
 
 ### 1.2 需求来源分层
 
-chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，PRD 全文没有出现 chunk、hash、去重、分块任何字样。本设计按用户的最新原话（`过程描述.md`）实现 chunk 方案，PRD 用于约束还原的输出形态与冲突处理。
+chunk / hash / 去重 / 投票这套机制**只存在于用户原始需求笔记**，PRD 全文没有出现 chunk、hash、去重、分块任何字样。本设计按用户的最新原话（该笔记，已于 2026-12-12 删除，内容见 git 历史）实现 chunk 方案，PRD 用于约束还原的输出形态与冲突处理。
 
 这是一个已知缺口：PRD 未为 chunk 存储模型留下口径。见 §8 待确认事项 A。
 
@@ -42,7 +42,7 @@ chunk / hash / 去重 / 投票这套机制**只存在于 `过程描述.md`**，P
 
 - G1. `Repo.backUp(Version)` 能把目标路径完整切块、写入本 Repo 的 chunk 仓库、产出可还原的版本清单。
 - G2. `Repo.restoreVersionTo(versionId, path)` 能把指定版本完整还原到指定位置。
-- G3. 同一 Repo 内跨 version 共享 chunk，去重生效（`过程描述.md`："one repo's all version use one same chunkRepo"）。
+- G3. 同一 Repo 内跨 version 共享 chunk，去重生效（用户原话："one repo's all version use one same chunkRepo"）。
 - G4. 每个 Repo 的 chunk 仓库彼此隔离，**不做全局 chunk 去重**（用户本轮明确："全局 chunk 去重依赖于 repo 自己做好 chunk 去重"）。
 - G5. `Version` 的还原只能经由其所有者 `Repo` 间接调用（用户本轮明确）。
 - G6. 组件职责边界清晰，状态不跨组件重复。
@@ -169,7 +169,7 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 ## 5. 需要新增的子组件
 
-以下 8 个组件的**职责边界**从 `过程描述.md` 原话反推得出；**字段与接口签名**是本设计的提议，待用户确认。
+以下 8 个组件的**职责边界**从用户原始需求笔记的原话反推得出；**字段与接口签名**是本设计的提议，待用户确认。
 
 ### 5.1 切分机制（已下沉为 `File` 的静态方法）与 `ChunkBoundaryDetector`（边界检测契约）
 
@@ -668,8 +668,8 @@ Repo.restoreVersionTo(versionId, targetPath)
 
 | # | 事项 | 影响 |
 |---|---|---|
-| A | PRD 全文无 chunk / 去重表述，与 `过程描述.md` 的 chunk 存储模型无口径。是否需要在 PRD 补充一条"存储层采用内容寻址分块去重"？ | 文档一致性，不影响实现 |
-| C | `过程描述.md` 的 `repoName` / `repoLables` 与 PRD R25 的"描述（唯一文字标识，上限 200 UTF-8 字符）"命名与含义不一致。`Repo` 是否需要一个描述字段？ | 影响 Repo 的持有数据 |
+| A | PRD 全文无 chunk / 去重表述，与用户原始需求笔记的 chunk 存储模型无口径。是否需要在 PRD 补充一条"存储层采用内容寻址分块去重"？ | 文档一致性，不影响实现 |
+| C | 用户原始需求笔记的 `repoName` / `repoLables` 与 PRD R25 的"描述（唯一文字标识，上限 200 UTF-8 字符）"命名与含义不一致。`Repo` 是否需要一个描述字段？ | 影响 Repo 的持有数据 |
 | D | PRD UC-16 要求"查看各 Repo 及各 version 版本的占用"。chunk 模型下，version 的物理占用（独占 chunk 字节）与逻辑占用（全部引用字节）不等价，取哪个？ | 影响后续查询单元，不影响本单元 |
 | F | `RepoStatusChange` 枚举目前是空的。本次是否补齐三态（`UNCHANGED` / `BECAME_ABNORMAL` / `RECOVERED_NORMAL`）？`maintainSelfStatus` 本单元不实现，但枚举可先补。 | 影响是否动 `Enum/RepoStatusChange.java` |
 | I | `chunkManager` 包内是否还需要一个 public 门面类？本轮采取的是"`ChunkManager` 是 `Repo` 直接接触的唯一入口，备份期间各 `File` 接触的是 `ChunkBackUpWindow`，内部件全部 package-private"的做法。 | 影响 §10 文件落点 |

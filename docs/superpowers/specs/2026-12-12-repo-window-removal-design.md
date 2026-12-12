@@ -270,9 +270,9 @@ public static java.util.Set<String> listChunkHashes(Path chunkRepoPath) throws I
 public static boolean deleteOne(Path chunkRepoPath, String chunkHash) throws IOException;
 ```
 
-**依据**：「cause chunkRepo's each chunk named chunkHash.chunk . it's easy to find and search.which chunk in chunkRepo don't hit the chunkHashList get cleaned」（`过程描述.md`）。
+**依据**：「cause chunkRepo's each chunk named chunkHash.chunk . it's easy to find and search.which chunk in chunkRepo don't hit the chunkHashList get cleaned」（用户原始需求笔记；该笔记已于 2026-12-12 删除，内容见 git 历史）。
 
-**命名的一处出入**：`过程描述.md` 写的是 `chunkHash.chunk` 带后缀，而项目现约定是**不带后缀**（「我认为应该将切出来的chunk的文件名 直接就是 chunkHash 而不需要后缀了」，`ChunkNaming`）。`listChunkHashes` 按 `ChunkNaming` 反解即可，不必改约定。
+**命名的一处出入**：用户原始需求笔记写的是 `chunkHash.chunk` 带后缀，而项目现约定是**不带后缀**（「我认为应该将切出来的chunk的文件名 直接就是 chunkHash 而不需要后缀了」，`ChunkNaming`）。`listChunkHashes` 按 `ChunkNaming` 反解即可，不必改约定。
 
 **现有的 `deleteWholeRepo` 是「整个 chunk 仓库删光」**，用在 `cleanHeadlessChunk` 的逐 chunk 循环里会抹掉全 repo 的 chunk —— 必须换成逐个删。
 
@@ -379,7 +379,7 @@ public static boolean deleteOne(Path chunkRepoPath, String chunkHash) throws IOE
 两种收法（择一即可，落到建表时）：
 
 - **表2 加唯一约束 `(repo_id, chunk_hash)`** —— 与注释的意图一致，「先到者定身份」由数据库兑现。但表1 的复合主键含 version_id，同一 chunk 被多版本引用是合法的，两者结构不对称。
-- **回到 `过程描述.md` 原设计的单表** ——「only one table : chunkHash - intnlFileId - versionId , n : n : n」，一行同时表达「谁需要它」与「它归谁」。表1/表2 的拆分是本项目早前的设计选择，与原话有出入。
+- **回到用户原始需求笔记原设计的单表** ——「only one table : chunkHash - intnlFileId - versionId , n : n : n」，一行同时表达「谁需要它」与「它归谁」。表1/表2 的拆分是本项目早前的设计选择，与原话有出入。
 
 本轮**不动**，因为项目至今没有 migration，表结构尚未落地；写死在此处记录，等建表时一并定夺。
 
