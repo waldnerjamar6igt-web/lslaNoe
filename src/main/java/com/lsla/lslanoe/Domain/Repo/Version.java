@@ -25,7 +25,24 @@ import java.util.Objects;
     该版本产生的身份识别标记 , 以及该版本的 chunk 引用标记 .
     原话 : "Version是 对应的repo里面versionId对应的 版本 的 所有数据
             (需要的chunk文件 , 其产生的身份识别标记 , 版本chunk引用标记 , chunkOrderList等)
-            的全部所有者"
+            的全部所有者" .
+
+    **它所影射的数据 , 具体是这五样** :
+        一 , **该版本的 chunkHash-versionId 引用** ;
+        二 , **该版本备份时产生的文件历史身份标识表** ( chunkHash-intnlFileId ) ;
+        三 , **该版本本次备份产生的全部 chunk** ( 名义上 ; 实际上没有单独追踪它的必要 ) ;
+        四 , **该版本的全部 File 与 FolderStructure** ;
+        五 , **它自身的身份信息** ( versionId , generateTime 等 ) .
+    原话 : "每个version 持有 其 该版本的 chunkHash-versionId引用 ,
+            和 名以上自身备份时候产生的 文件历史身份标识表(chunkHash-intnlFileId) ,
+            和自己由于本次备份产生的全部chunk(名义上,实际上完全没有追踪的必要性) ,
+            以及其所有的 File 和 folderStruction" .
+    **第三样"名义上持有 , 实际不追踪"** :
+    同一 repo 下的不同版本共用同一个 chunk 仓库 , 去重决定了同一份内容
+    在多个版本间只有一份 chunk ;
+    故本版本对 chunk 的关系 , 表达为"引用"而非"拥有" .
+    删掉本版本 , 释放的是它那一份引用 , 而 chunk 本身还在 ;
+    它是否真的无人再要 , 那要问全表 , 不是本版本自己能回答的 .
 
     **它的大部分业务操作都是有 一致性需要的** :
     它的初始备份 , 删除 , 以及还原操作 , 都需要悲观锁来保证一致性 ,
@@ -550,11 +567,29 @@ public class Version {
         Version 的生命周期归 VersionEngine 管 , 本类不自行决定自己的生死 .
         **它同样不自行从数据库中删除自己的记录** ,
         那是持久化层的职责 ; 本方法只打标记 , 并清空内存中持有的元信息 .
-        本版本在数据库中的记录与 chunk 引用关系的清理由 Repository 与 chunk 支撑门面另行完成 .
+        **本方法要清除的数据 , 精确到这四样** :
+        一 , **本版本在表1 中的全部行** ( chunkHash-versionId ) ;
+        二 , **本版本的全部 File 记录** ;
+        三 , **本版本的 FolderStructure 记录** ;
+        四 , **本版本自身的记录** ( versionId , generateTime 等 ) .
+        原话 : "其删除删除职责 应该更具体 , 是删除 chunkHash-versionId 和 file 以及
+                folderStruction 以及自身的 信息 versionId , generateTime 以及 等等的信息" .
+        **它不删除 chunk 文件** :
+        chunk 文件是整个 repo 共用的 , 同一份内容在多个版本间只有一份 ;
+        本版本消失 , 只意味着它不再需要那些 chunk ,
+        至于那些 chunk 是否已无人需要 , 要问全表才知道 .
+        那件事归 Repo .
+        原话 : "而不包括 删除 chunk 文件" .
         **本方法为 public , 但只能由 VersionEngine 调用** . 同 markInitialized .
     */
     public void removeSelf() {
+        /* 一 , 打标记 . 本版本自此进入待删除状态 .
+           随后的持久化写回会扫描到这个标记 , 并据此真正清除本版本的元信息 :
+           它的全部 File , 它的 FolderStructure , 以及它自身的记录 . */
         this.isRemoved = true;
+        /* 二 , 清空本版本在内存中持有的元信息 :
+           它的文件夹结构 , 它的全部文件 , 以及"已初始化"这个状态本身 .
+           这些数据自此不再有用 , 留着只会占内存 . */
         this.folderStructure = null;
         this.files = List.of();
         this.initialized = false;

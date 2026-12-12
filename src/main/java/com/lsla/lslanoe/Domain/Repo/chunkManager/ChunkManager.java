@@ -484,10 +484,12 @@ public final class ChunkManager {
                 也就是清除有对应的versionId的那些列" .
         本接口只管表1 的删除 , **不清理表2 , 也不删 chunk 文件** :
         哪些 chunk 因此失去了全部版本引用 , 是"表1 中该哈希已无任何行"这一事实 ,
-        判断与清理交由 cleanHeadlessChunk 统一执行 .
+        判断与清理交由那次无头 chunk 扫描统一执行 .
         如此分工 , 是因为"删掉一个版本"与"扫出无头 chunk"是两件事 :
         前者由版本删除动作触发 , 后者是一次全库扫描 ,
         后者可以顺带清理此前任何原因造成的无头 chunk .
+        **它与开窗互斥** , 那道闸门与本次删除同在本组件的监视器上 ,
+        故备份期间不可能删版本 .
     */
     public void removeCacheFresh(Long versionId) throws SQLException {
         throw new UnsupportedOperationException("版本引用清理实现待补");
@@ -497,7 +499,7 @@ public final class ChunkManager {
         扫描并清除无头 chunk .
     */
     /* 接口释意 :
-        无输入 , 无返回 .
+        无输入 , 输出本次清除了多少个 chunk .
     */
     /* 接口职责 :
         扫描表2 中的全部 chunk 哈希 , 凡在表1 中已不存在的 , 即为**无头 chunk** ,
@@ -509,9 +511,41 @@ public final class ChunkManager {
         判据是"表1 中没有该哈希" : 表1 是 chunk 存活的唯一权威来源 ,
         表2 中出现而表1 中没有的 , 说明已无任何版本需要它 .
         清除动作包含两项 : 删除表2 中该哈希的行 , 删除 chunk 仓库中对应的文件 .
-        该动作应在删除版本之后执行 , 使刚被删除的版本所释放的 chunk 得到清理 .
+
+        **它是"执行" , 不是"决策"** :
+        何时该扫 , 扫完算不算数 , 由 Repo 编排 ;
+        本组件只负责把那一次扫描做实 .
+        原话 : "cleanHeadlessChunk 这个职责 应该 让 repo 去做 ,
+                这个接口本质上有一定的竞写下的一致性问题 ,
+                需要后面仔细斟酌一下 .
+                这个 职责应该交给 涉及了 对于 chunkVersion引用表 ,
+                历史身份标记表 , 以及chunk仓库的 数据原子性 ,
+                所以交给repo 去实现这个接口比较好" .
+
+        **它与开窗互斥 , 这道闸门必须在本组件内** :
+        本方法与 openBackUpWindow 同在本组件的监视器上 ,
+        故二者不可能同时进行 ;
+        若此刻已经开着窗口 , 本方法**拒绝执行** , 返回 0 .
+        理由 : 备份期间 , chunk 管理器的内存缓存里 ,
+        有本次备份**尚未提交**的 chunk ;
+        若此刻扫描 , 那些 chunk 在表1 中还查不到 ,
+        会被误判成无头而删掉 , 连同刚写下的文件 .
+        这就是"扫无头 chunk 有竞写一致性问题的"的实际形态 .
+        原话 : "这个接口本质上有一定的竞写下的一致性问题" ;
+               "备份期间 , 其边界就是 清理无头chunk单靠其一个无法完成" .
+
+        **它不承诺整批原子** :
+        一次扫描要删很多行 , 也可能删很多文件 ;
+        若中途失败 , 可能留下删了一半的状态 .
+        彻底解决要靠数据库事务把这批删除包起来 ,
+        那需要与持久化层协调 , 属后续待定之项 .
     */
-    public void cleanHeadlessChunk() throws SQLException, IOException {
+    public synchronized int sweepHeadlessChunks() throws SQLException, IOException {
+        /* 此刻正开着备份窗口 : 本轮不扫 .
+           窗口里暂存的 chunk 尚未落表 , 扫了就是误杀 . */
+        if (currentWindow != null) {
+            return 0;
+        }
         throw new UnsupportedOperationException("无头 chunk 清理实现待补");
     }
 
@@ -553,7 +587,7 @@ public final class ChunkManager {
     */
     /* 接口职责 :
         以表1 去重得出 . 作为物理清理的存活基准 ,
-        供 cleanHeadlessChunk 内部执行差集删除 .
+        供 Repo 编排那次无头 chunk 扫描时 , 与全量集合作差 .
     */
     public Set<String> listLiveChunkHashes() throws SQLException {
         throw new UnsupportedOperationException("存活集合查询实现待补");

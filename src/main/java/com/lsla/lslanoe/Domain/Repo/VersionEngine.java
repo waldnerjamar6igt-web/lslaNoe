@@ -392,14 +392,26 @@ public class VersionEngine {
         删除分两步 :
         一 , 读出该 Version 在 chunk 引用关系表1 中所占的全部 chunk 哈希 ,
             并从数据库中删除该 Version 的元信息记录 , 结束其内存生命周期 ;
-        二 , 把 versionId 与读出的 chunk 哈希清单交还给调用方 ,
-            由调用方交给它自己那个 repo 的 chunk 引用关系管理组件 ,
+        二 , 令该版本自己打上待删除标记 , 并清空其在内存中持有的元信息 .
+            真正的元信息清除 ( 它的 File , 它的 FolderStructure , 它自身的记录 ) ,
+            由随后的持久化写回扫描该标记后完成 ;
+        三 , 把 versionId 与读出的 chunk 哈希清单交还给调用方 ,
+            由调用方 ( Repo ) 交给它自己那个 repo 的 chunk 引用关系管理组件 ,
             执行"清除表1 中命中该 versionId 的行"与"扫描并清除无头 chunk" .
         **为何不由本组件直接清理 chunk 引用** : 本组件是全体 Repo 共用的 ,
         而 chunk 引用关系表按 repoId 分区 , 每个 repo 各有一套 ;
         本组件若要直接清理 , 就得先知道该 repo 的引用表管理组件 ,
         那等于让一个共用组件持有 per-Repo 的部件 , 与"共用而不串味"的要求相悖 .
         故本组件只负责版本自身 , 把 chunk 引用的清理交回给持有它的那个 repo .
+        **它也不负责"扫无头 chunk"** :
+        那是一次触及表1 , 表2 与 chunk 仓库三者的全表扫描 ,
+        涉及三者的原子性 , 归 Repo 编排 .
+        原话 : "cleanHeadlessChunk 这个职责 应该 让 repo 去做 ,
+                这个接口本质上有一定的竞写下的一致性问题 ,
+                需要后面仔细斟酌一下 .
+                这个 职责应该交给 涉及了 对于 chunkVersion引用表 ,
+                历史身份标记表 , 以及chunk仓库的 数据原子性 ,
+                所以交给repo 去实现这个接口比较好" .
         **隔离** : 只能删除属于该 repo 的 Version .
     */
     public List<String> removeVersion(Long repoId, Long versionId) {

@@ -53,6 +53,12 @@ import java.util.Objects;
         它是什么时候被创建的 .
         原话 : "其真正持有的数据 就是 所有的versionId引用 , 和 repoId , targetPath , generateTime" ;
                "一个 Repo 指向本机的一个路径 ; 该路径只能是一个文件或一个文件夹" .
+        **它影射的 , 是整个 repo 的全部数据** :
+        其名下每一个 version 的元信息 , 每一条 chunk 引用关系 ,
+        每一条历史身份标记 , 以及 chunk 仓库中的每一份 chunk .
+        但它**内存中只留得下一把 id** , 其余的按需去库里取 .
+        原话 : "repo , version , repoStatus 本质上 都是 数据库中 所对应数据的全部影射 .
+                repo前面说过 , 其就是repo的全部数据的影射" .
 
     二 , **各 version 的 id 引用** .
         即本 repo 下有哪些历史版本 .
@@ -158,6 +164,13 @@ import java.util.Objects;
                然后将window销毁" .
     7. **本 Repo 对 chunk 仓库与引用表的全部操作 , 一律经由 ChunkManager 完成** ,
        不直接接触 chunk 文件仓库 , 不直接读写 chunk 引用表 .
+       **但"何时该扫无头 chunk"这个决策 , 归本 Repo** :
+       那一次扫描要同时触及表1 , 表2 与 chunk 仓库 ,
+       这三者的原子性只有本 Repo 能守住 ;
+       而物理动作仍由 chunk 管理器执行 , 因为 chunk 仓库路径归它独占 .
+       原话 : "这个 职责应该交给 涉及了 对于 chunkVersion引用表 ,
+               历史身份标记表 , 以及chunk仓库的 数据原子性 ,
+               所以交给repo 去实现这个接口比较好" .
        原话 : "其对于 chunk文件仓库 没有写的权限" ;
               "其职责就是 新增 和 删除 chunk必须调用他" ;
               "对这些数据的全部更改都必须通过调用chunkManager实现 ,不可越过" .
@@ -600,40 +613,106 @@ public class Repo {
         return isRemoved;
     }
 
-    public void removeVersion(Long versionId){
-        /* 职责实现 :  实现Repo承诺的 删除备份产生的指定历史版本
+    /* 职责实现 :
+        实现Repo承诺的 删除备份产生的指定历史版本 .
+    */
+    /* 接口释意 :
+        输入要删除的版本 id .
+    */
+    /* 接口职责 :
+        删除一段历史 , 并维护本 Repo 的 chunk 仓库 .
+        **它分成两段 , 责任方不同** :
+        一 , **删掉"这个版本"这件事 , 归 Version 自己** :
+            该版本在表1 中的行 , 它的全部 File , 它的 FolderStructure ,
+            以及它自身的记录 ( versionId , generateTime 等 ) ,
+            都由 Version 的删除职责承担 .
+            原话 : "其删除删除职责 应该更具体 , 是删除 chunkHash-versionId 和 file 以及
+                    folderStruction 以及自身的 信息 versionId , generateTime 以及 等等的信息" ;
+                   "version.removeSelf(); 的实现机制应该同理" .
+        二 , **"还有谁需要这些 chunk"这件事 , 归本 Repo** :
+            因为这要扫**整张表1** , 才知道哪些 chunk 已经没有任何版本引用 ;
+            而一个版本只看得到自己那几行 , 它答不了这个问题 .
+            原话 : "考虑到其真实实现 , 过程中数据一定得扫整个chunkHash-versionId表 ,
+                    这样的话就让 removeSelf这个接口 触及到了 其他version的 chunkHashVersion引用表 ,
+                    所以 cleanHeadlessChunk 这个职责 应该 让 repo 去做" .
 
-        */
-        /* 接口释意 :
-            输入要删除的版本 id .
-        */
-        /* 接口职责 :
-            删除一段历史 , 并维护本 Repo 的 chunk 仓库 .
-            第一步经由 VersionEngine 删除该版本的元信息记录 ,
-            并取回该版本曾占用的 chunk 哈希清单 ;
-            第二步把 versionId 交给本 Repo 的 chunk 管理器 ,
-            清除表1 中命中该 versionId 的行 ;
-            第三步由它扫描并清除无头 chunk : 凡因此失去全部版本引用的 chunk ,
-            其表2 的行与磁盘上的 chunk 文件都应被移除 .
-            原话 : "chunkRepository的职责就是 删除 对应的chunk - version 列 ,
-                    并且顺便执行一次 扫描并且清除无头chunk" ;
-                   "其更新缓存的接口 只应该被 repo调用" .
-            **清理无头 chunk 之所以需要两个组件配合 , 单靠其一无法完成** :
-            缓存侧负责扫出哪些 chunk 已失去全部版本引用 , 并清掉它们在表2 中的行 ;
-            文件系统侧负责删除磁盘上对应的 chunk 文件 .
-            原话 : "其边界就是 清理无头chunk单靠其一个无法完成" ;
-                   "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限" .
-            **合并后的 chunk 管理器把两侧合为一处** ,
-            故这两步对它而言是同一个动作的两半 .
-            原话 : "合并的组件应该叫做chunkEngine" .
-            **本 Repo 不直接触碰 chunk 文件与引用表** , 这几步一律经由它完成 .
-        */
+        **执行次序 , 不可颠倒** :
+        一 , 先令该版本自毁 , 使表1 中属于它的行消失 ;
+        二 , 再扫全表 , 把因此失去全部版本引用的 chunk 判为无头 , 清掉表2 的行与磁盘上的文件 .
+        反了则扫不到刚释放的 chunk , 那批文件会一直留到下一次扫描 .
+        原话 : "chunkRepository的职责就是 删除 对应的chunk - version 列 ,
+                并且顺便执行一次 扫描并且清除无头chunk" .
+
+        **清无头 chunk 之所以需要两个组件配合 , 单靠其一无法完成** :
+        chunk 管理器负责扫出哪些 chunk 已失去全部版本引用 , 并清掉它们在表2 中的行 ,
+        以及删除磁盘上对应的 chunk 文件 ;
+        本 Repo 负责**编排**这次扫描 , 并保证它与备份互斥 .
+        原话 : "其边界就是 清理无头chunk单靠其一个无法完成" ;
+               "chunkFileSys 持有的就是 chunk文件仓库的 增删 权限" .
+        **本 Repo 不直接触碰 chunk 文件与引用表** , 这几步一律经由 chunk 管理器完成 ;
+        本 Repo 决定的是"何时扫" , 而不是"怎么删" .
+    */
+    public void removeVersion(Long versionId) {
+        /* 一 , 令该版本自毁 . 它会清除 :
+           该版本在表1 中的行 , 它的全部 File , 它的 FolderStructure , 它自身的记录 .
+           同时取回该版本曾占用的 chunk 哈希清单 . */
         List<String> removedChunkHashes = versionEngine.removeVersion(repoId, versionId);
+
+        /* 二 , 把 versionId 交给本 Repo 的 chunk 管理器 ,
+           清除表1 中命中该 versionId 的行 .
+           **这一步与第一步同属"删掉这个版本" , 只是落在 chunk 引用维度上** . */
         try {
             chunkManager.removeCacheFresh(versionId);
-            chunkManager.cleanHeadlessChunk();
-        } catch (java.sql.SQLException | java.io.IOException e) {
+        } catch (java.sql.SQLException e) {
             throw new IllegalStateException("chunk 引用清理失败: repo " + repoId, e);
+        }
+
+        /* 三 , 扫全表 , 清无头 chunk .
+           这一步要问的是"哪些 chunk 已经没有任何版本要了" ,
+           那只有扫整张表1 才知道 , 故归本 Repo 编排 . */
+        cleanHeadlessChunk();
+    }
+
+    /* 职责实现 :
+        扫描本 Repo 的 chunk 引用表 , 清除已成为无头的 chunk .
+    */
+    /* 接口释意 :
+        无输入 , 输出本次清除了多少个 chunk .
+    */
+    /* 接口职责 :
+        **本接口归本 Repo , 不归 chunk 管理器** :
+        一次无头 chunk 扫描 , 要同时触及三样东西 :
+        一 , 表1 ( chunkHash-versionId ) —— chunk 存活与否的**唯一权威** ;
+        二 , 表2 ( chunkHash-intnlFileId ) —— 身份标记 ;
+        三 , chunk 文件仓库 —— 物理文件 .
+        这三者的原子性 , 必须在**一个**地方被守住 ;
+        而那个地方必须是本 Repo , 因为只有它同时看得见这三条 .
+        原话 : "这个 职责应该交给 涉及了 对于 chunkVersion引用表 ,
+                历史身份标记表 , 以及chunk仓库的 数据原子性 ,
+                所以交给repo 去实现这个接口比较好" .
+
+        **它必须与备份互斥** :
+        备份期间 , chunk 管理器内存里暂存着本次备份**尚未提交**的 chunk ;
+        那些 chunk 在表1 中还查不到 , 此刻扫过去就会被误判成无头 ,
+        连同刚写下的文件一并删掉 .
+        这道闸门由 chunk 管理器自己把守 ( 它与开窗同在一个监视器上 ) ,
+        故窗口开着时 , 那次扫描会被直接拒绝 .
+        原话 : "这个接口本质上有一定的竞写下的一致性问题 ,
+                需要后面仔细斟酌一下" .
+
+        **本接口当前只做编排 , 不定策略** :
+        一 , **是否扫** —— 交给 chunk 管理器的闸门去判 ;
+        二 , **扫到什么程度** —— 目前是一次全量扫描 ;
+        三 , **中途失败怎么办** —— 目前没有整批原子性的保证 ,
+            可能留下删了一半的状态 ;
+            要彻底解决 , 需与持久化层协调 , 用一个事务把这批删除包起来 ,
+            那属后续待定之项 .
+    */
+    public int cleanHeadlessChunk() {
+        try {
+            return chunkManager.sweepHeadlessChunks();
+        } catch (java.sql.SQLException | java.io.IOException e) {
+            throw new IllegalStateException("无头 chunk 清理失败: repo " + repoId, e);
         }
     }
 }

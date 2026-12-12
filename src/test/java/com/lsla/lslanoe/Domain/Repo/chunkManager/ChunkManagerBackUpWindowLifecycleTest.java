@@ -263,6 +263,43 @@ class ChunkManagerBackUpWindowLifecycleTest {
     }
 
     /* 职责实现 :
+        验证窗口开着的时候 , 无头 chunk 扫描被直接拒绝 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        这道闸门是"扫无头 chunk 有竞写一致性问题的"的实际形态 :
+        备份期间 , 窗口里暂存的 chunk 尚未落表 ,
+        此刻扫过去 , 它们会被误判成无头 , 连同刚写下的文件一并删掉 .
+        原话 : "这个接口本质上有一定的竞写下的一致性问题 ,
+                需要后面仔细斟酌一下" ;
+               "备份期间 , 其边界就是 清理无头chunk单靠其一个无法完成" .
+        **它与开窗同在一个监视器上** , 故二者不可能同时进行 ;
+        窗口开着 , 扫描便被拒绝 , 返回 0 .
+    */
+    @Test
+    void 窗口开着时无头chunk扫描被拒绝() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000L);
+        ChunkManager manager = newManager(clock);
+        try {
+            manager.openBackUpWindow(11L);
+
+            /* 窗口开着 : 扫描被拒 , 不该有任何动作 . */
+            assertEquals(0, manager.sweepHeadlessChunks());
+
+            /* 窗口关掉之后 , 扫描才被放行 .
+               它此刻尚未实现 , 故抛出待补异常 . */
+            manager.closeWindow();
+            assertThrows(UnsupportedOperationException.class, () -> manager.sweepHeadlessChunks());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            manager.close();
+        }
+    }
+
+    /* 职责实现 :
         触发一次看门狗巡看 .
     */
     /* 接口释意 :
