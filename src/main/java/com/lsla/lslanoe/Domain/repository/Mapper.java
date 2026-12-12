@@ -118,14 +118,17 @@ import java.util.List;
            原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
                    不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
                    只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
-       二 , **加载** ( loadVersion ) : 把数据库中的 Version 读成内存里的实例 ,
-           连同其文件夹结构 , 文件元信息与 chunk 顺序表一并取出 , 返回其引用 .
-       三 , **卸载** ( unLoadVersion ) : 把内存中 Version 的全部状态写回数据库 ,
-           随后该实例的内存生命周期即告结束 .
-       四 , **删除** ( removeVersion ) : 把该 Version 在数据库中的全部元信息清除 ,
-           使其不再是一个历史版本 .
-       **这四件事全是"数据进 , 数据出" , 没有一件需要另立组件** ;
+       二 , **装载与保存** ( get / save ) :
+           get 把数据库中的 Version 读成内存里的实例 , 返回其引用 ;
+           save 把内存中 Version 的全部状态写回数据库 ,
+           随后该实例的内存生命周期即告结束 ;
+           若该实例已被标记待删除 , save 还会真正清除它的元信息 .
+       **这三件事全是"数据进 , 数据出" , 没有一件需要另立组件** ;
        而 Version 的引用也不必在好几个组件之间转手 .
+       **删除版本不再由本组件承担** :
+       它已归 Version 自己 ( removeSelf 打标记 , save 兑现) ,
+       故本组件不另设一个"立即删除版本"的口子 ,
+       免得持久化层与 Version 各自都有一套删版本的路子 .
        原话 : "versionEngine这个组件没有存在的必要 ,
                我认为在最新的设计和我们的一致性讨论下 ,
                version 实例 的生命周期 由 mapper进行负责即可" .
@@ -240,12 +243,12 @@ public interface Mapper extends ChunkRefs {
         其数据本体目录为 备份库/<repoId>/<versionId>/ .
         **它不返回 Version 实例** :
         因为它只落库 , 不加载 ;
-        调用者拿着这个 versionId , 再显式调用 loadVersion 才拿得到实例 .
+        调用者拿着这个 versionId , 再显式调用 get 才拿得到实例 .
         原话 : ".generateVersion(RepoId) 应该返回 versionId ,
                 此时只是在数据库中创建 , 不对其进行加载 ,
                 要求 调用者必须手动 调用 loadVersion(repoId,versionId)进行加载" .
         **本方法只落库 , 不加载** :
-        它返回 versionId , 调用者必须**手动**调用 loadVersion(repoId, versionId) 才能取得实例 .
+        它返回 versionId , 调用者必须**手动**调用 get(repoId, versionId) 才能取得实例 .
         原话 : ".generateVersion(RepoId) 应该返回 versionId ,
                 此时versionEngine只是在数据库中创建 , 不对其进行加载 ,
                 要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载" .
@@ -289,22 +292,25 @@ public interface Mapper extends ChunkRefs {
     List<Repo> loadRepos();
 
     /* 职责实现 :
-        实现Mapper承诺的 在需要还原时从数据库中获得version .
+        装载一个 Version 实例 .
     */
     /* 接口释意 :
-        输入所属 repoId 与要获取的 versionId .
+        输入所属 repoId 与 versionId .
+        输出该 Version 的内存实例 .
     */
     /* 接口职责 :
-        取出该 version 的文件夹结构 , 每个文件的 metaData 与 chunk 顺序表 ,
-        构造出已持有这些元信息的 Version 实例并返回 , 使其在内存中具备还原能力 .
-        元信息以 FolderStructure 与 File 的形式承载 , 二者都是 Version 的子组件 .
-        元信息的组装由 Version 自身完成 , 本组件只负责读出数据 .
+        **本方法是一段内存生命的开始** : 从此 , 该 Version 实例由调用方持有 ,
+        直到它被交还给 save .
+        它把数据库中的 Version 读成内存里的实例 ,
+        连同其文件夹结构 , 文件元信息与 chunk 顺序表一并取出 ,
+        使其在内存中具备还原能力 .
+        原话 : "version 实例 的生命周期 由 mapper进行负责即可" .
+        **它不创建 Version** : 建记录是 generateVersion 的事 ,
+        且那一步必须发生在一次备份的事务之内 ;
+        失败则整体回滚 , 库里不会留下半个版本 .
+        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
+                不可能出现幽灵Version" .
         失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
-        **本方法是取得 Version 实例的唯一途径** :
-        generateVersion 只在数据库中创建 , 不加载 ;
-        必须由调用方显式调用本接口 .
-        原话 : "要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载 ,
-                .loadVersion()接口 返回Version的引用 , 这时候Repo可以 调用Version提供的 initBackUp()" .
     */
     /* 一致性 :
         竞写 : **存在** . 该版本可能正被另一个线程删除 .
@@ -313,133 +319,49 @@ public interface Mapper extends ChunkRefs {
         原子性 : **一次读取一个版本的全貌 , 应当是一个事务** ,
                否则文件夹结构与文件列表可能来自两个不同的时刻 .
     */
-    Version loadVersion(Long repoId, Long versionId);
+    Version get(Long repoId, Long versionId);
 
     /* 职责实现 :
-        实现Mapper承诺的 提供repo和version的刷新一致性接口 .
+        保存一个 Version 实例 , 并终结它的内存生命 .
     */
     /* 接口释意 :
-        输入已被 Repo 备份填充的 version .
+        输入运行时 version .
     */
     /* 接口职责 :
-        把该 version 备份产生的一切数据持久化到数据库 :
+        把该 version 的当前内存状态写回数据库 :
         一 , 该版本的文件夹结构 ;
         二 , 全部文件的基本信息 ( 相对路径 , 大小 , 修改时间 , 权限 , 属主属组 ) ;
         三 , 每个文件的历史身份 ( fileId 与 intnlFileId ) ;
         四 , 每个文件的 chunk 哈希顺序表 .
-        使运行时状态与数据库状态保持一致 .
-        **Version 的备份动作 ( backUp ) 自身不写数据库** ,
-        备份产生的数据统一在卸载时落库 ;
-        而这一次落库 , 与建记录同在一次备份的事务之内 .
-        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
-                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
-                的持久化到数据库 由 versionEngine.unLoadVersion(repoId) 实现" .
+        **并终结该实例的内存生命** : 此后它不再被任何人持有 , 随即可以被回收 .
+        原话 : "操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
+        **本方法同时是"销毁 version"的落笔处** :
+        若该 version 已被标记为待删除 , 本方法在写回标记之外 ,
+        还要把该 version 的元信息记录真正清除 ,
+        使其不再是一个历史版本 ;
+        并在**同一事务内**先清掉它在表1 中的行 , 再谈其余 .
+        原话 : "version.removeSelf(); 的实现机制应该同理" .
+        **次序很要紧** : 不先清表1 , 无头 chunk 的判定就会读到尚未清除的行 ,
+        把该删的 chunk 判成"还有人要" .
+        **它取代了旧的四个方法** :
+        loadVersion / saveVersion / unLoadVersion / refreshVersion ;
+        "写回"与"收尾"本就是一件事 , 不必分成两个动作 .
+        原话 : "versionEngine这个组件没有存在的必要 ,
+                我认为在最新的设计和我们的一致性讨论下 ,
+                version 实例 的生命周期 由 mapper进行负责即可" .
     */
     /* 一致性 :
-        竞写 : **存在** . 两个不同的版本可以同时被卸载 ,
-               各写各的行 , 互不干涉 ;
-               同一个版本被两次卸载 , 则是重复写 , 后者覆盖前者 , 无害 .
+        竞写 : **存在** . 同一个 version 被两次写回 , 后者覆盖前者 , 无害 ;
+               但写回与"删除该版本"并发 ,
+               若删除先落库 , 写回会把已删的版本又写回来 , 故二者必须互斥 .
         原子性 : **一次版本落库 , 应当是一个事务** :
                它要写文件夹结构 , 写全部文件 , 写身份 ;
                中途失败会留下"文件夹结构已写 , 文件没写"的版本 ,
                而该版本看起来是完整的 , 还原时才会发现文件缺失 .
                故这一批写必须同生共死 .
     */
-    void saveVersion(Version version);
+    void save(Version version);
 
-    /* 职责实现 :
-        把一个 Version 的全部状态写回数据库 , 并结束它的内存生命周期 .
-    */
-    /* 接口释意 :
-        输入要卸载的 Version .
-    */
-    /* 接口职责 :
-        **这是 Version 内存生命的终点** :
-        把该版本在内存中的全部内容 ——
-        文件夹结构 , 全部文件的基本信息 , 文件的历史身份 , chunk 哈希顺序表 ——
-        一并写回数据库 , 随后调用方即可丢掉这个实例 .
-        原话 : "操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
-        **它与 saveVersion 是同一件事 , 只是站在生命周期的两端** :
-        saveVersion 是"写入数据" , 本方法是"写完并收尾" ;
-        二者其实可以合并 , 但分开更表意 :
-        一次备份的落库 , 与一次普通操作的收尾 , 是同一类动作 .
-        **它与"删除版本"是两回事** :
-        卸载只是把这个版本的当前状态写回去 ;
-        删除则要让它不再是一个历史版本 ;
-        若该版本已被标记为待删除 , 本方法在写回之外 ,
-        还要真正清除它的元信息 , 那是"伪删除"的落笔处 .
-        原话 : "version.removeSelf(); 的实现机制应该同理" .
-        **它不负责 chunk 引用关系的清理** :
-        那属于 Repo 经 ChunkRefs 完成 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 卸载与"删除该版本"可能并发 ;
-               若删除先落库 , 卸载会把已删的版本又写回来 .
-               故二者必须互斥 .
-        原子性 : **一次卸载 , 即一次版本落库 , 应当是一个事务** :
-                 它要写文件夹结构 , 写全部文件 , 写身份 ;
-                 中途失败会留下"文件夹结构已写 , 文件没写"的版本 ,
-                 而该版本看起来是完整的 , 还原时才会发现文件缺失 .
-                 故这一批写必须同生共死 .
-    */
-    void unLoadVersion(Version version);
-
-    /* 职责实现 :
-        查询某个 version 引用到的全部 chunk 哈希 .
-    */
-    /* 接口释意 :
-        输入所属的 repoId 与 versionId .
-    */
-    /* 接口职责 :
-        读出该 version 在 chunk 引用关系表1 中所占的全部 chunk 哈希 ,
-        即"这个版本需要哪些 chunk" .
-        供版本删除动作使用 : 版本被删除后 , 它所占的那些 chunk 引用行即被清除 ,
-        而其中已无任何版本引用的 chunk 便成为无头 chunk , 需另行清理 .
-        本方法只查询 , 不做任何删除 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 查询期间可能有并发写入 .
-               但它只在删除动作中用于"先取清单 , 后清引用" ,
-               两者之间若有新版本建立引用 , 那个 chunk 便不会被误判为无头 ;
-               少清一个 , 只是留个垃圾 , 下次扫描会收走 .
-               故这里的陈旧读是安全的 .
-        原子性 : 单次查询是原子的 .
-    */
-    List<String> listChunkHashesOfVersion(Long repoId, Long versionId);
-
-    /* 职责实现 :
-        删除一个 version 在数据库中的记录 .
-    */
-    /* 接口释意 :
-        输入所属 repoId 与要删除的 versionId .
-    */
-    /* 接口职责 :
-        把该 version 的元信息记录从数据库中移除 , 使其不再是一个历史版本 ,
-        并**返回**该版本曾占用的 chunk 哈希清单 .
-        原话 : "version被通过 versionEngine删除的时候 , 也应该传出 参数 versionId ,
-                参数被传入 .removeCacheFresh() 里面 , 这个接口就 进行 维护 chunkHash - versionId ,
-                也就是清除有对应的versionId的那些列" .
-        **它清除的是元信息 , 不含 chunk 引用关系** :
-        后者由 ChunkRefs 承担 , 且必须**先删表1 中该版本的行** ,
-        再据此判断哪些 chunk 失去了全部版本引用 .
-        原话 : "其删除删除职责 应该更具体 , 是删除 chunkHash-versionId 和 file 以及
-                folderStruction 以及自身的 信息 versionId , generateTime 以及 等等的信息 ,
-                而不包括 删除 chunk 文件" .
-        **本方法承载的是"伪删除"** :
-        真正的元信息清除 , 由一次写回动作 ( refreshVersion ) 扫描待删除标记后完成 ,
-        使删除与随后的落库 , 落在同一次持久化往返里 .
-        原话 : "version.removeSelf(); 的实现机制应该同理" .
-        **它返回那份清单 , 是因为删引用与判无头是两步** :
-        删引用只需知道"哪些行属于这个 versionId" ;
-        而"这些 chunk 是否已无人需要" , 要扫**整张表1** 才答得出来 ;
-        故调用方拿着这份清单去清引用 , 再另行发起那一次全表扫描 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 上层必须保证删除与备份互斥 .
-        原子性 : 删除该版本的全部元信息 , 应当是一个事务 ,
-               否则会留下"文件夹结构已删 , 文件还在"的版本 .
-    */
-    List<String> removeVersion(Long repoId, Long versionId);
 
 
     /* 职责实现 :
@@ -624,27 +546,6 @@ public interface Mapper extends ChunkRefs {
         原子性 : 单次查询是原子的 .
     */
     boolean isVersionRemoved(Long repoId, Long versionId);
-
-    /* 职责实现 :
-        实现Mapper承诺的 version 的刷新一致性 .
-    */
-    /* 接口释意 :
-        输入运行时 version .
-    */
-    /* 接口职责 :
-        把该 version 的当前内存状态写回数据库 .
-        **本方法同时是"销毁 version"的落笔处** :
-        若该 version 已被标记为待删除 , 本方法在写回标记之外 ,
-        还要把该 version 的元信息记录真正清除 , 使其不再是一个历史版本 .
-        原话 : "version.removeSelf(); 的实现机制应该同理" .
-        **它不负责 chunk 引用关系的清理** :
-        那由 Repo 经 ChunkRefs 完成 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 同一个 version 被两次写回 , 后者覆盖前者 , 无害 .
-        原子性 : 单个 version 的元信息写回 , 应当是一个事务 .
-    */
-    void refreshVersion(Version version);
 
     /* 职责实现 :
         实现Mapper承诺的 为 autoBackUper 储存每个repo的自动备份间隔时间 .

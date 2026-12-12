@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.repository.common.chunk;
 
 import java.sql.SQLException;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -38,7 +37,7 @@ import java.util.Set;
 /* 职责和边界 :
     1. 登记"某版本需要某 chunk" ( 表1 ) .
     2. 登记"某 chunk 属于某内部文件身份" ( 表2 ) .
-    3. 登记"某 chunk 的身份暂为空" , 待投票结束后补齐 .
+    3. 清除某一个 chunk 在表2 中的行 ( removeFileRefs ) .
     4. 清除某个版本在表1 中的全部行 .
     5. 查询本 repo 存活 chunk 的全集 ( 表1 去重 ) .
     6. 查询某个 chunk 命中的全部身份 ( 表2 ) .
@@ -106,48 +105,7 @@ public interface ChunkRefs {
     */
     void writeFileRef(String chunkHash, Long intnlFileId) throws SQLException;
 
-    /* 职责实现 :
-        登记一个尚未确定归属的 chunk , 其身份暂为空 .
-    */
-    /* 接口释意 :
-        输入 chunk 哈希 .
-    */
-    /* 接口职责 :
-        把某个 chunk 以"身份暂为空"的形式登记进表2 ,
-        随后再把该 chunk 文件写入本 repo 的 chunk 仓库 .
-        身份留空是因为此时投票尚未完成 ,
-        该 chunk 究竟归属哪个身份要等全部 chunk 切完才能判定 .
-        空身份的行随后由 refreshIdentities 补上真正的身份 .
-        原话 : "在chunkHash没有命中缓存的时候 , 那么就先将chunkHash写入
-                (允许intnlFileId暂时为NULL) , 然后将 chunk文件 加入 repo的chunk仓库 中" .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 与 writeFileRef 同 .
-        原子性 : 单条写入是原子的 .
-    */
-    void writePendingFileRef(String chunkHash) throws SQLException;
 
-    /* 职责实现 :
-        为一批已登记但身份待定的 chunk 补上真正的内部身份 .
-    */
-    /* 接口释意 :
-        输入该文件本次的 chunk 哈希顺序表 , 以及该文件最终得出的内部身份 id .
-    */
-    /* 接口职责 :
-        把该文件在切分过程中以"身份暂为空"登记进表2 的那些 chunk ,
-        全部补上该文件的内部身份 , 使表2 的每一行都指向一个确定的身份 .
-        已被别的文件先行补上身份的那些 chunk , 其身份保持原样不动 ,
-        因为那说明该 chunk 已归属某个既有身份 , 本文件只是复用它 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 多个文件可能同时为同一批 chunk 补身份 .
-               但补身份是"以空补实" , 只在原值为空时生效 ,
-               故并发补写不会互相破坏 , 结果与线程调度无关 .
-        原子性 : **批量补写应当是一个事务** ,
-               否则中途失败会留下"部分 chunk 已补 , 部分仍空"的中间态 .
-               仍为空的那些 , 后续可由一次全量补齐修复 .
-    */
-    void refreshIdentities(List<String> chunkHashes, Long intnlFileId) throws SQLException;
 
     /* 职责实现 :
         删除某个版本在表1 中的全部行 .
@@ -174,6 +132,28 @@ public interface ChunkRefs {
     void removeVersionRefs(Long versionId) throws SQLException;
 
     /* 职责实现 :
+        清除某个 chunk 在表2 中的全部行 .
+    */
+    /* 接口释意 :
+        输入 chunk 哈希 .
+    */
+    /* 接口职责 :
+        清掉这一个 chunk 的身份标记 .
+        **它与 removeAllRepoRefs 的区别在于粒度** :
+        后者是"整个 repo 的引用全清" , 用于整个 repo 被销毁的场合 ;
+        本方法是"这一个 chunk 的身份行清掉" ,
+        用于逐个清理无主 chunk 的场合 .
+        **在逐 chunk 的清理循环里绝不可用 removeAllRepoRefs** :
+        那会把全 repo 的引用抹掉 .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 上层必须保证此刻没有活跃备份 ,
+               否则刚写进来的身份行会被这次清除误伤 .
+        原子性 : 批量删除应当是一个事务 .
+    */
+    void removeFileRefs(String chunkHash) throws SQLException;
+
+    /* 职责实现 :
         取得本 repo 存活 chunk 的全集 .
     */
     /* 接口释意 :
@@ -190,21 +170,6 @@ public interface ChunkRefs {
     */
     Set<String> listLiveChunkHashes() throws SQLException;
 
-    /* 职责实现 :
-        取得某个 chunk 命中的全部内部文件身份 .
-    */
-    /* 接口释意 :
-        输入 chunk 哈希 , 输出引用它的内部文件身份集合 .
-    */
-    /* 接口职责 :
-        供身份识别投票对照 , 使内存与表2 一致 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 查询结果可能稍后即被改写 .
-               但身份一经确定便不再改变 , 故此处的陈旧读风险很低 .
-        原子性 : 单次查询是原子的 .
-    */
-    Set<Long> listIntnlFileIds(String chunkHash) throws SQLException;
 
     /* 职责实现 :
         取得表2 的全量内容 , 供内存镜像对齐 .
