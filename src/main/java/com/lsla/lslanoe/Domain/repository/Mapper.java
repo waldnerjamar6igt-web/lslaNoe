@@ -1,34 +1,34 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.Repo.Repo;
-import com.lsla.lslanoe.Domain.repository.Version.Version;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkRefs;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkRefWriter;
+import com.lsla.lslanoe.Domain.repository.metainfo.File;
+import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /* 组件释意 :
     mapper 组件 , 是操作关系型数据库的抽象层 .
-    原话 : "repository组件 是操作关系型数据库的抽象层 , 职责是 在repo和version创建时候 ,
-            先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构) ,
+    原话 : "repository组件 是操作关系型数据库的抽象层 ,
+            在repo和version创建时候 , 先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构) ,
             在软件启动时 从数据库中获取repo , 在 需要还原时 从数据库中 获得version(主要是文件结构和文件meta data) ,
             提供repo和version的刷新一致性接口 用以维持当前运行时repo 和version 的数据和状态 与 数据库中的状态一致 ,
             对于 autoBackUper 提供储存 每个repo的自动备份间隔时间 和 刷新一致性 .
-            设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 .
-            由repo和version运行时对象 管理 其目标路径文件和历史版本文件 ." .
-    **它由 repository 改名为 mapper** :
-    "repository" 这个词已被用作**整个大包**的名字 ( 装着 Repo 与 Version 两个业务包 ,
-    以及它们共同依赖的公共件 ) , 若这一层抽象仍叫 repository , 便与包名同名 ,
-    徒增阅读时的分辨成本 ;
-    而"mapper" 恰当地表达了它做的事 : 把内存中的对象映射到关系型数据库的行 ,
-    以及反向读回 . 这是 MyBatis 一类的工具早已用熟的名字 .
-    原话 : "Repository作为一个大包 其 内部有 Repo , Version 这两个包 ,
-            原来的repository 也就是操作数据库的抽象层现在叫做mapper即可" .
+            设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 ."
 
-    它不是一个独立的业务部件 , 而是 **RepoManageEngine 与 Repo 共同依赖的下级组件** :
-        一方面 , RepoManageEngine 借它创建 repo ( 分配 repoId 与存储结构 ) 与销毁 repo ;
-        另一方面 , Repo 借它读写自身与自身历史版本在数据库中的数据 .
+    **它同时是 Repo 与 Version 两个核心业务对象的唯一实例化入口** :
+    二者的构造器是包级私有的 , 只有本包内的 mapper 实现能够产出它们 ;
+    外部代码想要一个 Repo 或一个 Version , 只能向本组件索取 .
+    原话 : "repo和version都必须通过mapper组件来实例化" .
+
+    **它不是一个独立的业务部件 , 而是 RepoManageEngine 与 Repo 共同依赖的下级组件** :
+    一方面 , RepoManageEngine 借它创建 repo ( 分配 repoId 与存储结构 ) 与销毁 repo ;
+    另一方面 , Repo 借它读写自身与自身历史版本在数据库中的数据 .
     因此它不独立对使用者暴露 , 只被上述二者依赖 .
 
     **它是操作数据的抽象工具 , 不是业务决策者** :
@@ -36,34 +36,16 @@ import java.util.List;
     不回答"这份数据该不该存在 , 该由谁持有 , 该在什么状态下存在" .
     原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
             version的创建必须通过versionEngine进行" .
-    **但那个 VersionEngine 现已解散** , 见下文 .
-    **但 Version 实例的生命周期 , 现在由本组件负责** :
-    原先有一个专门的 VersionEngine 组件管这件事 ,
-    现已解散 , 因为它所做的事 , 拆开来只有三件 :
-    一 , **在数据库里建一条 Version 记录** —— 这本就是本组件的事 ;
-    二 , **把数据库里的 Version 读成内存里的实例** —— 也是本组件的事 ;
-    三 , **把内存里的实例写回数据库 , 并结束它的内存生命周期** —— 还是本组件的事 .
-    三件全是"数据进 , 数据出" , 没有一件需要另立一个组件 ;
-    而另立组件的代价 , 是 Version 的引用要在好几处之间转手 ,
-    反而把"谁持有 Version"这件事弄复杂 .
-    原话 : "versionEngine这个组件没有存在的必要 ,
-            我认为在最新的设计和我们的一致性讨论下 ,
-            version 实例 的生命周期 由 mapper进行负责即可" .
-    **"一个 repo 至多持有一个 Version"这条约束 , 也随之瓦解** :
-    它原本要防的是"内存里堆积着多个版本 , 内存吃不消 , 且状态容易乱" ;
-    现改为**操作内局部持有** —— 谁要用 Version , 谁就去读一个 ,
-    用完立刻写回并丢掉 ;
-    这样内存里同时存在的 Version , 最多就是当前正在操作的那几个 ,
-    而不是一个 repo 长期挂着的那一个 ;
-    且"用完即丢"这件事 , 由 Repo 的 try-finally 保证 ,
-    不需要一个常驻组件去记着谁持有什么 .
-    原话 : "Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
-            对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
-    **它同时承载 chunk 引用关系表的操作** :
-    这两张表 ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 原先由
-    一个只被 chunk 管理器调用的内部件掌管 ;
-    现改为 : **表的操作归 Mapper** , 它以 ChunkRefs 契约的形式暴露 ,
-    而内存中的镜像则归 Repo 自身持有 .
+
+    **它同时是 chunk 引用关系表的操作入口** :
+    两张表 ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 以 repoId 分区 ,
+    本组件以 repoId 为参数对它们读写 ;
+    内存中的镜像则归 Repo 自身持有 .
+    **本组件实现 ChunkRefWriter** :
+    故它本身就是一个引用登记的出口 ,
+    备份期间可直接把它交给 Version.backUp , 无须另作转接 ;
+    而 Version 与 File 由此只需认识 ChunkRefWriter 这一个端口 ,
+    不必认识持久化组件 .
     原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
             不需要用什么 engine和 manager帮助其管理其数据" .
 */
@@ -74,13 +56,12 @@ import java.util.List;
     无 ( 除数据库自身状态外 , 本组件不维护任何运行时业务状态 ) .
 */
 /* 职责和边界 :
-    1. 在 repo 创建时分配 Id 与相应的存储结构 .
-    2. 在软件启动时从数据库中获取全部 repo .
-    3. 在需要还原时从数据库中获得 version ( 主要是文件夹结构 , 文件metaData 与 chunk顺序表 ) .
-    4. 提供 repo 与 version 的刷新一致性接口 .
-    5. 为 autoBackUper 储存每个 repo 的自动备份间隔时间并提供刷新一致性 .
-    6. 提供 chunk 引用关系表 ( 表1 与 表2 ) 的读写 .
-    7. **负责 Version 实例的完整生命周期** : 创建 , 加载 , 卸载 , 删除 .
+    1. **产出 Repo 与 Version 的实例** : 分配 id 与存储结构 , 并把实例交出 .
+    2. 装载 : 启动时装载全部 repo ; 还原前装载单个 version .
+    3. 写回 : 落库 , 维持运行时对象与数据库的一致性 .
+    4. 事务边界 : 把一次备份的多次写入包进一个事务 .
+    5. repo 状态行与自动备份设置的读写 .
+    6. chunk 引用关系表 ( 表1 与表2 ) 的读写 .
     边界 :
     1. 只管可以被字段化的部分 ( repoId , versionId , 文件夹结构 , 文件和文件夹的 metaData ,
        路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
@@ -92,12 +73,8 @@ import java.util.List;
        只在内存中打一个待删除标记 , 再由本组件的一次写回扫描该标记 ,
        真正完成清除 .
        原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-               这个接口内部会扫描这个标记 , 如果 isRemoved=true ,
-               那么它就会将整个repo的全部数据删除掉" ;
+               这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么它就会将整个repo的全部数据删除掉" ;
               "version.removeSelf(); 的实现机制应该同理" .
-       **这样安排的好处** :
-       删除与随后的落库 , 落在同一次持久化往返里 ,
-       上层不必操心"标记打在哪一行 , 谁来扫它 , 扫到之后做什么" .
     6. **本组件把 repo 的元数据与它的状态分作两行** :
        一 , repo 的元数据行 ( targetPath , generateTime , versionIds ) ;
        二 , repo 的状态行 ( 是否异常 , 变更序号 , 上次检查时刻 ) .
@@ -110,32 +87,17 @@ import java.util.List;
                竞争写入下 的一致性问题" .
     7. **本组件负责 Version 实例的完整生命周期** :
        一 , **创建** ( generateVersion ) : 在数据库中建立一条 Version 记录 ,
-           预分配其 versionId , 并写入该 Repo 的备份目标路径 ;
-           **只落库 , 不加载** .
-           **它建出来的那一行 , 必定是在一次备份的事务之内** :
-           事务提交 , 它便是一个完整的版本 ; 事务回滚 , 它不曾存在过 ;
-           故库里不会留下"只有 id 没有内容"的幽灵版本 .
-           原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
-                   不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
-                   只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
-       二 , **装载与保存** ( get / save ) :
-           get 把数据库中的 Version 读成内存里的实例 , 返回其引用 ;
-           save 把内存中 Version 的全部状态写回数据库 ,
+           预分配其 versionId , 写入该 Repo 的备份目标路径 , 并交出对应的实例 ;
+       二 , **装载** ( loadVersion ) : 把数据库中的 Version 读成内存里的实例 ;
+       三 , **写回** ( saveVersion ) : 把内存中 Version 的全部状态写回数据库 ,
            随后该实例的内存生命周期即告结束 ;
-           若该实例已被标记待删除 , save 还会真正清除它的元信息 .
-       **这三件事全是"数据进 , 数据出" , 没有一件需要另立组件** ;
-       而 Version 的引用也不必在好几个组件之间转手 .
-       **删除版本不再由本组件承担** :
-       它已归 Version 自己 ( removeSelf 打标记 , save 兑现) ,
-       故本组件不另设一个"立即删除版本"的口子 ,
-       免得持久化层与 Version 各自都有一套删版本的路子 .
+           若该实例已被标记待删除 , saveVersion 还会真正清除它的元信息 .
        原话 : "versionEngine这个组件没有存在的必要 ,
                我认为在最新的设计和我们的一致性讨论下 ,
                version 实例 的生命周期 由 mapper进行负责即可" .
-       **本组件不组装 Version 对象 , 也不决定其状态** :
-       它只负责数据的进出 ;
+       **本组件不决定 Version 的状态** :
        一个 Version 该不该被备份 , 该不该被还原 , 该不该被删 ,
-       那些是 Repo 与 Version 自身的事 .
+       那些是 Version 自身的事 .
 */
 /* 一致性 :
     **本组件是全系统持久化一致性的最终落点** , 它的一举一动都落在竞写的射程之内 .
@@ -155,9 +117,6 @@ import java.util.List;
         **先落 chunk 文件 , 后落引用关系** ,
         这样即使中途失败 , 最多留下几个无人引用的 chunk 文件 ,
         靠一次全量清除即可回收 , 而不会留下"引用已登记 , 文件却不存在"的悬挂引用 .
-        原话 : "反了就会产生悬挂引用 —— 表里还指着某个 chunk , 文件却已被删 .
-                宁可反过来 : 先删文件后清引用 , 最坏只是留下指向已删文件的引用 ,
-                那还能靠一次全量清除修复 ; 反过来则是永久损坏" .
     二 , **它不提供乐观锁 , 也不提供悲观锁** :
         它只如实执行单条语句 , 不做并发裁决 ;
         那些裁决留在上层 —— 因为只有上层知道"这次改动该跟什么互斥" .
@@ -176,156 +135,197 @@ import java.util.List;
     五 , **本组件现在负责 Version 的生命周期 , 这带来一条新的竞写** :
         "加载一个版本"与"删除同一个版本"可能并发 .
         加载侧会读出一个正在被删除的版本的半截数据 ;
-        删除侧若先落库 , 随后的卸载还会把已删的版本又写回来 .
+        删除侧若先落库 , 随后的写回还会把已删的版本又写回来 .
         故这两件事必须互斥 ,
         而裁决的那把锁 , 在 Repo 手里 ——
         本组件只负责数据的进出 , 不负责决定何时该进出 .
-        原话 : "versionEngine这个组件没有存在的必要 ,
-                我认为在最新的设计和我们的一致性讨论下 ,
-                version 实例 的生命周期 由 mapper进行负责即可" .
-    六 , **"一个 repo 至多持有一个 Version"这条约束 , 已不复存在** :
-        原先它要防的是"内存里堆积着多个版本 , 内存吃不消" ;
-        现改为**操作内局部持有** —— 谁要用 , 谁就来读一个 , 用完即丢 ;
-        这样内存里同时存在的 Version , 最多就是当前正在操作的那几个 .
-        代价是 : **本组件不再持有任何运行期状态** ,
-        它是纯粹的数据通道 ;
-        好处是 : 不再需要一个组件去记着"谁持有了什么" ,
-        也就不会有"持有关系"与"真实状态"走偏的可能 .
-        原话 : "Version在内存中的实例会占用大量的内存 , 故此分离 , 只有在需要的时候才将其实例化
-                对其进行操作 , 操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
 */
-public interface Mapper extends ChunkRefs {
+public interface Mapper extends ChunkRefWriter {
 
     /* 职责实现 :
-        实现Mapper承诺的 在 repo 创建时 , 先在数据库中创建对象(实际上就是分配Id和相应的存储结构) .
+        装配一个 Repo 实例 .
     */
     /* 接口释意 :
-        输入备份目标本体路径 .
+        输入 Repo 装配所需的全部数据 : 身份 , 目标 , chunk 仓库路径 ,
+        创建时刻 , 名下版本 id 列表 , 路径可达状态 , chunk 身份镜像 , 以及持久化通道 .
     */
     /* 接口职责 :
-        为新 repo 分配 repoId , 在备份库中建立以其命名的专属文件夹 ,
-        构造出持有该 id 与目标路径的 Repo 并返回 .
-        本方法由 RepoManageEngine 在创建 repo 时调用 .
-        **装配契约** : 实现本方法时 , 需为该 repo 装配好它的全部协作对象 :
-        一 , **ChunkRefs** , 即 chunk 引用关系表的读写契约 ,
-            该 repo 的两张引用表都带 repoId , 故读写天然限定在本 repo 范围内 ;
-        二 , **该 repo 的 chunk 仓库路径** , 它归 Repo 持有 ;
-        三 , 上述二者与该 repo 的 id , 一并注入 Repo .
-        **原先这里还装配着一个 VersionEngine** ,
-        但那个组件已解散 —— Version 的生命周期本组件自己就管 ,
-        无需另装一个 .
-        **chunk 仓库路径由本组件转交 , 但不归本组件持有** :
-        它归 Repo 独占 , 本组件只是把那条路径告诉 Repo ,
-        此后一切读写都由 Repo 以参数形式发起 .
-        原话 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" .
-        原话 : "所以Version的创建过程 应该先调用Version version = repository.generateVersion(Long RepoId) .
-        将repoId传入 , 然后其传出已经分配Id但是还为初始化的Version对象 , 然后 repo.backUp(version) ;
-        将version传入 , 由Repo的backUp方法内部将其初始化和填充数据 . 然后 repository.save(version)" .
+        **这是 Repo 的唯一实例化入口** .
+        Repo 的构造器是包级私有的 , 故本静态方法之外 ,
+        任何地方都造不出一个 Repo ;
+        造它的人必须先持有一个 Mapper , 这便把"谁有权创建 Repo"这件事收敛到一处 .
+        本方法不读库 , 不写库 , 只做装配 ;
+        真正的读写由本组件的实例方法完成 .
+        原话 : "repo和version都必须通过mapper组件来实例化" .
     */
     /* 一致性 :
-        竞写 : **存在** . 两个创建请求可能同时分配 repoId .
-               分配必须由数据库的序列或唯一约束来保证 , 不能靠"先查最大值再加一" .
-        原子性 : 单条插入是原子的 . 建目录与插入行是两件事 ,
-               须**先建目录 , 后插行** : 反了会留下一个没有目录的 repo 行 .
+        竞写 : 无 . 本方法只做一次对象装配 , 不触及任何共享数据 ;
+               装配所用的数据由调用方 ( Mapper 的实现 ) 在此前读出 ,
+               故数据本身的新鲜度由那一侧的读负责 .
+        原子性 : 不涉及 .
+    */
+    static Repo newRepo(Long repoId, Path targetPath, Path chunkRepoPath, Instant generateTime,
+            List<Long> versionIds, RepoStatusState status,
+            Map<String, Set<Long>> chunkMirror, Mapper mapper) {
+        return new Repo(repoId, targetPath, chunkRepoPath, generateTime, versionIds, status,
+                chunkMirror, mapper);
+    }
+
+    /* 职责实现 :
+        装配一个空壳 Version 实例 .
+    */
+    /* 接口释意 :
+        输入所属 repoId , versionId , 产生时间 , 以及该版本的备份目标根路径 .
+    */
+    /* 接口职责 :
+        **这是 Version 的唯一实例化入口** , 理由同 newRepo .
+        交出的是一个空壳 : 其文件夹结构与文件尚未产生 ,
+        要待备份动作填充 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 本方法只做一次对象装配 , 不触及任何共享数据 .
+        原子性 : 不涉及 .
+    */
+    static Version newVersion(Long repoId, Long versionId, Instant generateTime, Path targetPath) {
+        return new Version(repoId, versionId, generateTime, targetPath);
+    }
+
+    /* 职责实现 :
+        装配一个已持有元信息的 Version 实例 .
+    */
+    /* 接口释意 :
+        输入所属 repoId , versionId , 产生时间 , 备份目标根路径 ,
+        文件夹结构 , 文件列表 .
+    */
+    /* 接口职责 :
+        **这是 Version 的唯一实例化入口** , 理由同 newRepo .
+        所得实例自此即持有还原所需的全部元信息 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 本方法只做一次对象装配 , 不触及任何共享数据 .
+        原子性 : 不涉及 .
+    */
+    static Version newVersion(Long repoId, Long versionId, Instant generateTime,
+            Path targetPath, FolderStructure folderStructure, List<File> files) {
+        return new Version(repoId, versionId, generateTime, targetPath, folderStructure, files);
+    }
+
+    /* 职责实现 :
+        创建一个 repo : 在数据库中分配 repoId 与相应的存储结构 , 并交出对应的 Repo 实例 .
+    */
+    /* 接口释意 :
+        输入要守护的备份目标本体路径 .
+    */
+    /* 接口职责 :
+        这是 Repo 实例的**唯一产出入口** ;
+        Repo 的构造器是包级私有的 , 故外部无从绕过本方法自行造出一个 Repo .
+        实例一经造出 , 其全部协作对象 ( chunk 仓库路径 , 状态 , 版本 id 列表 ) 已然定下 ,
+        此后不再变动 .
+        原话 : "在repo和version创建时候 , 先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构)" .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 两个来源同时创建同一个 repo 时 ,
+               repoId 的唯一性由数据库约束保证 , 重复创建只会得到同一个 id .
+        原子性 : 建记录与分配 id 在同一条语句内 , 是原子的 .
     */
     Repo generateRepo(Path targetPath);
 
     /* 职责实现 :
-        实现Mapper承诺的 在 version 创建时 , 先在数据库中创建对象(实际上就是分配Id和相应的存储结构) .
+        装载全部 repo : 在软件启动时把持久化的 repo 读成内存里的实例 .
     */
     /* 接口释意 :
-        输入所属的 repoId .
+        无输入 , 输出全部 repo 的实例 .
     */
     /* 接口职责 :
-        为新 version 在数据库中建立记录并分配其 versionId ,
-        **并把该 Repo 的 targetPath 一并写入这条记录** ,
-        并**返回新分配的 versionId** ,
-        其数据本体目录为 备份库/<repoId>/<versionId>/ .
-        **它不返回 Version 实例** :
-        因为它只落库 , 不加载 ;
-        调用者拿着这个 versionId , 再显式调用 get 才拿得到实例 .
-        原话 : ".generateVersion(RepoId) 应该返回 versionId ,
-                此时只是在数据库中创建 , 不对其进行加载 ,
-                要求 调用者必须手动 调用 loadVersion(repoId,versionId)进行加载" .
-        **本方法只落库 , 不加载** :
-        它返回 versionId , 调用者必须**手动**调用 get(repoId, versionId) 才能取得实例 .
-        原话 : ".generateVersion(RepoId) 应该返回 versionId ,
-                此时versionEngine只是在数据库中创建 , 不对其进行加载 ,
-                要求 调用者必须手动 调用 VersionEngine.loadVersion(repoId,versionId)进行加载" .
-        **它把该 Repo 的 targetPath 一并写入这条记录** ,
-        所以 Version.backUp() 这个接口 不需要传入参数 .
-        原话 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
-                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
-                所以 version.initBackUp() 这个接口 不需要传入参数" .
-        **目标路径在此时写入 , 而不是在备份那一刻才查** :
-        一个版本备份的是哪棵树 , 自其诞生起就是确定的事实 ;
-        写入之后 , 版本记录自初生起便是完整的 ,
-        备份动作也不必再去回查它 .
-        本组件在此只提供"建记录 + 分配 id + 写入 targetPath"这一项底层操作 ,
-        它不组装 Version 对象 , 也不决定 Version 的后续状态 ,
-        更不知道它将被如何使用 .
+        这是 Repo 实例的第二个产出入口 : 已存在的 repo 从库里读回 ,
+        同样是**经由本组件**才拿得到 .
     */
     /* 一致性 :
-        竞写 : **存在** . versionId 的分配必须由数据库保证唯一 .
-        原子性 : 单条插入是原子的 .
-    */
-    Long generateVersion(Long repoId);
-
-    /* 职责实现 :
-        实现Mapper承诺的 在软件启动时从数据库中获取repo .
-    */
-    /* 接口释意 :
-        无输入 , 输出数据库中的全部 repo .
-    */
-    /* 接口职责 :
-        每个返回的 repo 都是系统所管理的某一个 repo 的独立投影 , 而不是全部 repo 的汇总 .
-        本方法由 RepoManageEngine 在软件启动时调用 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 读取期间可能有并发写入 .
-               启动时的这一次读取 , 撞上写入的概率极低 ,
-               但若真撞上 , 读到的可能是一个刚刚被删除的 repo ;
-               这由上层在读到 isRemoved 时跳过 .
-        原子性 : 单次查询是原子的 . 全量读取不是 ,
-               故读到的是"一个时刻的各 repo" , 未必是同一时刻的全貌 .
+        竞写 : 存在 . 装载期间可能有并发增删 ;
+               装载出来的是一份时刻快照 , 之后可能即已陈旧 .
+        原子性 : 单次查询是原子的 .
     */
     List<Repo> loadRepos();
 
     /* 职责实现 :
-        装载一个 Version 实例 .
+        写回一个 repo : 把内存中 repo 的状态落库 .
+    */
+    /* 接口释意 :
+        输入要写回的 repo 实例 .
+    */
+    /* 接口职责 :
+        把该 repo 的当前内存状态写回数据库 :
+        一 , 目标路径 ;
+        二 , 创建时刻 ;
+        三 , 名下各 version 的 id 列表 .
+        **并终结该实例的内存生命** : 此后它不再被任何人持有 , 随即可以被回收 .
+        **本方法同时是"销毁 repo"的落笔处** :
+        若该 repo 已被标记为待删除 , 本方法在写回标记之外 ,
+        还要把该 repo 名下的全部数据真正清除 ,
+        使其不再被维护 .
+        **级联清除的内容 , 依次包括** :
+        一 , 该 repo 名下全部 version 的元信息记录 ;
+        二 , 该 repo 的全部 chunk 引用关系 ( 表1 与表2 ) ;
+        三 , 该 repo 的全部自动备份设置 ;
+        四 , 该 repo 自身的记录 .
+        原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
+                这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么它就会将整个repo的全部数据删除掉" ;
+               "repo.removeSelf()不需要调用任何version" .
+    */
+    /* 一致性 :
+        竞写 : **存在** . 自动维护者与用户手动触发 , 两个来源会同时写这一行 .
+        原子性 : 单行写入是原子的 ;
+               级联清除须在一个事务里完成 , 否则会留下删了一半的仓库 .
+    */
+    void saveRepo(Repo repo);
+
+    /* 职责实现 :
+        创建一个 version : 在数据库中建立一条 Version 记录 , 并交出对应的 Version 实例 .
+    */
+    /* 接口释意 :
+        输入所属 repoId .
+    */
+    /* 接口职责 :
+        这是 Version 实例的**唯一产出入口** ;
+        Version 的构造器是包级私有的 , 故外部无从绕过本方法自行造出一个 Version .
+        本方法分配 versionId , 并把所属 repo 的备份目标路径写入该版本 ,
+        使版本自诞生起就确定了自己备份的是哪棵树 .
+        交出的实例是一个空壳 : 其文件夹结构与文件尚未产生 ,
+        要待备份动作填充 .
+        原话 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
+                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 版本 id 的唯一性由数据库约束保证 .
+        原子性 : 建记录与分配 id 在同一条语句内 , 是原子的 ;
+               该记录必定诞生于一次备份的事务之内 :
+               提交 , 它便是一个完整的版本 ; 回滚 , 它不曾存在过 .
+    */
+    Version generateVersion(Long repoId);
+
+    /* 职责实现 :
+        装载一个 version : 把库中的 Version 读成内存里的实例 .
     */
     /* 接口释意 :
         输入所属 repoId 与 versionId .
-        输出该 Version 的内存实例 .
     */
     /* 接口职责 :
-        **本方法是一段内存生命的开始** : 从此 , 该 Version 实例由调用方持有 ,
-        直到它被交还给 save .
-        它把数据库中的 Version 读成内存里的实例 ,
-        连同其文件夹结构 , 文件元信息与 chunk 顺序表一并取出 ,
-        使其在内存中具备还原能力 .
-        原话 : "version 实例 的生命周期 由 mapper进行负责即可" .
-        **它不创建 Version** : 建记录是 generateVersion 的事 ,
-        且那一步必须发生在一次备份的事务之内 ;
-        失败则整体回滚 , 库里不会留下半个版本 .
-        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
-                不可能出现幽灵Version" .
-        失败场景 : 该 versionId 在数据库中不存在时 , 抛出运行时异常 , 不返回 null .
+        还原之前用它取得版本的元信息 ( 文件夹结构 , 文件 metaData , chunk 顺序表 ) ;
+        所得实例自此即可参与还原 .
     */
     /* 一致性 :
-        竞写 : **存在** . 该版本可能正被另一个线程删除 .
-               上层必须保证"加载"与"删除"互斥 ,
-               否则会读到一个正在被删除的版本的半截数据 .
-        原子性 : **一次读取一个版本的全貌 , 应当是一个事务** ,
-               否则文件夹结构与文件列表可能来自两个不同的时刻 .
+        竞写 : **存在** . 与"删除同一个版本"可能并发 :
+               加载侧可能读出正在被删除的版本的半截数据 ,
+               删除侧若先落库 , 随后的写回还会把已删的版本又写回来 .
+        原子性 : 单次查询是原子的 .
     */
-    Version get(Long repoId, Long versionId);
+    Version loadVersion(Long repoId, Long versionId);
 
     /* 职责实现 :
-        保存一个 Version 实例 , 并终结它的内存生命 .
+        写回一个 version : 把内存中 version 的全部状态落库 .
     */
     /* 接口释意 :
-        输入运行时 version .
+        输入要写回的 version 实例 .
     */
     /* 接口职责 :
         把该 version 的当前内存状态写回数据库 :
@@ -343,12 +343,6 @@ public interface Mapper extends ChunkRefs {
         原话 : "version.removeSelf(); 的实现机制应该同理" .
         **次序很要紧** : 不先清表1 , 无头 chunk 的判定就会读到尚未清除的行 ,
         把该删的 chunk 判成"还有人要" .
-        **它取代了旧的四个方法** :
-        装载 / 落库 / 卸载 / 刷新一致性 ;
-        "写回"与"收尾"本就是一件事 , 不必分成两个动作 .
-        原话 : "versionEngine这个组件没有存在的必要 ,
-                我认为在最新的设计和我们的一致性讨论下 ,
-                version 实例 的生命周期 由 mapper进行负责即可" .
     */
     /* 一致性 :
         竞写 : **存在** . 同一个 version 被两次写回 , 后者覆盖前者 , 无害 ;
@@ -360,201 +354,65 @@ public interface Mapper extends ChunkRefs {
                而该版本看起来是完整的 , 还原时才会发现文件缺失 .
                故这一批写必须同生共死 .
     */
-    void save(Version version);
-
-
+    void saveVersion(Version version);
 
     /* 职责实现 :
-        把一个 repo 的当前状态写回数据库 , 并在其已被标记待删除时 , 真正清除其全部数据 .
+        把一批写入包进一个事务 .
     */
     /* 接口释意 :
-        输入运行时 repo .
+        输入要在事务中执行的写入动作 .
     */
     /* 接口职责 :
-        **本接口是"伪删除"的落笔处** :
-        Repo.removeSelf() 只在内存中打一个标记 , 再调用本接口 ;
-        本接口在写回标记之外 , 还要扫描该标记 ,
-        若其已被置上 , 便把该 repo 的**全部**数据一并清除 :
-        一 , 其名下全部 version 的元信息记录 ;
-        二 , 其全部 chunk 引用关系 ;
-        三 , 其全部自动备份设置 ;
-        四 , 其自身的记录 .
-        原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-                这个接口内部会扫描这个标记 , 如果 isRemoved=true ,
-                那么它就会将整个repo的全部数据删除掉" .
-        **清除 chunk 引用关系与删除 chunk 物理文件 , 须由调用方另行安排** :
-        本组件不持有 chunk 仓库路径 , 也不认识 chunk .
-        故本接口负责数据库一侧 , 物理一侧由调用方另行安排 ;
-        两者必须**先引用后文件** , 否则会产生悬挂引用 .
-        **它同时承担 repo 的刷新一致性** :
-        把该 repo 的当前状态 ( 包括其路径可达状态 , 其 version 引用 ) 写回数据库 ,
-        维持运行时与数据库一致 .
-        它取代了旧的 refreshRepo —— 二者本就是同一个动作 ,
-        合并为一份 , 避免两份写回逻辑各自漂移 .
-        **它不负责写回路径可达状态** :
-        那一项归 Repo 独占 , 与本接口是**两条不同的不变量** ,
-        各有自己的触发时机 ;
-        若共处一行 , 两次写回就会互相覆盖 , 后写的那次把前一次顺手抹掉 .
+        使"一次备份"成为一次全有或全无的写入 ;
+        提交 , 库里便是一个完整的版本 ; 回滚 , 库里便不曾有过它 .
     */
     /* 一致性 :
-        竞写 : **存在** . 状态检查与元数据写回可能并发 ,
-               两者各写各的那一行 , 互不干涉 ;
-               但"扫描待删除标记并级联清除"这一段 ,
-               与另一次并发的写回撞上 , 就可能互相覆盖 .
-               故级联清除必须在一个事务里完成 .
-        原子性 : **级联清除必须是一个事务** :
-               删一半的 repo , 比没删更糟 .
-    */
-    void saveRepo(Repo repo);
-
-    /* 职责实现 :
-        把一批数据库写入包进一个事务 .
-    */
-    /* 接口释意 :
-        输入要执行的数据库动作 .
-    */
-    /* 接口职责 :
-        **本方法是"库里只有完整的 Version"这条不变量的执行者** :
-        一次备份要写很多东西 —— 版本元信息 , 全部文件 , 全部 chunk 引用 ;
-        若这些写分多次各自提交 , 中途失败就会留下半成品 ,
-        而半成品版本 , 恰恰是"幽灵Version" .
-        故备份的全过程被包进本方法 :
-        一 , 动作全部成功 , 事务提交 , 库里便是一个完整的版本 ;
-        二 , 动作中途失败 , 事务回滚 , 库里便不曾有过那个版本 ,
-            连同预分配的 versionId 一并消失 .
-        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
-                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
-                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
-        **它由 Repo 在一次备份的开头调用 , 把整次备份的写入收在一处** :
-        备份的编排仍归 Repo , 但"这些写入同生共死"这件事 ,
-        只有持久化层能兑现 .
-        **它只管数据库一侧** :
-        chunk 文件在文件系统上 , 事务管不着 ;
-        故那次备份仍须遵守"先落 chunk 文件 , 后落引用关系"的次序 ,
-        免得失败时留下悬挂引用 .
-        **嵌套调用不作处理** :
-        本方法不支持重入 ; 若动作内部又调本方法 ,
-        实现方须自行保证语义正确 .
-        失败场景 : 动作本身抛出异常 , 则事务回滚 , 异常向上传递 .
-    */
-    /* 一致性 :
-        竞写 : **存在** . 事务隔离的是本事务内的写入 ,
-               但它不阻止别的事务读到中间态 ,
-               除非隔离级别设为可串行化 .
-               故"备份期间别人看到了什么"仍由上层裁决 ,
-               上层的那把锁 ( 开窗闸门 ) 必须与本方法配对使用 .
-        原子性 : **这正是本方法存在的全部理由** :
-                 本方法之内的一批写入 , 要么全成 , 要么全不成 .
+        竞写 : 存在 . 事务只管数据库一侧 , 管不着文件系统 .
+        原子性 : **事务内是原子的** ;
+               事务外的 chunk 文件写入不在其保护之下 , 故备份次序仍须"先落文件 , 后落引用" .
     */
     void withinTransaction(Runnable action) throws SQLException;
 
     /* 职责实现 :
-        读出一个 repo 的路径可达状态 .
+        读出某个 repo 的路径可达状态行 .
     */
     /* 接口释意 :
         输入 repoId .
     */
     /* 接口职责 :
-        供 Repo 在实例化时 , 把该 repo 的初始状态读出来 .
-        该 repo 从未被检查过时 , 返回 null .
+        供 Repo 装载自身状态时使用 ; 该行不存在时返回 null .
     */
     /* 一致性 :
-        竞写 : 存在 . 单次查询是原子的 .
+        竞写 : 存在 . 读取期间可能有并发写入 .
         原子性 : 单次查询是原子的 .
     */
     RepoStatusState loadRepoStatus(Long repoId);
 
     /* 职责实现 :
-        把一个 repo 的路径可达状态写回数据库 .
+        写回某个 repo 的路径可达状态行 .
     */
     /* 接口释意 :
-        输入运行时 repo 状态 .
+        输入要写回的状态 .
     */
     /* 接口职责 :
-        写回 Repo 所持有的那一行 .
-        **该行独立于 repo 的元数据行 , 单独成行** :
-        "保存 repo 元数据"与"更新路径状态"是**两条不同的不变量** ,
-        各有自己的触发时机 ;
-        若二者共处一行 , 两次写回就会互相覆盖 , 后写的那次把前一次顺手抹掉 ,
-        这就是丢失更新 .
-        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
-                因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
-                竞争写入下 的一致性问题" .
-        **该行只由 Repo 写** , 别的组件连碰都不碰 ,
-        于是这一行上的并发问题 , 收敛在 Repo 内部一把锁里 .
+        状态行只由 Repo 写 , 与 repo 的元数据行互不干涉 .
     */
     /* 一致性 :
-        竞写 : **存在 , 且是本方法存在的全部理由** :
-               自动维护者与用户手动触发 ,
-               两个来源会同时写这一行 .
-               该行由 Repo 内部一把锁守 ,
-               且写入是"先落库 , 后改内存" , 失败时二者仍同源 .
+        竞写 : **存在** . 自动备份器与用户都可能改这一行 .
+               两者写同一行 , 后者覆盖前者 ;
+               覆盖掉"下次备份时刻"最坏只是多备份一次或晚备份一次 , 无害 .
         原子性 : 单行写入是原子的 .
     */
     void saveRepoStatus(RepoStatusState state);
 
     /* 职责实现 :
-        删除一个 repo 在数据库中的记录 .
+        读出某个 repo 的自动备份设置 .
     */
     /* 接口释意 :
         输入 repoId .
     */
     /* 接口职责 :
-        把该 repo 的记录从数据库中移除 , 使其不再是一个被维护的仓库 .
-        **本方法只管 repo 自身的记录** :
-        其名下 version 的元信息 , 其 chunk 引用关系 , 其自动备份设置 ,
-        皆由 saveRepo 在扫描到待删除标记时一并清除 ;
-        其 chunk 物理文件 , 由调用方另行安排 .
-        原话 : "整个repo的全部数据删除掉" .
-    */
-    /* 一致性 :
-        竞写 : 存在 .
-        原子性 : 单行删除是原子的 .
-    */
-    void removeRepo(Long repoId);
-
-    /* 职责实现 :
-        读取一个 repo 是否已被标记为待删除 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        供持久化层自身的级联删除 , 以及外部的查询 ,
-        得知该 repo 是否已进入待删除状态 .
-        该标记是"伪删除"的凭据 : 它先落在行上 , 再由一次写回动作真正触发级联清除 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 单次查询是原子的 .
-        原子性 : 单次查询是原子的 .
-    */
-    boolean isRepoRemoved(Long repoId);
-
-    /* 职责实现 :
-        读取一个 version 是否已被标记为待删除 .
-    */
-    /* 接口释意 :
-        输入所属 repoId 与 versionId .
-    */
-    /* 接口职责 :
-        同 isRepoRemoved , 是"伪删除"的凭据 :
-        version 先把待删除标记写在行上 , 再由一次写回动作真正触发其元信息的清除 .
-        原话 : "version.removeSelf(); 的实现机制应该同理" .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 单次查询是原子的 .
-        原子性 : 单次查询是原子的 .
-    */
-    boolean isVersionRemoved(Long repoId, Long versionId);
-
-    /* 职责实现 :
-        实现Mapper承诺的 为 autoBackUper 储存每个repo的自动备份间隔时间 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        读出该 repo 的自动备份状态 ; 不存在时返回 null .
+        读出该 repo 的自动备份间隔与时刻 ; 不存在时返回 null .
     */
     /* 一致性 :
         竞写 : 存在 . 自动备份器与用户都可能改这一行 .
@@ -563,13 +421,13 @@ public interface Mapper extends ChunkRefs {
     AutoBackupState loadAutoBackupState(Long repoId);
 
     /* 职责实现 :
-        实现Mapper承诺的 为 autoBackUper 提供自动备份状态的刷新一致性 .
+        写回某个 repo 的自动备份设置 .
     */
     /* 接口释意 :
-        输入运行时自动备份状态 .
+        输入要写回的自动备份状态 .
     */
     /* 接口职责 :
-        把该自动备份状态写回数据库 .
+        供 autoBackUper 储存每个 repo 的自动备份间隔时间 , 并维持其刷新一致性 .
     */
     /* 一致性 :
         竞写 : **存在** . 自动备份器在推进"下次备份时刻" ,
@@ -581,13 +439,13 @@ public interface Mapper extends ChunkRefs {
     void saveAutoBackupState(AutoBackupState state);
 
     /* 职责实现 :
-        取得指定 repo 的全部版本 id .
+        列出某个 repo 名下的全部 versionId .
     */
     /* 接口释意 :
         输入 repoId .
     */
     /* 接口职责 :
-        供上层判断某版本是否存在 , 以及统计该 repo 的版本数量 .
+        供上层查知该 repo 下有哪些历史版本 .
     */
     /* 一致性 :
         竞写 : 存在 . 读取期间可能有并发增删 .
@@ -595,10 +453,61 @@ public interface Mapper extends ChunkRefs {
     */
     List<Long> listVersionIds(Long repoId);
 
+    /* 职责实现 :
+        清除某个 chunk 在表2 中的身份行 .
+    */
+    /* 接口释意 :
+        输入 repoId 与 chunk 哈希 .
+    */
+    /* 接口职责 :
+        供无头 chunk 的清理使用 :
+        先清表2 的行 , 再删磁盘上的文件 , 次序不可颠倒 ,
+        否则留下"文件没了 , 表里还指着"的悬挂引用 .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 清理期间可能有新的引用登记 .
+        原子性 : 单条写入是原子的 .
+    */
+    void removeFileRefs(Long repoId, String chunkHash) throws SQLException;
+
+    /* 职责实现 :
+        列出某个 repo 名下 , 仍被版本引用的全部 chunk 哈希 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        表1 ( chunkHash-versionId ) 是 chunk 存活与否的**唯一权威** ;
+        无头 chunk 的清理即以本方法的输出为存活基准 .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 扫描期间可能有并发增删 ;
+               刚刚写下的 chunk 可能还查不到 , 故扫描与备份必须互斥 .
+        原子性 : 单次查询是原子的 .
+    */
+    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
+
+    /* 职责实现 :
+        列出某个 repo 名下 , 全部 chunk 哈希与其命中的内部文件身份 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        供 Repo 装载其 chunk 身份镜像时使用 ;
+        返回值即表2 的全量内容 , 内存镜像以它为准 .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 装载之后 , 内存镜像与表2 之间存在一个短暂的不一致窗口 ;
+               该窗口靠"备份前必须先装载一次"来收窄 .
+        原子性 : 单次查询是原子的 , 但它与随后的内存装载不是 ;
+               要严格一致 , 需把二者放进同一个事务 .
+    */
+    Map<String, Set<Long>> listAllFileRefs(Long repoId) throws SQLException;
+
     /* 组件释意 :
-        一个 repo 的路径可达状态 , 在数据库中对应的那一行 .
-        它**单独成行** , 不与 repo 的元数据混在一处 ,
-        理由见 saveRepoStatus .
+        某个 repo 的路径可达状态行 .
+        它**单独成行** , 不与 repo 的元数据混在一处 , 理由见 saveRepoStatus .
     */
     /* 影射的数据 :
         1. repoId : 所属 repo , 亦是本行的主键 .
@@ -611,12 +520,11 @@ public interface Mapper extends ChunkRefs {
     */
     /* 职责和边界 :
         1. 只承载 Repo 所需的状态字段 .
-        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) ,
-           那些归 saveRepo .
+        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) , 那些归 saveRepo .
         3. 边界 : 不含 chunk 相关字段 , 不含 Version 相关字段 .
     */
     record RepoStatusState(Long repoId, boolean abnormal, long revision,
-                           java.time.Instant lastCheckedAt) {
+                           Instant lastCheckedAt) {
     }
 
     /* 组件释意 :
@@ -635,8 +543,7 @@ public interface Mapper extends ChunkRefs {
         1. 只承载 autoBackUper 所需的自动备份相关字段 .
         2. 边界 : 不含 autoBackUpSwitch , 那是 autoBackUper 的运行时状态 .
     */
-    record AutoBackupState(Long repoId, java.time.Duration interval,
-                           java.time.Instant lastBackupTime, java.time.Instant nextBackupTime) {
+    record AutoBackupState(Long repoId, Duration interval,
+                           Instant lastBackupTime, Instant nextBackupTime) {
     }
-
 }

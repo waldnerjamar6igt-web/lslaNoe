@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.common.chunk;
+package com.lsla.lslanoe.Domain.repository.chunk;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -19,10 +19,7 @@ import java.util.stream.Stream;
     原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
             不需要用什么 engine和 manager帮助其管理其数据 ,
             如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
-    **它取代了原 ChunkManager 的文件侧职责** :
-    原设计里 , chunk 文件仓库的路径归 ChunkManager 独占 ,
-    因为只有它需要知道那条路径 ;
-    现改为 : **路径由调用方给出** ,
+    **路径由调用方给出** ,
     本类只是"拿到路径去做事" , 自己不持有 .
     路径作为参数传递 , 反而使"谁在用哪条仓库"一目了然 ,
     不必再靠"谁持有它"来划定作用域 .

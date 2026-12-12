@@ -1,7 +1,5 @@
 package com.lsla.lslanoe.Domain.RepoQueryEngine;
 
-
-
 /* 组件释意 :
     Repo 信息 搜索 读取 引擎
     **它也是"版本具体信息"的呈现之处** :
@@ -24,7 +22,11 @@ package com.lsla.lslanoe.Domain.RepoQueryEngine;
     5. 边界 : **版本的具体信息 , 归本组件呈现** ;
        Version 自身不开放面向使用者的纯读查询 .
        原话 : "后面如果用户需要的话 就让 QueryEngine去实现即可" .
-
+    6. 边界 : **本组件不构造 Repo 与 Version** :
+       它只读取由 Mapper 装配件 ;
+       即便要呈现一个版本的详情 , 也是向 Mapper 索取 ,
+       而不是自行造一个 Version .
+       原话 : "repo和version都必须通过mapper组件来实例化" .
 */
 /* 一致性 :
     **本组件只读 , 故它面对的竞写只有"读到稍旧的数据"这一种 ,
@@ -40,74 +42,44 @@ package com.lsla.lslanoe.Domain.RepoQueryEngine;
         故本组件**不应当依赖那些锁来保证自己看到一致的快照** ,
         而应当在呈现时说明"这是一个时刻的视图" .
 */
-
-
 public class RepoQueryEngine {
 
+    /* 职责实现 :
+        查询软件当前维护的所有Repo的RepoIds , 在终端打印
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        呈现当前被管理的全部 repo 的 id .
+    */
     public void listAllRepoIds() {
-        /* 职责实现 :
-            查询软件当前维护的所有Repo的RepoIds , 在终端打印
-
-        */
-        /* 接口释意 :
-
-        */
-        /* 接口职责 :
-
-        */
-        
-        
+        throw new UnsupportedOperationException("查询实现待补");
     }
 
-
+    /* 职责实现 :
+        查询指定 的Repo 的详细 数据 , 返回 其 Id , 维护路径 , 状态 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        呈现该 repo 的身份 , 维护路径 , 与路径可达状态 .
+    */
     public void listSpecificRepoInfo(Long RepoId) {
-        /* 职责实现 :
-            查询指定 的Repo 的详细 数据 , 返回 其 Id , 维护路径 , 状态 .
-
-        */
-        /* 接口释意 :
-
-        */
-        /* 接口职责 :
-
-        */
-
-
+        throw new UnsupportedOperationException("查询实现待补");
     }
 
-    public void listPartVersionIds(int page , int size) {
-        /* 职责实现 :
-            列出 指定 的Repo 部分 Version 的 VersionId , 及其备份时间 .
-        */
-        /* 接口释意 :
-
-        */
-        /* 接口职责 :
-
-        */
-
+    /* 职责实现 :
+        列出 指定 的Repo 部分 Version 的 VersionId , 及其备份时间 .
+    */
+    /* 接口释意 :
+        输入 repoId , 以及分页的页号与每页条数 .
+    */
+    /* 接口职责 :
+        呈现该 repo 名下某一页版本的 id 与备份时间 .
+    */
+    public void listPartVersionIds(int page, int size) {
+        throw new UnsupportedOperationException("查询实现待补");
     }
-
-
-
-
-
-
-
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

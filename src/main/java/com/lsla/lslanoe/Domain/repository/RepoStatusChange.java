@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.Repo.Enum;
+package com.lsla.lslanoe.Domain.repository;
 
 /* 组件释意 :
     Repo 自身路径可达状态的变化情况 .

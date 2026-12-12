@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.Version.util;
+package com.lsla.lslanoe.Domain.repository.metainfo;
 
 /* 组件释意 :
     内容定义切分 ( CDC , Content Defined Chunking ) 的边界检测契约 .
@@ -8,7 +8,7 @@ package com.lsla.lslanoe.Domain.repository.Version.util;
     从而使"同一份内容在任何一次备份中都切出同样的块"这一去重前提真正成立 .
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     本接口只描述"如何找切点" , 不规定使用哪一种滚动哈希算法 , 具体算法由实现方另行决定 .
-    它与 File 的切分机制同属一套 , 故同在 version 包 .
+    它与 File 的切分机制同属一套 , 故同在 metainfo 包 .
     它与 ChunkNaming 一样是**对外共享的契约** : 实现方由外部提供 , 故为 public .
 */
 /* 影射的数据 :

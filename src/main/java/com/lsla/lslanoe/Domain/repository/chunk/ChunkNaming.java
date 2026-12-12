@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.common.chunk;
+package com.lsla.lslanoe.Domain.repository.chunk;
 
 /* 组件释意 :
     chunk 文件的命名约定 .

@@ -1,9 +1,8 @@
-package com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo;
+package com.lsla.lslanoe.Domain.repository.metainfo;
 
-import com.lsla.lslanoe.Domain.repository.Version.util.ChunkBoundaryDetector;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkRefWriter;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkFiles;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkRefWriter;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkFiles;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -295,20 +294,6 @@ public class File {
         return Collections.unmodifiableList(chunkHashList);
     }
 
-    /* 职责实现 :
-        暴露本文件对 chunk 的引用 . 它是 chunk 哈希顺序表的另一种表述 ,
-        说明本文件所持有的 chunk 即这些哈希所指向的那些 chunk .
-    */
-    /* 接口释意 :
-        无输入 , 输出本文件引用的 chunk 哈希集合 .
-    */
-    /* 接口职责 :
-        供 chunk 引用登记使用 .
-    */
-    public List<String> getChunkRefs() {
-        return Collections.unmodifiableList(chunkHashList);
-    }
-
     public Long getFileId() {
         return fileId;
     }
@@ -549,7 +534,7 @@ public class File {
         **它们只是本次备份期间的临时借用** :
         本类不持有其中任何部件 , 备份一结束 , 它们便不再与本文件有关 .
     */
-    void initBackUp(Path sourceFilePath,
+    public void initBackUp(Path sourceFilePath,
             Path chunkRepoPath,
             ChunkCacheSnapshot snapshot,
             java.util.Set<String> claimedHashes,

@@ -1,4 +1,7 @@
-package com.lsla.lslanoe.Domain.repository.Version.util;
+package com.lsla.lslanoe.Domain.repository.metainfo;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /* 组件释意 :
     投票计票器 .
@@ -44,7 +47,7 @@ package com.lsla.lslanoe.Domain.repository.Version.util;
 class VoteCounter {
 
     /* 身份 id -> 所得票数 . */
-    private final java.util.Map<Long, Integer> tally = new java.util.HashMap<>();
+    private final Map<Long, Integer> tally = new HashMap<>();
 
     /* 职责实现 :
         为某个身份累加一票 .
@@ -72,7 +75,7 @@ class VoteCounter {
     Long topIdentity() {
         Long best = null;
         int bestCount = -1;
-        for (java.util.Map.Entry<Long, Integer> entry : tally.entrySet()) {
+        for (Map.Entry<Long, Integer> entry : tally.entrySet()) {
             if (entry.getValue() > bestCount
                     || (entry.getValue() == bestCount && (best == null || entry.getKey() < best))) {
                 best = entry.getKey();

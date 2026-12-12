@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.common.chunk;
+package com.lsla.lslanoe.Domain.repository.chunk;
 
 import java.util.Collections;
 import java.util.HashMap;

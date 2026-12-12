@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo;
+package com.lsla.lslanoe.Domain.repository.metainfo;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -13,7 +13,7 @@ import java.util.List;
     与任何实例状态无关 , 故它是纯函数 ;
     而纯函数无须被谁构造 , 谁持有 , 谁传递 .
     原话 : "如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
-    **它为何在 VersionMetaInfo 包内** :
+    **它为何在 metainfo 包内** :
     它的产物正是"一个版本的全貌" —— 文件夹结构与全部文件 ,
     而那正是本包的全部内容 ;
     放进本包 , 便不必让 Version 为一件工具性的事开一个对外的入口 .

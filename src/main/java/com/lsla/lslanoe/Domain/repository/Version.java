@@ -1,11 +1,11 @@
-package com.lsla.lslanoe.Domain.repository.Version;
+package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.File;
-import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.FolderStructure;
-import com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo.TargetTreeScanner;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.common.chunk.ChunkRefWriter;
-import com.lsla.lslanoe.Domain.repository.common.chunk.FileRef;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkRefWriter;
+import com.lsla.lslanoe.Domain.repository.chunk.FileRef;
+import com.lsla.lslanoe.Domain.repository.metainfo.File;
+import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
+import com.lsla.lslanoe.Domain.repository.metainfo.TargetTreeScanner;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -14,11 +14,9 @@ import java.util.List;
 import java.util.Objects;
 
 /* 组件释意 :
-    Version 是 **repo 的逻辑语义空间内的两大主业务对象之一** ,
-    与 Repo 同属一个语义空间 , 同处一个包 .
+    Version 是 "repo 的逻辑语义空间内的两大主业务对象之一" , 与 Repo 同属一个语义空间 .
     原话 : "首先得设计 repo这个包 , 这个包就是整个 逻辑语义空间 ,
-            里面组件主要包括repo和version , 这两个是很重要的业务对象" ;
-           "Version和Repo应该是位于同一个包内" .
+            里面组件主要包括repo和version , 这两个是很重要的业务对象" .
 
     **它是"某个 repo 之下 , 某个 versionId 所对应的那一个版本"的全部数据的所有者** :
     即该版本的文件夹结构 , 全部文件的基本数据 , 每个文件的 chunk 顺序表 ,
@@ -44,19 +42,13 @@ import java.util.Objects;
     删掉本版本 , 释放的是它那一份引用 , 而 chunk 本身还在 ;
     它是否真的无人再要 , 那要问全表 , 不是本版本自己能回答的 .
 
-    **它的大部分业务操作都是有 一致性需要的** :
-    它的初始备份 , 删除 , 以及还原操作 , 都需要悲观锁来保证一致性 ,
-    因为这些操作都会触及本 repo 的 chunk 仓库 , 而 chunk 仓库被多个版本共享 .
-    原话 : "并且其大部分业务操作 都是 有 着 一致性需要的 ,
-            所以将其 拆分出来 , 但是由于当前的备份机制 , 导致其 初始备份 , 删除 ,
-            以及还原操作 都需要悲观锁 来保证一致性" .
-
     **它的生命周期 , 现由持久化层 ( Mapper ) 负责** :
-    创建 , 加载 , 卸载 , 三件事都是"数据进 , 数据出" ,
+    创建 , 装载 , 写回 , 三件事都是"数据进 , 数据出" ,
     没有一件需要另立一个组件 ;
-    而另立组件的代价 , 是本类的引用要在好几个地方之间转手 ,
+    而另立组件的代价 , 是 Version 的引用要在好几个地方之间转手 ,
     反而把"谁持有 Version"这件事弄复杂 .
-    本类不自行决定自己何时被造出 , 何时被销毁 .
+    本类不自行决定自己何时被造出 , 何时被销毁 ,
+    它的构造器是包级私有的 , 包外代码只能经由 Mapper 取得本类的实例 .
     原话 : "versionEngine这个组件没有存在的必要 ,
             我认为在最新的设计和我们的一致性讨论下 ,
             version 实例 的生命周期 由 mapper进行负责即可" .
@@ -64,8 +56,8 @@ import java.util.Objects;
     **它同时是"目标树扫描"这件事的归属者** :
     扫描由静态工具 TargetTreeScanner 承担 , 它产出本版本的文件夹结构
     与全部尚未完成切分的 File .
-    之所以收在 VersionMetaInfo 包而非另立组件 , 是因为扫描的产物正是
-    "一个版本的全貌" , 而那正是 VersionMetaInfo 这个包的全部内容 ;
+    之所以收在 metainfo 包而非另立组件 , 是因为扫描的产物正是
+    "一个版本的全貌" , 而那正是 metainfo 这个包的全部内容 ;
     且扫描结果只依赖目标树与 versionId , 不依赖任何实例状态 , 故它是静态方法 .
     **扫描与填充都不对外界暴露** :
     它们是"备份"这一步内部的工具 ,
@@ -102,14 +94,10 @@ import java.util.Objects;
         这条路径本就不属于版本的影射数据 ,
         它是"整个 repo 共用的一条仓库路径" ,
         版本只是**在还原那一刻以参数接收它** .
-        原先这条路径归 chunk 管理器独占 , 由外部以组件引用的形式传入 ;
-        那个组件现已解散 , 故改为**以路径参数的形式传入** ,
+        这条路径**以参数的形式传入** ,
         由静态工具 ChunkFiles 负责实际的读写 .
         路径作为参数传递 , 反而使"谁在用哪条仓库"一目了然 ,
         不必再靠"谁持有它"来划定作用域 .
-        原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
-                不需要用什么 engine和 manager帮助其管理其数据 ,
-                如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
 
     **chunk 文件本身不归本版本独占** :
     同一个 repo 下的不同 version 共用同一个 chunk 仓库 ,
@@ -165,21 +153,20 @@ import java.util.Objects;
     边界 :
     1. 只使用内存中已加载的元信息完成还原 , 还原过程中不回查数据库 .
     2. 只读自己的 chunk 仓库 , 只写输出目录 , 不触碰备份目标路径 .
-    3. **备份与还原由其所有者 Repo 调用** .
-       原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
-              versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
-              然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
-       故本类的 backUp 与 restoreTo 是 public , 由 Repo 直接调用 ;
-       但外部不得绕过 Repo 直接使用本类做任何事 .
-       原话 : "甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
-    4. 构造器对外可见 , 是因为持久化层需要据此产出
-       "已分配 id 的空壳"或"已持有元信息"的实例 ;
-       但外部不得绕过 Repo 直接使用本类做任何事 .
+    3. **本类不管理任何其他组件的生命周期** :
+       备份所需的 chunk 仓库路径 , 身份快照 , 引用登记出口 , 全部以参数形式临时借入 ,
+       本类既不创建它们 , 也不销毁它们 , 更不替它们决定生死 ;
+       那些组件的生命周期 , 在 Mapper 装配本实例之时便已决定 .
+       原话 : "repo不可在内部管理其他对象的生命周期 ,
+               其所有需要的组件的生命周期 在 其 被 mapper创建之初就决定好了 ,
+               不需要其内部自行管理和管理其组件的生命周期" .
+    4. **构造器是包级私有的** : 本类的实例只经由 Mapper 产出 ,
+       包外代码无法自行造出一个 Version .
     5. 输出的实质动作由子组件完成 : 目录结构由 FolderStructure 输出 , 文件由 File 输出 ,
        本类只负责编排它们的先后次序 .
     6. **本类只读内存缓存 , 绝对不改写它** .
        原话 : "我认为Version 和 file 这两个组件 的 职责 应该 改一下 ,
-              就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
+               就是他们都只能读缓存 , 绝对不应该让他们改写缓存" .
        故本类的 backUp 只**读取**那份身份快照 , 不改写它 ;
        快照的刷新由 Repo 在备份提交之后统一完成 .
     7. **本类不持有 chunk 部件** . 备份期间所需的外部资源 ,
@@ -192,11 +179,9 @@ import java.util.Objects;
        去重集合由本类在本次备份之内建立 , 用完即弃 , 不跨备份存活 .
        **本类也不持有 chunk 相关的状态** :
        仓库本身归整个 repo 所有 .
-       **还原所需的那条 chunk 仓库路径 , 以参数形式传入 , 自身不留存** .
-       原话 : "并且维护一个只在version整体备份操作生命期间为了 去重chunk 而存在的局部临时缓存" .
     8. **本类不自行创建 Version** . 它的创建必须经由持久化层 ,
        因为 Version 的生命周期由持久化层统一管理 .
-    9. **本类不自行删除自己** . 它的销毁随持久化层的卸载与删除一并发生 .
+    9. **本类不自行删除自己** . 它的销毁随持久化层的写回与删除一并发生 .
     10. **扫描由静态工具 TargetTreeScanner 承担** ,
         产出本版本的文件夹结构与全部尚未完成切分的 File ,
         再由本类的 fill 把它们收进本版本 .
@@ -208,18 +193,14 @@ import java.util.Objects;
         原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
                 其本质上就是工具静态函数" .
     11. **本类不写数据库** :
-        本包 ( version ) 根本不导入任何**项目内的**持久化组件类型 ,
-        数据库的访问路径对本包不存在 , 而非"存在但不使用" .
+        本包内的本类不导入任何**项目内的**持久化组件类型 ,
+        数据库的访问路径对本类不存在 , 而非"存在但不使用" .
         备份产生的数据由持久化层在保存时持久化 ,
         备份过程中的 chunk 引用经**引用登记的出口** ( ChunkRefWriter ) 交出去 ,
         本类自己不触碰数据库 .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 unLoadVersion 实现" .
-        **注意措辞的一处放宽** : 那个出口的接口声明里带 `throws SQLException` ,
-        而 java.sql 是 JDK 的类型 , 不是项目内的持久化组件 ;
-        故本条纪律从"不导入任何持久化相关的类型"
-        收窄为"不导入任何项目内的持久化组件类型" .
     12. **本类也不持有"是否已初始化"或"是否允许写入"的状态** :
         那两个状态位 , 连同 VersionState 那个枚举 , 一并取消了 .
         "库里是否存在一个半截的版本"这个问题 ,
@@ -259,7 +240,7 @@ public class Version {
     private List<File> files = List.of();
 
     /* 本版本是否已被标记为待删除 . 这是"伪删除"的凭据 :
-       它先落在这个字段上 , 再由 repository 的写回动作扫描并真正清除本版本的元信息 .
+       它先落在这个字段上 , 再由持久化层的写回动作扫描并真正清除本版本的元信息 .
        原话 : "version.removeSelf(); 的实现机制应该同理" . */
     private boolean isRemoved;
 
@@ -288,7 +269,7 @@ public class Version {
         那条路径只在还原时需要 , 以参数形式临时传入即可 ,
         无须让它成为本版本的常驻字段 .
     */
-    public Version(Long repoId, Long versionId, Instant generateTime, Path targetPath) {
+    Version(Long repoId, Long versionId, Instant generateTime, Path targetPath) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.versionId = Objects.requireNonNull(versionId, "versionId");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
@@ -309,7 +290,7 @@ public class Version {
         **chunk 仓库路径不在其中** : 还原所需的是那条 chunk 仓库路径 ,
         它在还原时由调用方以参数传入 .
     */
-    public Version(Long repoId, Long versionId, Instant generateTime,
+    Version(Long repoId, Long versionId, Instant generateTime,
             Path targetPath, FolderStructure folderStructure, List<File> files) {
         this(repoId, versionId, generateTime, targetPath);
         this.folderStructure = folderStructure;
@@ -477,7 +458,7 @@ public class Version {
         把新 chunk 写入 chunk 仓库 , 并产出待刷新的缓存数据 .
         本版本备份产生的一切数据 ( 文件夹结构 , 全部文件的基本信息 ,
         文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
-        由 Mapper.save(version) 完成** .
+        由 Mapper.saveVersion 完成** .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 unLoadVersion 实现" .
@@ -540,7 +521,7 @@ public class Version {
         三 , 本版本的 versionId .
         去重后的集合供登记"这些 chunk 属于本版本"时使用 ;
         若不先去重 , 同一个 chunk 被本版本的多个文件共用时会重复登记 .
-        **本接口除这两个组件外不再收任何参数** :
+        **本接口除这三个组件外不再收任何参数** :
         备份目标根路径 ( targetPath ) 由本版本自己持有 ,
         它在版本创建时即随其一同落库 ,
         因为一个版本备份的是哪棵树 , 自其诞生起就是确定的事实 .
@@ -559,6 +540,8 @@ public class Version {
         原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
                 不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
                 只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
+        **目标路径不可达时 , 本接口抛出 BackupPathUnreachableException** ,
+        以中断本次备份 , 交由上层统一处置 .
     */
     public BackUpSummary backUp(Path chunkRepoPath,
             ChunkCacheSnapshot snapshot,
@@ -601,11 +584,6 @@ public class Version {
         本版本自身不持有该路径 , 故须由调用方把它传进来 .
         原话 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" ;
                "如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
-        **本接口为 public , 但只能经由其所有者 Repo 调用** :
-        外部不得绕过 Repo 直接使用本类做任何事 .
-        原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
-                versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
-                然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
         **它不需要检查"这个版本是否已初始化"** :
         凡是能被还原的版本 , 都来自数据库 ;
         而**只要一个 Version 存在于数据库中 , 它就一定是完整的** ,
@@ -646,8 +624,6 @@ public class Version {
         **它与 Repo.removeSelf 是同一个机制 , 只是粒度不同** :
         Repo 的标记落在 repo 上 , 触发的是整个仓库的级联清除 ;
         本版本的标记落在 version 上 , 触发的是本版本元信息的清除 .
-        **本方法由 Mapper 在删除版本时调用** :
-        Version 的生命周期归持久化层管 , 本类不自行决定自己的生死 .
         **它同样不自行从数据库中删除自己的记录** ,
         那是持久化层的职责 ; 本方法只打标记 , 并清空内存中持有的元信息 .
         **本方法要清除的数据 , 精确到这四样** :
@@ -663,7 +639,6 @@ public class Version {
         至于那些 chunk 是否已无人需要 , 要问全表才知道 .
         那件事归 Repo .
         原话 : "而不包括 删除 chunk 文件" .
-        **本方法为 public , 但只能由 Mapper 调用** . 同 removeSelf 的调用者约束 .
     */
     public void removeSelf() {
         /* 一 , 打标记 . 本版本自此进入待删除状态 .

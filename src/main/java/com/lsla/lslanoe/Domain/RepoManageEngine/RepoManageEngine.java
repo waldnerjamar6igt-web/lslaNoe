@@ -1,7 +1,8 @@
 package com.lsla.lslanoe.Domain.RepoManageEngine;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
-import com.lsla.lslanoe.Domain.repository.Repo.Repo;
+import com.lsla.lslanoe.Domain.repository.Repo;
+
 import java.nio.file.Path;
 import java.util.List;
 
@@ -9,7 +10,7 @@ import java.util.List;
     Repo 管理 引擎 , 负责核心业务组件 Repo 的 生命周期 管理 .
     一切对Repo生命周期的重大操作都必须经过RepoManageEngine进行
 */
-/* 拥有的数据 :
+/* 影射的数据 :
     所有Repo的 内存 实例 . 软件运行期间这些实例持续存在 .
 */
 /* 拥有的状态 :
@@ -28,6 +29,10 @@ import java.util.List;
        备份与还原由 Version 自己完成 , 无需经由本组件 .
     3. 本组件不持有 chunk 机制的任何部件 , chunk 相关组件只属于 Repo .
     4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
+    5. **本组件不构造 Repo** :
+       Repo 的实例只经由 Mapper 产出 , 本组件只是取来并持有 ,
+       绝不自行造出一个 .
+       原话 : "repo和version都必须通过mapper组件来实例化" .
 */
 /* 一致性 :
     **本组件管的是 Repo 实例的生死 , 它面对的竞写主要有两类** :
@@ -66,99 +71,82 @@ public class RepoManageEngine {
         this.mapper = mapper;
     }
 
+    /* 职责实现 :
+        将所有Repo从 持久化数据 实例化到内存中变为 单例对象 .
+    */
+    /* 接口释意 :
+        无输入 .
+    */
+    /* 接口职责 :
+        从数据库取出全部 repo , 逐个登记 ,
+        使软件启动后这些 repo 即处于被管理的状态 .
+        **它不自行构造 repo** : 取到的实例由 Mapper 产出 .
+    */
     public void uploadAllRepo() {
-        /* 职责实现 :
-            将所有Repo从 持久化数据 实例化到内存中变为 单例对象 .
-        */
-        /* 接口释意 :
-            无输入 .
-        */
-        /* 接口职责 :
-            从数据库取出全部 repo , 逐个构造为内存实例并登记 ,
-            使软件启动后这些 repo 即处于被管理的状态 .
-        */
         for (Repo repo : mapper.loadRepos()) {
             repos.put(repo.getRepoId(), repo);
         }
     }
 
+    /* 职责实现 :
+        实现RepoManageEngine承诺的 获得指定Repo实例的引用.
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        返回系统中该 repo 的独立投影实例 ; 不存在时返回 null .
+    */
     public Repo getRepo(Long RepoId) {
-        /* 职责实现 :
-            实现RepoManageEngine承诺的 获得指定Repo实例的引用.
-        */
-        /* 接口释意 :
-            输入 repoId .
-        */
-        /* 接口职责 :
-            返回系统中该 repo 的独立投影实例 ; 不存在时返回 null .
-        */
         return repos.get(RepoId);
     }
 
-    public List<Repo> getAllRepos() {
-        /* 职责实现 :
+    /* 职责实现 :
         实现RepoManageEngine承诺的 获得全部Repo实例的引用.
-        */
-        /* 接口释意 :
-            无输入 , 输出全部 Repo 实例的只读视图 .
-        */
-        /* 接口职责 :
-            返回系统中当前被管理的全部 repo . 每个元素都是某一个 repo 的独立投影 ,
-            不是全部 repo 的汇总对象 .
-        */
+    */
+    /* 接口释意 :
+        无输入 , 输出全部 Repo 实例的只读视图 .
+    */
+    /* 接口职责 :
+        返回系统中当前被管理的全部 repo . 每个元素都是某一个 repo 的独立投影 ,
+        不是全部 repo 的汇总对象 .
+    */
+    public List<Repo> getAllRepos() {
         return List.copyOf(repos.values());
     }
 
+    /* 职责实现 :
+        实现RepoManageEngine的承诺 , 创建新的Repo ,完成其初始化和实例化 .
+    */
+    /* 接口释意 :
+        输入要守护的备份目标本体路径 .
+    */
+    /* 接口职责 :
+        经由 Mapper 分配 repoId 并建立相应的存储结构 , 取得 Repo 实例 ,
+        登记到内存实例表 , 并返回该 repoId .
+    */
     public Long createRepo(Path targetPath) {
-        /* 职责实现 : 实现RepoManageEngine的承诺 , 创建新的Repo ,完成其初始化和实例化 .
-
-        */
-        /* 接口释意 :
-            输入要守护的备份目标本体路径 .
-        */
-        /* 接口职责 :
-            经由 Mapper 分配 repoId 并建立相应的存储结构 , 构造 Repo 实例 ,
-            登记到内存实例表 , 并返回该 repoId .
-        */
         Repo repo = mapper.generateRepo(targetPath);
         repos.put(repo.getRepoId(), repo);
         return repo.getRepoId();
     }
 
+    /* 职责实现 :
+        销毁指定 repo 的实例 , 结束其生命周期 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
+        删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
+        **删除会触及数据库与文件系统** , 故本接口声明抛出异常 .
+    */
     public void removeRepo(Long repoId) throws java.sql.SQLException, java.io.IOException {
-        /* 职责实现 :
-            销毁指定 repo 的实例 , 结束其生命周期 .
-        */
-        /* 接口释意 :
-            输入 repoId .
-        */
-        /* 接口职责 :
-            调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
-            删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
-            **删除会触及数据库与文件系统** , 故本接口声明抛出异常 .
-        */
         Repo repo = repos.remove(repoId);
         if (repo == null) {
             return;
         }
         repo.removeSelf();
     }
-
-
-    private void unLoadAllRepo() {
-        /* 职责实现 : 实现RepoManageEngine的承诺 , 在软件结束时 , 卸载所有Repo的实例 .
-
-        */
-        /* 接口释意 :
-            无输入 .
-        */
-        /* 接口职责 :
-            清空内存实例表 , 结束全部 Repo 实例的生命周期 .
-        */
-
-        repos.clear();
-    }
-
-
-
 }

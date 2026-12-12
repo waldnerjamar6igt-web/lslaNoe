@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.repository.Version.VersionMetaInfo;
+package com.lsla.lslanoe.Domain.repository.metainfo;
 
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
