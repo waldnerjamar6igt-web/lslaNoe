@@ -450,3 +450,6 @@ public static boolean deleteOne(Path chunkRepoPath, String chunkHash) throws IOE
 1. **§7 的表2 唯一约束**，建表时按哪种收法？（单表 / 表2 加唯一约束 `(repo_id, chunk_hash)`）
 2. **`Repo.cleanHeadlessChunk` 的时机**：本轮它仍是 `Repo` 的一个方法，何时触发？将来是随删版本一并触发，还是由独立的定期扫描触发？这影响它是否该留在 `Repo` 上。
 3. **§6 第 2 条的解法方向**：「扫描无头 chunk」与「一次备份」互斥，这道闸门将来由门锁机制承担，还是由 `ChunkRefs` 契约本身承担（例如把扫描改成「只删超过 TTL 且无引用」的延迟回收，从而天然避开正在进行的备份）？
+4. **（2026-12-12 实施后新增）`cleanHeadlessChunk` 的那处破坏性错误何时修**？本轮该方法体已改为 `throw new UnsupportedOperationException("无头 chunk 清理实现待补")`，两处破坏性错误（逐 chunk 循环里调 `removeAllRepoRefs()` 与 `deleteWholeRepo()`）只在注释中记录。修它需要同时实现 `ChunkFiles.listChunkHashes` 与 `deleteOne` —— 那是「落实现」的阶段，与本轮「只维护注解与接口」的约定相抵。**故留待实现阶段**。
+5. **（2026-12-12 实施后新增）`ChunkFiles.listChunkHashes` 实现时须跳过临时文件**：`ChunkFiles.writeOne` 的临时文件是 `Files.createTempFile(chunkRepoPath, chunkHash + ".", ".tmp")`，就落在 chunk 仓库目录之内。这一条已写进该方法的注释，实现时勿忘。
+6. **（2026-12-12 实施后新增）`File.initBackUp` 的去重集合由谁持有**？本轮的签名是 `initBackUp(源路径, chunkRepoPath, snapshot, claimedHashes, refWriter)`，其中 `claimedHashes` 由 `Version` 在本次备份之内建立并传下（局部集合，用完即弃）。若将来改为由 `Repo` 持有，需一并调整 `File` 的签名与 `Version.backUp` 的实现。
