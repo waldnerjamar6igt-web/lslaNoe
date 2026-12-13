@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkStore;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import org.junit.jupiter.api.Test;
 
@@ -38,12 +38,12 @@ class VersionBackUpSignatureTest {
     @Test
     void 备份动作只接收身份快照与储存端口() {
         ChunkCacheSnapshot snapshot = new ChunkCacheSnapshot(Map.of());
-        ChunkStore store = new MapperStub() {
+        ChunkManager chunkManager = new ChunkManagerStub() {
         };
         Version version = new MapperStub() {
         }.newVersion(1L);
         assertThrows(UnsupportedOperationException.class,
-                () -> version.backUp(snapshot, store));
+                () -> version.backUp(snapshot, chunkManager));
     }
 
     /* 职责实现 :
@@ -76,7 +76,7 @@ class VersionBackUpSignatureTest {
     */
     @Test
     void 单文件repo的版本可还原到指定位置() throws Exception {
-        ChunkStore store = new ByteChunkStore();
+        ChunkManager chunkManager = new ByteChunkManager();
         Path chosen = Files.createTempDirectory("single-file-restore");
         Repo repo = new MapperStub() {
         }.newRepo(Path.of("/a/b/notes.txt"));
@@ -91,7 +91,7 @@ class VersionBackUpSignatureTest {
         Path outputRoot = repo.resolveOutputRoot(chosen);
         assertEquals(chosen.resolve("notes.txt"), outputRoot);
 
-        version.restoreTo(outputRoot, store);
+        version.restoreTo(outputRoot, chunkManager);
 
         assertTrue(Files.isRegularFile(outputRoot), "文件应恰好落在还原根上: " + outputRoot);
         assertArrayEquals("abc".getBytes(), Files.readAllBytes(outputRoot));
@@ -107,22 +107,12 @@ class VersionBackUpSignatureTest {
     */
     /* 接口职责 :
         还原只读 chunk , 故这里只需要 readChunk 给出与写入时一致的字节 ;
-        其余两个动作属备份路径 , 本测试用不到 , 直接拒绝 .
+        其余动作属备份与清理路径 , 本测试用不到 , 由基类桩件一律拒绝 .
     */
-    private static final class ByteChunkStore implements ChunkStore {
-        @Override
-        public void writeChunk(Long repoId, String chunkHash, byte[] content) {
-            throw new UnsupportedOperationException();
-        }
-
+    private static final class ByteChunkManager extends ChunkManagerStub {
         @Override
         public byte[] readChunk(Long repoId, String chunkHash) {
             return "abc".getBytes();
-        }
-
-        @Override
-        public void writeRef(Long repoId, String chunkHash, Long intnlFileId, Long versionId) {
-            throw new UnsupportedOperationException();
         }
     }
 }

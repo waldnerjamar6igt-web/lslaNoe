@@ -1,6 +1,5 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkStore;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 
@@ -9,8 +8,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /* 组件释意 :
     mapper 组件 , 是操作关系型数据库的抽象层 .
@@ -22,9 +19,14 @@ import java.util.Set;
             设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 ."
     **上引最后一句已被推翻** :
     chunk 的字节不再放在计算机文件系统上 , 而是**直接存在数据库里** ;
-    故本组件的职责范围从"可被字段化的部分"扩到"包含 chunk 内容" .
+    故整个持久化层的职责范围从"可被字段化的部分"扩到"包含 chunk 内容" .
     原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
             我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
+    **这份职责被切成两个端口 , 不在本组件一家身上** :
+    repo 行与 version 行归本组件 ;
+    chunk 文件仓库 ( 字节行与两张引用表 , 含无头 chunk 清理 ) 归 ChunkManager .
+    两者本属同一个数据库 , 但对外分开 ,
+    因为"一个 repo 是什么"与"一个 chunk 仓库里有什么"是两件事 , 各有自己的不变量 .
     **这条改变换来的 , 是悬挂引用问题的整体消失** :
     原先 chunk 在文件系统上 , 数据库事务管不着 ,
     故"写 chunk 文件"与"登记引用"只能靠次序去容忍失败 ,
@@ -51,18 +53,15 @@ import java.util.Set;
     原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
             version的创建必须通过versionEngine进行" .
 
-    **它同时是 chunk 的储存与引用表的操作入口** :
-    chunk 的字节 ( chunkHash 及其内容 ) 与两张引用表
-    ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 都以 repoId 分区 ,
-    本组件以 repoId 为参数对它们读写 .
+    **它只管 repo 行与 version 行 , 不管 chunk 文件仓库** :
+    chunk 的字节行与两张引用表 ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId )
+    都以 repoId 分区 , 它们是另一个整体 , 归 **ChunkManager** ;
+    本组件不向业务对象暴露任何 chunk 增删接口 .
+    两边本属同一个数据库 , 但对外是两个端口 ——
+    "一个 repo 是什么" 归本组件 , "一个 chunk 仓库里有什么" 归 ChunkManager .
     **chunk 身份缓存不归任何业务对象** :
     需要它时由编排方取一份不可变快照 , 交给 Version ;
     Repo 与 Version 都不持有它 , 也不提供取快照或刷新的接口 .
-    **本组件实现 ChunkStore** :
-    故它本身就是一个 chunk 的储存与登记出口 ,
-    备份期间可直接把它交给 Version.backUp , 无须另作转接 ;
-    而 Version 与 File 由此只需认识 ChunkStore 这一个端口 ,
-    不必认识持久化组件 .
     原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
             不需要用什么 engine和 manager帮助其管理其数据" .
 */
@@ -78,7 +77,8 @@ import java.util.Set;
     3. 写回 : 落库 , 维持运行时对象与数据库的一致性 .
     4. 事务边界 : 把一次备份的多次写入包进一个事务 .
     5. repo 状态行与自动备份设置的读写 .
-    6. chunk 引用关系表 ( 表1 与表2 ) 的读写 .
+    6. **本组件不负责 chunk 文件仓库** : 它的字节行与两张引用表的读写 ,
+       以及无头 chunk 的清理 , 全部归 ChunkManager .
     边界 :
     1. 只管可以被字段化的部分 ( repoId , versionId , 文件夹结构 , 文件和文件夹的 metaData ,
        路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
@@ -148,10 +148,9 @@ import java.util.Set;
         或者前者把后者的数据删掉 ;
         故这一段必须在一个事务里 , 且该事务要与并发写回互斥 .
         当前尚未实现 , 属后续待办 .
-    四 , **chunk 相关行按 repoId 分区** :
-        两个 repo 对同一 chunk 哈希的引用 , 是两行 , 互不干涉 ;
-        这使得"删除一个版本 , 只清它自己那几行"成为可能 ,
-        也使得"哪些 chunk 失去了全部引用"这个问题 , 可以在单个 repo 的范围内回答 .
+    四 , **chunk 相关行按 repoId 分区** —— 那是 ChunkManager 的事 , 此处不袭 :
+        本组件只在级联清除时按 repoId 一并删掉它们 ,
+        因为那一删必须与 repo 行的删除同生共死 .
         原话 : "每个Repo只能和管理维护 自身的 chunk仓库 , 无法察觉到其他repo的chunk仓库 ,
                 所以在设计数据库的时 , 应当把 repoId作为 主键" .
     五 , **本组件现在负责 Version 的生命周期 , 这带来一条新的竞写** :
@@ -162,7 +161,7 @@ import java.util.Set;
         而裁决的那把锁 , 在 Repo 手里 ——
         本组件只负责数据的进出 , 不负责决定何时该进出 .
 */
-public interface Mapper extends ChunkStore {
+public interface Mapper {
 
     /* 职责实现 :
         装配一个 Repo 实例 .
@@ -392,7 +391,7 @@ public interface Mapper extends ChunkStore {
     /* 一致性 :
         竞写 : 存在 . 事务只管数据库一侧 , 管不着文件系统 .
         原子性 : **事务内是原子的** ;
-               事务外的 chunk 文件写入不在其保护之下 , 故备份次序仍须"先落文件 , 后落引用" .
+               事务外的动作 ( 开门锁 , 拿快照 ) 不在其保护之下 .
     */
     void withinTransaction(Runnable action) throws SQLException;
 
@@ -475,90 +474,6 @@ public interface Mapper extends ChunkStore {
         原子性 : 单次查询是原子的 .
     */
     List<Long> listVersionIds(Long repoId);
-
-    /* 职责实现 :
-        删除某个 chunk 的**全部行** : 它的字节行 , 它的身份行 ( 表2 ) .
-    */
-    /* 接口释意 :
-        输入 repoId 与 chunk 哈希 .
-    */
-    /* 接口职责 :
-        供无头 chunk 的清理使用 .
-        **字节与身份一并删除 , 且落在同一个事务里** :
-        不存在"表里还指着而字节没了"的中间态 ——
-        原先那种悬挂只能靠"先清引用 , 后删文件"的次序去避免 ,
-        现在两者是同一个库里的行 , 一次删除就能同时清掉 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 清理期间可能有新的引用登记 .
-        原子性 : 单条删除是原子的 ;
-               跨多行的整批删除需调用方用事务包起来 .
-    */
-    void removeFileRefs(Long repoId, String chunkHash) throws SQLException;
-
-    /* 职责实现 :
-        列出某个 repo 名下 , 仍被版本引用的全部 chunk 哈希 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        表1 ( chunkHash-versionId ) 是 chunk 存活与否的**唯一权威** ;
-        无头 chunk 的清理即以本方法的输出为存活基准 .
-    */
-    /* 一致性 :
-        竞写 : **原先最危险的那一条 , 已随改存数据库而消失** .
-               原先 chunk 在文件系统上 , 备份刚写下的文件在表1 中查不到 ,
-               此刻扫过去会把它误判成无头 .
-               现在 chunk 字节与引用行在同一个写事务里 ,
-               而 SQLite 的写者是串行的 :
-               清理事务要么在备份提交之前跑 ( 那时字节行尚未存在 ) ,
-               要么在提交之后跑 ( 那时引用行已存在 ) ;
-               中间那个 "有字节无引用" 的状态对外不可见 .
-        原子性 : 单次查询是原子的 .
-               但清理是 "查询 + 删除" 两个动作 ,
-               故整批清理仍应用事务包起来 , 否则会留下删了一半的状态 .
-     */
-    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
-
-    /* 职责实现 :
-        列出某个 repo 名下 , 库里实际存在的全部 chunk 哈希 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        为清理无头 chunk 提供判据的一侧 :
-        与 listLiveChunkHashes 相减 , 即得无主的 chunk .
-        **它列的是库里的事实** , 不是内存镜像 ;
-        内存镜像只记着"成功备份过的 chunk" , 失败备份留下的行它看不见 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 列举期间可能有备份在写入新 chunk ;
-               故列出的结果是一个时刻的快照 , 据此作出的删除决定必须紧接着在同一事务内执行 .
-        原子性 : 单次查询是原子的 .
-    */
-    Set<String> listChunkHashes(Long repoId) throws SQLException;
-
-    /* 职责实现 :
-        列出某个 repo 名下 , 全部 chunk 哈希与其命中的内部文件身份 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        供编排方在备份开始前取一份快照 :
-        那份快照是身份识别投票的稳定输入 , 而本方法给出它的全量内容 .
-        **它不服务于 Repo** : Repo 不持有 chunk 缓存 , 也不提供取快照或刷新的接口 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 取回之后 , 那份内容与表2 之间便已有偏差 ;
-               要收窄它 , 只能靠"备份开始前取一次 , 之后不再读表"这条路 .
-        原子性 : 单次查询是原子的 , 但它与随后的使用不是 ;
-               要严格一致 , 需把二者放进同一个事务 .
-    */
-    Map<String, Set<Long>> listAllFileRefs(Long repoId) throws SQLException;
-
     /* 组件释意 :
         某个 repo 的路径可达状态行 .
         它**单独成行** , 不与 repo 的元数据混在一处 , 理由见 saveRepoStatus .

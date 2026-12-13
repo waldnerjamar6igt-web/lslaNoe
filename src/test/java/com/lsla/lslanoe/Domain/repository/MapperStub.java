@@ -6,8 +6,6 @@ import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /* 组件释意 :
     Mapper 接口的测试桩基类 .
@@ -89,41 +87,6 @@ abstract class MapperStub implements Mapper {
     @Override
     public List<Long> listVersionIds(Long repoId) {
         throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public void writeRef(Long repoId, String chunkHash, Long intnlFileId, Long versionId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public void writeChunk(Long repoId, String chunkHash, byte[] content) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public byte[] readChunk(Long repoId, String chunkHash) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Set<String> listChunkHashes(Long repoId) {
-        return Set.of();
-    }
-
-    @Override
-    public void removeFileRefs(Long repoId, String chunkHash) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Set<String> listLiveChunkHashes(Long repoId) {
-        return Set.of();
-    }
-
-    @Override
-    public Map<String, Set<Long>> listAllFileRefs(Long repoId) {
-        return Map.of();
     }
 
     /* 经由 Mapper 装配出一个 Repo . 这是 Repo 在生产路径上的唯一来源 ,

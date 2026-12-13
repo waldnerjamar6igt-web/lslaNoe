@@ -140,9 +140,11 @@ public class RepoManageEngine {
     /* 接口职责 :
         调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
         删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
-        **删除会触及数据库与文件系统** , 故本接口声明抛出异常 .
+        **本接口不声明异常** : 删除落到数据库一侧 ,
+        由持久化层在一次写回里扫标记并级联清除 ;
+        真正读取数据库的那一步在 Mapper 的实现里 , 不经过本组件 .
     */
-    public void removeRepo(Long repoId) throws java.sql.SQLException, java.io.IOException {
+    public void removeRepo(Long repoId) {
         Repo repo = repos.remove(repoId);
         if (repo == null) {
             return;

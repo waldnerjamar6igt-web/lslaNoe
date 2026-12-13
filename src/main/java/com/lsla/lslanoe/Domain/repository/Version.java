@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkStore;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 import com.lsla.lslanoe.Domain.repository.chunk.FileRef;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
@@ -91,7 +91,8 @@ import java.util.Objects;
     六 , **还原所需的 chunk 来源** . ( 它**不是**影射数据 , 只是还原的输入 )
         还原时 , 本类要据此把 chunk 读出来 , 拼回原文件 ;
         **但本类并不持有它** ——
-        它是一个**端口** ( ChunkStore ) , 备份与还原时由调用方递入 ,
+        它是**chunk 文件仓库的数据库操作抽象层** ( ChunkManager ) ,
+    备份与还原时由调用方递入 ,
         而 chunk 字节本身存在**数据库**里 , 不在文件系统上 .
         原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
                 我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
@@ -149,7 +150,7 @@ import java.util.Objects;
     1. 只使用内存中已加载的元信息完成还原 , 还原过程中不回查数据库 .
     2. 只读自己 repo 的 chunk 行 , 只写输出目录 , 不触碰备份目标路径 .
     3. **本类不管理任何其他组件的生命周期** :
-       备份与还原所需的 chunk 储存端口 ( ChunkStore ) , 身份快照 , 全部以参数形式临时借入 ,
+       备份与还原所需的 chunkManager , 身份快照 , 全部以参数形式临时借入 ,
        本类既不创建它们 , 也不销毁它们 , 更不替它们决定生死 ;
        那些组件的生命周期 , 在 Mapper 装配本实例之时便已决定 .
        原话 : "repo不可在内部管理其他对象的生命周期 ,
@@ -170,7 +171,7 @@ import java.util.Objects;
        原话 : "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
                  直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" ;
                 "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
-        **传入的是两样** : chunk 储存端口 ( ChunkStore ) 与身份识别缓存快照 ;
+        **传入的是两样** : chunkManager 与身份识别缓存快照 ;
         去重集合由本类在本次备份之内建立 , 用完即弃 , 不跨备份存活 .
         **本类也不持有 chunk 相关的状态** :
         chunk 行归整个 repo 所有 .
@@ -191,7 +192,7 @@ import java.util.Objects;
         本包内的本类不导入任何**项目内的**持久化组件类型 ,
         数据库的访问路径对本类不存在 , 而非"存在但不使用" .
         备份产生的数据由持久化层在保存时持久化 ,
-        备份过程中的 chunk 字节与引用经**储存端口** ( ChunkStore ) 交出去 ,
+        备份过程中的 chunk 字节与引用经**参数传入的 chunkManager** 交出去 ,
         本类自己不触碰数据库 .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
@@ -260,7 +261,7 @@ public class Version {
         不该等到备份那一刻才去查 .
         依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" .
-        **本构造器不接收 chunk 储存端口** :
+        **本构造器不接收 chunkManager** :
         那个端口只在备份与还原时需要 , 以参数形式临时传入即可 ,
         无须让它成为本版本的常驻字段 .
     */
@@ -282,7 +283,7 @@ public class Version {
         使本版本一经构造即持有还原所需的全部元信息 ,
         它自此即可参与还原 . 元信息的组装收在本类内部 ,
         使调用方只需提供数据而无须触碰本类的内部状态 .
-        **chunk 储存端口不在其中** : 还原所需的那个端口 ,
+        **chunkManager 不在其中** : 还原所需的那个组件 ,
         在还原时由调用方以参数传入 .
     */
     Version(Long repoId, Long versionId, Instant generateTime,
@@ -443,7 +444,7 @@ public class Version {
         完成本版本的备份 , 并产出本次备份的汇总结果 .
     */
     /* 接口释意 :
-        输入本次备份所需的 chunk 储存端口 , 与身份识别缓存快照 ;
+        输入本次备份所需的 chunkManager , 与身份识别缓存快照 ;
         输出本次备份的汇总结果 .
     */
     /* 接口职责 :
@@ -454,7 +455,7 @@ public class Version {
 
         **本接口不写元信息 , 但会写 chunk 行** :
         它扫描目标树 , 令各 File 完成切分与投票 ,
-        并经由储存端口把新 chunk 的**字节与引用**落库 .
+        并经由 chunkManager 把新 chunk 的**字节与引用**落库 .
         本版本备份产生的元信息 ( 文件夹结构 , 全部文件的基本信息 ,
         文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
         由 Mapper.saveVersion 完成** .
@@ -462,7 +463,7 @@ public class Version {
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 unLoadVersion 实现" .
         **chunk 字节与引用不经本类直接落库** :
-        它经储存端口 ( ChunkStore ) 交出去 , 由调用方用 Mapper 实现 ;
+        它经参数传入的 chunkManager 交出去 , 其实现落在持久化层 ;
         本类因此不必认识数据库 , 只需认识端口 .
 
         其内部包含三部分 :
@@ -480,7 +481,7 @@ public class Version {
             单文件型得到 目标根本身 ( 因为空路径 resolve 回它自己 ) .
             故本接口不需要为形态之分另设参数 , 也不需要从外部得知 RepoType .
         二 , **向各 File 转交备份所需的资源** :
-            本接口收到的 chunk 储存端口 , 与身份识别缓存快照 ,
+            本接口收到的 chunkManager , 与身份识别缓存快照 ,
             原封不动地向下传给各 File 的 initBackUp() ;
             另由本类在本次备份之内建立一个去重集合 , 一并传下 .
             它们供各 File 写入新 chunk , 原子去重 , 与身份识别投票 ,
@@ -513,7 +514,7 @@ public class Version {
         本对象既不持有缓存 , 也不提供取快照或刷新的接口 ——
         那是一致性与竞写问题 , 不是业务对象的职责 .
         **本接口会写 chunk 行** : 备份过程中新出现的 chunk ,
-        由各 File 经储存端口写入本 Repo 的 chunk 行 .
+        由各 File 经 chunkManager 写入本 Repo 的 chunk 行 .
         **字节与引用落在同一个事务里** :
         事务由调用方划定 ( Mapper.withinTransaction ) ,
         故不存在"字节已落而引用未落"的可观测中间态 ;
@@ -521,7 +522,7 @@ public class Version {
         现在只是同一事务内的书写顺序 , 失败即整体回滚 .
         原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
                 我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
-        **chunk 行由各 File 经储存端口交出去** ;
+        **chunk 行由各 File 经 chunkManager 交出去** ;
         本接口不直接触碰数据库 , 那是持久化层的事 .
         汇总结果含三部分 :
         一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
@@ -551,7 +552,7 @@ public class Version {
         以中断本次备份 , 交由上层统一处置 .
     */
     public BackUpSummary backUp(ChunkCacheSnapshot snapshot,
-            ChunkStore chunkStore) throws java.io.IOException {
+            ChunkManager chunkManager) throws java.io.IOException {
         throw new UnsupportedOperationException("版本备份实现待补");
     }
 
@@ -579,7 +580,7 @@ public class Version {
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)
     */
     /* 接口释意 :
-        输入还原输出根目录 , 以及 chunk 的储存端口 .
+        输入还原输出根目录 , 以及 chunkManager .
         **这个输出根由调用方算定** : 目录型 Repo 传 <指定位置>/<原目录名> ,
         文件型 Repo 传 <指定位置>/<原文件名> ( 见 Repo.resolveOutputRoot ) .
         本版本不知道 RepoType , 也不需知道 —— 形态信息全在自身元信息里 .
@@ -595,7 +596,7 @@ public class Version {
             故直接写到输出根上 , 不建任何目录层 .
             这正是备份时 TargetTreeScanner 对这一形态的产出的逆运算 :
             那时文件列表恰好一个 , 其相对路径为空 .
-        **chunk 储存端口由调用方传入** , 交给各 File ,
+        **chunkManager 由调用方传入** , 交给各 File ,
         由它们自行依 chunk 哈希顺序表读出内容并写出 .
         本版本自身不持有该端口 , 故须由调用方把它传进来 .
         **它不需要检查"这个版本是否已初始化"** :
@@ -606,10 +607,10 @@ public class Version {
                 不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
                 只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
     */
-    public void restoreTo(Path targetPath, ChunkStore chunkStore)
+    public void restoreTo(Path targetPath, ChunkManager chunkManager)
             throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
-        Objects.requireNonNull(chunkStore, "chunkStore");
+        Objects.requireNonNull(chunkManager, "chunkManager");
         if (folderStructure == null) {
             /* 单文件 repo : 本版本的全部数据就是这一个文件 , 而它就是还原根本身 ,
                故写到输出根上即可 , 不建目录层 .
@@ -619,13 +620,13 @@ public class Version {
                 throw new IllegalStateException(
                         "单文件版本应恰好有一个文件 , 实际 " + files.size() + " 个: version " + versionId);
             }
-            files.get(0).outPutFileToPath(targetPath, chunkStore);
+            files.get(0).outPutFileToPath(targetPath, chunkManager);
             return;
         }
         java.nio.file.Files.createDirectories(targetPath);
         folderStructure.outPutFolderStructureTo(targetPath);
         for (File file : files) {
-            file.outPutFileToFolder(targetPath, chunkStore);
+            file.outPutFileToFolder(targetPath, chunkManager);
         }
         folderStructure.outPutFolderMetaData(targetPath);
     }
