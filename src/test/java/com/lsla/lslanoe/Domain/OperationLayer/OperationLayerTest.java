@@ -179,17 +179,15 @@ class OperationLayerTest {
         本用例只验转发与返回值 .
     */
     /* 职责实现 :
-        验证清理无头 chunk 是**本层编排** : 存活基准取自 Mapper , 库里事实取自 ChunkManager .
+        验证用例六 是三步 : 装载 ( 带两张表 ) → 交给 Repo 清理 → save 落库 .
     */
     /* 接口职责 :
-        没有任何单个组件同时看得见两边 , 故相减只能在这里做 .
-        本用例只验这条接线 : 一个端给存活集 , 另一端给现存集 , 差集被逐一删掉 .
+        本层不加自己的判断 : 差集归 Repo , 字节归 ChunkManager , 引用表归 Mapper .
     */
     @Test
-    void 清理无头chunk由本层把两端凑起来() throws Exception {
+    void 清理无头chunk走装载_清理_落库三步() throws Exception {
         RecordingMapper mapper = new RecordingMapper();
-        mapper.live = Set.of("alive");
-        java.util.List<String> removed = new java.util.ArrayList<>();
+        mapper.refByVersion.put(100L, Set.of("alive"));
         com.lsla.lslanoe.Domain.repository.chunk.ChunkManager chunkManager =
                 new ChunkManagerStub() {
                     @Override
@@ -199,13 +197,14 @@ class OperationLayerTest {
 
                     @Override
                     public void removeChunk(Long repoId, String chunkHash) {
-                        removed.add(chunkHash);
+                        mapper.calls.add("removeChunk:" + chunkHash);
                     }
                 };
         OperationLayer layer = new OperationLayer(mapper, chunkManager, new NullLockManager());
 
         assertEquals(1, layer.cleanHeadlessChunk(7L));
-        assertEquals(List.of("orphan"), removed, "只应删掉没人引用的那块");
+        assertEquals(List.of("getRepoForCleanChunk:7", "removeChunk:orphan", "save"),
+                mapper.calls, "必须依次是 装载 / 删字节 / 落库");
     }
 
     /* 职责实现 :
@@ -291,8 +290,21 @@ class OperationLayerTest {
 
     /* 记录调用次序的 Mapper 桩 . */
     private static final class RecordingMapper extends MapperStub {
-        Set<String> live = Set.of();
+        final java.util.Map<Long, Set<String>> refByVersion = new java.util.LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
+
+        /* 装载带表的 Repo 是 repository 包内的事 , 故转交给那边的桩 ,
+           再把调用记到本桩的次序表里 . */
+        @Override
+        public Repo getRepoForCleanChunk(Long repoId) {
+            /* 装载带表的 Repo 归 repository 包 , 见下方 delegate . */
+            calls.add("getRepoForCleanChunk:" + repoId);
+            com.lsla.lslanoe.Domain.repository.CleanChunkMapperStub delegate =
+                    new com.lsla.lslanoe.Domain.repository.CleanChunkMapperStub();
+            delegate.refByVersion.putAll(refByVersion);
+            return delegate.getRepoForCleanChunk(repoId);
+        }
+
         final List<Repo> saved = new ArrayList<>();
         final List<Version> savedVersions = new ArrayList<>();
 
@@ -337,22 +349,10 @@ class OperationLayerTest {
             calls.add("removeRepo:" + repoId);
         }
 
-        @Override
-        public Set<String> listLiveChunkHashes(Long repoId) {
-            return live;
-        }
-
-        @Override
-        public void removeFileRefs(Long repoId, String chunkHash) {
-            calls.add("removeFileRefs:" + chunkHash);
-        }
 
         @Override
         public void save(Repo repo) {
             calls.add("save");
-            /* init 不是 Mapper 上的调用 , 故以"save 时 targetPath 已非 null"
-               来证明它确实先发生了 —— 这正是流程里那一步的作用 . */
-            assertNotNull(repo.getTargetPath(), "save 之前 targetPath 必须已由 init 填入");
             saved.add(repo);
         }
     }

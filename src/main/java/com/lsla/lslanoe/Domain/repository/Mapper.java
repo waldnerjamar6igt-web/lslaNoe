@@ -200,6 +200,33 @@ public interface Mapper {
     }
 
     /* 职责实现 :
+        装配一个**附带两张 chunk 引用表**的 Repo 投影 —— 专供用例六 .
+    */
+    /* 接口释意 :
+        在 newRepo 的入参之外 , 再输入表1 ( 按版本分组的 chunkHash 集合 )
+        与表2 ( 现存的身份行哈希集合 ) .
+    */
+    /* 接口职责 :
+        **它是 getRepoForCleanChunk 的装配口** , 与 newRepo 同一条思路 :
+        Repo 的构造器与装载方法是包级私有的 , 故只有本包的静态工厂能造出带表的 Repo ;
+        而工厂本身是**接口上的 public static** , 于是任何包里的 Mapper 实现都调得到 ——
+        构造器藏起来是边界 , 装配口也藏起来 , 包外的实现就写不出来 .
+        **它只是把两张表递进去** : 不做查询 , 不做判断 .
+    */
+    /* 一致性 :
+        竞写 : 两张表是调用方读到的快照 , 本方法不校验它是否最新 .
+        原子性 : 纯内存装配 .
+    */
+    static Repo newRepoForCleanChunk(Long repoId, Path targetPath, Instant generateTime,
+            List<Long> versionIds, RepoStatusState status, Mapper mapper,
+            java.util.Map<Long, java.util.Set<String>> chunkRefByVersion,
+            java.util.Set<String> chunkIdentityHashes) {
+        Repo repo = new Repo(repoId, targetPath, generateTime, versionIds, status, mapper);
+        repo.attachChunkRefTables(chunkRefByVersion, chunkIdentityHashes);
+        return repo;
+    }
+
+    /* 职责实现 :
         装配一个空壳 Version 实例 .
     */
     /* 接口释意 :
@@ -288,6 +315,32 @@ public interface Mapper {
     List<Repo> loadRepos();
 
     /* 职责实现 :
+        装载一个 repo , **并同时装载它的两张 chunk 引用表** —— 专供清理无头 chunk .
+    */
+    /* 接口释意 :
+        输入 repoId ; 交出一个附带表1 、表2 的 Repo 实例 .
+    */
+    /* 接口职责 :
+        **名字声明了装载多少** : "ForCleanChunk" —— 付两张大表的内存 ,
+        换来"这个哈希还有人要么"这个问题能在内存里回答 .
+        这是全系统**唯一**装载这两张表的入口 ;
+        其它入口 ( loadRepos ) 交出的 Repo , 两张表为 null , 无从误判 .
+        **表1 ( chunkHash-versionId ) 是 chunk 存活与否的唯一权威** ,
+        **表2 ( chunkHash-intnlFileId ) 是文件历史身份** , 清理时要一并收回无头块的身份行 .
+        交出的实例仍是空壳式的假持有 : 它只拿去比对 , 不留副本 .
+        原话 : "repo 这里 持有 chunkHash-versionId 版本chunk引用表 ,
+                chunkHash-intnlFileId 文件历史身份识别表 , 和后续通过 chunkManager 注入的 chunk 文件" .
+    */
+    /* 一致性 :
+        竞写 : 两张表是**读取那一刻的快照** ; 期间若有备份写入 , 它不知道 .
+               故本方法与随后的清理必须与备份互斥 , 由门锁负责 .
+        原子性 : 三次读取 ( repo 行 , 表1 , 表2 ) 应在同一事务里取 ,
+                 否则可能读到"表1 已含新版引用 , 而 repo 行还没有那个版本"的错位 .
+                 本阶段不划 .
+    */
+    Repo getRepoForCleanChunk(Long repoId) throws SQLException;
+
+    /* 职责实现 :
         写回一个 repo : 把内存中 repo 的状态落库 ( 亦见 save(Version) ) .
     */
     /* 接口释意 :
@@ -297,10 +350,15 @@ public interface Mapper {
         把该 repo 的当前内存状态写回数据库 ( 新增或更新那一行 ) :
         一 , 目标路径 ;
         二 , 创建时刻 ;
-        三 , 名下各 version 的 id 列表 .
-        **它只写 , 不删** : 删除归 removeRepo(repoId) .
-        从前这里兼着"扫待删除标记再级联清除"的活 , 现已卸下 ——
-        "写回"与"删除"是两件事 , 合成一处只会让两者都说不清 .
+        三 , 名下各 version 的 id 列表 ;
+        四 , **若该 Repo 刚做过无头清理 , 一并删掉那批身份行 ( 表2 )** .
+        **第四条为什么落在这里** : 表2 归本组件 ,
+        而 Repo 不能自己写数据库 , 它只把"该删哪些"记成账 ( Repo.chunkIdentitiesToDrop ) ;
+        账本随着 save 一起兑现 , 且落库后即清空 ——
+        故同一个 Repo 被再 save 一次也不会重复发删除 .
+        **它不是伪删除的复活** : 这里删的是 chunk 的身份行 , 不是业务对象的行 ;
+        业务对象 ( Repo / Version ) 的删除仍归 removeRepo / removeVersion .
+        **它不删字节行** : 那是 ChunkManager 的事 , 已在 Repo.cleanHeadlessChunk 里删过 .
     */
     /* 一致性 :
         竞写 : **存在** . 自动维护者与用户手动触发 , 两个来源会同时写这一行 .
@@ -508,43 +566,7 @@ public interface Mapper {
     */
     void removeRepo(Long repoId);
 
-    /* 职责实现 :
-        列出某个 repo 名下 , 仍被版本引用的全部 chunk 哈希 ( 表1 去重 ) .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        **表1 ( chunkHash-versionId ) 是 chunk 存活与否的唯一权威 ,
-        而表1 归本组件** —— 故"什么还活着"这个问题只能由本组件回答 .
-        ChunkManager 只认得字节行与表2 , 它看不到"谁还引用着" ,
-        这就是无头 chunk 的判定必须由编排方把两边凑起来的原因 .
-    */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-        原子性 : 单次查询是原子的 ; 但它与随后的删除不是 ,
-               故两步应同处一个事务 .
-    */
-    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
 
-    /* 职责实现 :
-        删掉某个 chunk 的身份行 ( 表2 chunkHash-intnlFileId ) .
-    */
-    /* 接口释意 :
-        输入 repoId 与 chunkHash .
-    */
-    /* 接口职责 :
-        供无头 chunk 的清理使用 : 一块内容没人要了 , 它的身份标记也失去意义 .
-        **表2 归本组件** : 它由 save(Version) 随版本一起写入 ,
-        故也只能由本组件删 —— 一行一个主人 .
-        **它不删字节行** : 那是 ChunkManager 的事 .
-        两者由编排方 ( OperationLayer.cleanHeadlessChunk ) 成对调用 .
-    */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-        原子性 : 单行删除是原子的 .
-    */
-    void removeFileRefs(Long repoId, String chunkHash) throws SQLException;
 
     /* 职责实现 :
         把一批写入包进一个事务 .

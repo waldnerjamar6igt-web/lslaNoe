@@ -72,12 +72,7 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public void removeFileRefs(Long repoId, String chunkHash) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Set<String> listLiveChunkHashes(Long repoId) {
+    public Repo getRepoForCleanChunk(Long repoId) {
         throw new UnsupportedOperationException();
     }
 

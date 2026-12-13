@@ -567,6 +567,9 @@ class SerialUseCaseFlowTest {
         final Map<Long, VersionRow> versionRows = new LinkedHashMap<>();
         final Map<Long, Set<String>> table1 = new LinkedHashMap<>();   /* versionId -> chunkHash */
         final Map<String, Long> table2 = new LinkedHashMap<>();        /* chunkHash -> intnlFileId */
+        /* 表2 的行必须知道属于哪个 repo —— 否则清理时无法只取本 repo 的身份行 .
+           真实库里它是表的一个外键列 . */
+        final Map<String, Long> table2Owner = new LinkedHashMap<>();
         final Map<Long, RepoStatusState> statusRows = new LinkedHashMap<>();
         final Map<Long, AutoBackupState> autoBackupRows = new LinkedHashMap<>();
 
@@ -608,6 +611,13 @@ class SerialUseCaseFlowTest {
 
         @Override
         public void save(Repo repo) {
+            /* 用例六 : 兑现那笔"要收回的身份行" —— 表2 归 Mapper , 故由它删 . */
+            for (String chunkHash : repo.chunkIdentitiesToDrop()) {
+                table2.remove(chunkHash);
+                table2Owner.remove(chunkHash);
+            }
+            repo.markChunkDeletionsPersisted();
+
             RepoRow row = repoRows.computeIfAbsent(repo.getRepoId(), id -> new RepoRow());
             row.repoId = repo.getRepoId();
             row.targetPath = repo.getTargetPath();
@@ -675,6 +685,7 @@ class SerialUseCaseFlowTest {
                     refs.add(hash);
                     /* 表2 先到者定身份 , 后来者不改 —— 正是数据库侧的 insert-or-ignore . */
                     table2.putIfAbsent(hash, f.getIntnlFileId());
+                    table2Owner.putIfAbsent(hash, row.repoId);
                 }
             }
             table1.put(row.versionId, refs);
@@ -682,22 +693,31 @@ class SerialUseCaseFlowTest {
 
         /* ---- 删除 ---- */
 
-        /* 表2 的身份行归 Mapper , 故由它删 . */
+        /* 用例六 的装载 : 交出带两张表的 Repo .
+           表1 按版本分组 ( 本 repo 名下 ) ; 表2 只取本 repo 名下的身份行 . */
         @Override
-        public void removeFileRefs(Long repoId, String chunkHash) {
-            table2.remove(chunkHash);
-        }
-
-        /* 表1 是存活权威 : 本 repo 名下所有版本引用到的哈希 . */
-        @Override
-        public Set<String> listLiveChunkHashes(Long repoId) {
-            Set<String> live = new LinkedHashSet<>();
+        public Repo getRepoForCleanChunk(Long repoId) {
+            Map<Long, Set<String>> refByVersion = new LinkedHashMap<>();
+            Set<String> identities = new LinkedHashSet<>();
             for (VersionRow v : versionRows.values()) {
                 if (v.repoId.equals(repoId)) {
-                    live.addAll(table1.getOrDefault(v.versionId, Set.of()));
+                    refByVersion.put(v.versionId,
+                            new LinkedHashSet<>(table1.getOrDefault(v.versionId, Set.of())));
                 }
             }
-            return live;
+            /* **不可由表1 推导身份行** : 孤儿按定义已经被版本放弃 ,
+               它在表1 里恰好没有行 ; 若拿表1 求交集 , 待删的身份行永远是空集 .
+               故这里按 table2Owner 取本 repo 的名下 . */
+            for (Map.Entry<String, Long> e : table2Owner.entrySet()) {
+                if (e.getValue().equals(repoId)) {
+                    identities.add(e.getKey());
+                }
+            }
+            RepoRow row = repoRows.get(repoId);
+            return Mapper.newRepoForCleanChunk(repoId, row.targetPath, row.generateTime,
+                    row.versionIds,
+                    new Mapper.RepoStatusState(repoId, false, 0L, Instant.now()),
+                    this, refByVersion, identities);
         }
 
         @Override
@@ -722,6 +742,7 @@ class SerialUseCaseFlowTest {
             Set<String> liveHashes = new HashSet<>();
             versionRows.values().forEach(v -> v.files.forEach(f -> liveHashes.addAll(f.getChunkHashList())));
             table2.keySet().removeIf(h -> !liveHashes.contains(h));
+            table2Owner.keySet().removeIf(h -> !table2.containsKey(h));
             ((InMemoryChunkManager) chunkManager).clearRepo(repoId);
             autoBackupRows.remove(repoId);
             statusRows.remove(repoId);
