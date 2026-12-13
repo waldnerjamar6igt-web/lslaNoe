@@ -195,8 +195,8 @@ public interface Mapper {
         原子性 : 不涉及 .
     */
     static Repo newRepo(Long repoId, Path targetPath, Instant generateTime,
-            List<Long> versionIds, RepoStatusState status, Mapper mapper) {
-        return new Repo(repoId, targetPath, generateTime, versionIds, status, mapper);
+            List<Long> versionIds, PathStatus pathStatus) {
+        return new Repo(repoId, targetPath, generateTime, versionIds, pathStatus);
     }
 
     /* 职责实现 :
@@ -218,10 +218,10 @@ public interface Mapper {
         原子性 : 纯内存装配 .
     */
     static Repo newRepoForCleanChunk(Long repoId, Path targetPath, Instant generateTime,
-            List<Long> versionIds, RepoStatusState status, Mapper mapper,
+            List<Long> versionIds, PathStatus pathStatus,
             java.util.Map<Long, java.util.Set<String>> chunkRefByVersion,
             java.util.Set<String> chunkIdentityHashes) {
-        Repo repo = new Repo(repoId, targetPath, generateTime, versionIds, status, mapper);
+        Repo repo = new Repo(repoId, targetPath, generateTime, versionIds, pathStatus);
         repo.attachChunkRefTables(chunkRefByVersion, chunkIdentityHashes);
         return repo;
     }
@@ -620,36 +620,48 @@ public interface Mapper {
     <T> T withinTransaction(Supplier<T> action) throws SQLException;
 
     /* 职责实现 :
-        读出某个 repo 的路径可达状态行 .
+        装载一个 repo , **只带 targetPath 与 pathStatus 两个字段** —— 专供用例七 .
     */
     /* 接口释意 :
-        输入 repoId .
+        输入 repoId ; 交出一个足以做"路径可达性检查"的 Repo .
     */
     /* 接口职责 :
-        供 Repo 装载自身状态时使用 ; 该行不存在时返回 null .
+        **名字声明了装载多少** : "ForMaintainPathStatus" ——
+        只付两个字段的内存 , 不碰版本列表 , 更不碰 chunk 的任何东西 .
+        原话 : "repo这里只要加载 targetPath 和 pathStatus 两个 字段 即可" .
+        这也是全系统**唯一**会让 Repo 带着路径状态回到调用方手里的入口 .
     */
     /* 一致性 :
-        竞写 : 存在 . 读取期间可能有并发写入 .
+        竞写 : 读到的 pathStatus 是读取那一刻的记录 ; 期间可能已被别人改过 .
+               本阶段不处理 .
         原子性 : 单次查询是原子的 .
     */
-    RepoStatusState loadRepoStatus(Long repoId);
+    Repo getRepoForMaintainPathStatus(Long repoId) throws SQLException;
 
     /* 职责实现 :
-        写回某个 repo 的路径可达状态行 .
+        **用例七 的落库一步** : 把 Repo 重新探测所得的 pathStatus 写回库 .
     */
     /* 接口释意 :
-        输入要写回的状态 .
+        输入一个刚跑过 maintPathStatus 的 Repo .
     */
     /* 接口职责 :
-        状态行只由 Repo 写 , 与 repo 的元数据行互不干涉 .
+        只写**一列** : repo 行的 pathStatus .
+        它不写版本列表 , 不写 chunk 任何东西 ——
+        本用例只动了路径状态这一样 , 故也只落这一样 .
+        原话 : "mapper.saveForMaintPthSts(repo)" .
+        **它由编排方在探测之后调用** , 而不是由 Repo 内部调用 :
+        Repo 不认识持久化 .
+        **变化为 UNCHANGED 时仍会写一次** :
+        按给定流程 , 三步总是一起走完 ; 若要省这一笔 ,
+        应在编排方判断 change != UNCHANGED 之后再调本接口 —— 那是性能取舍 , 不属本接口职责 .
     */
     /* 一致性 :
-        竞写 : **存在** . 自动备份器与用户都可能改这一行 .
-               两者写同一行 , 后者覆盖前者 ;
-               覆盖掉"下次备份时刻"最坏只是多备份一次或晚备份一次 , 无害 .
-        原子性 : 单行写入是原子的 .
+        竞写 : **存在** . 自动维护者与用户手动触发 , 两个来源会同时写这一列 .
+               本阶段不处理 . 两边写的都是各自刚探测到的事实 ,
+               故最坏结果是"后写者覆盖先写者" , 不会产生幻觉值 .
+        原子性 : 单列写入是原子的 .
     */
-    void saveRepoStatus(RepoStatusState state);
+    void saveForMaintPthSts(Repo repo) throws SQLException;
 
     /* 职责实现 :
         读出某个 repo 的自动备份设置 .
@@ -698,27 +710,7 @@ public interface Mapper {
         原子性 : 单次查询是原子的 .
     */
     List<Long> listVersionIds(Long repoId);
-    /* 组件释意 :
-        某个 repo 的路径可达状态行 .
-        它**单独成行** , 不与 repo 的元数据混在一处 , 理由见 saveRepoStatus .
-    */
-    /* 影射的数据 :
-        1. repoId : 所属 repo , 亦是本行的主键 .
-        2. abnormal : 目标路径当前是否已失效 .
-        3. revision : 变更序号 , 每落一次库自增 . 用于识别陈旧写入 .
-        4. lastCheckedAt : 上次检查时刻 .
-    */
-    /* 拥有的状态 :
-        无 . 这是一个不可变的行 .
-    */
-    /* 职责和边界 :
-        1. 只承载 Repo 所需的状态字段 .
-        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) , 那些归 save(Repo) .
-        3. 边界 : 不含 chunk 相关字段 , 不含 Version 相关字段 .
-    */
-    record RepoStatusState(Long repoId, boolean abnormal, long revision,
-                           Instant lastCheckedAt) {
-    }
+
 
     /* 组件释意 :
         自动备份状态 .

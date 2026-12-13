@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.repository;
 
 import java.nio.file.Path;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -10,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.locks.ReentrantLock;
 
 /* 组件释意 :
     Repo 是"一个被备份的目标"在内存中的**完整投影** .
@@ -30,7 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
     **它不管理任何其他组件的生命周期** :
     它不创建 , 不销毁 , 也不替别的组件决定生死 ;
-    它只管理自己的投影数据 , 并把该写的数据交给 Mapper 落库 .
+    它只管理自己的投影数据 ; 要落库的那一笔 , 由编排方拿去交给 Mapper .
     备份 , 还原 , 删除某一版本 , 三件事归 Version 自己 ;
     本类不为它们编排 , 也不替它们保管 .
     原话 : "首先repo 现在的职责 就是 进行 删除特定版本 , 还原特定版本 ,
@@ -77,9 +75,15 @@ import java.util.concurrent.locks.ReentrantLock;
         排查"自动维护还在不在跑"时 , 首先要看的就是库里那一列 .
 */
 /* 职责和边界 :
-    1. **本类的职责限于两件事** :
+    1. **本类的职责限于三件事** :
         一 , **完成 Repo 的初始化创建** ( init 认下备份目标 ; 创建阶段不进行备份 ) ;
-        二 , **维护自身状态** ( maintainSelfStatus / tryMaintainSelfStatus ) .
+        二 , **维护自身记录的路径可达状态** ( maintPathStatus ) ;
+        三 , **判定无头 chunk** ( cleanHeadlessChunk ) .
+       **三件事都只改内存 , 都不落库** :
+       写下任何一笔的都是编排方 , 经 Mapper 上对应的持久化接口 .
+       本对象**不持有 Mapper** —— 它不认识持久化 .
+       原话 : "mapper 不可以 被 repo 和 version 持有 , 也不可以被临时注入" ;
+              "状态维护 不应该由于 repo 内部 调用 mapper 实现" .
        **它不负责删除自己** : 删 repo 是 Mapper.removeRepo(repoId) 的事 ,
        经用例 removeRepo 驱动 —— 删除不需要先把对象读出来 ,
        故本对象身上不挂删除动作 , 也不带"待删除"标记 .
@@ -162,30 +166,15 @@ public class Repo {
     /* 本 Repo 的创建时刻 . 第一域查看 repo 具体信息要显示该字段 . */
     private final Instant generateTime;
 
-    /* 守"状态与落库一致"这条不变量的锁 .
-       它只管状态这一件事 ,
-       备份锁已随备份窗口一同删除 , 故这把锁是本对象仅剩的一把 . */
-    private final ReentrantLock statusLock = new ReentrantLock();
-
-    /* 路径可达性 . 以 volatile 存放 , 故读取无需加锁 .
-       **它由本对象自己持有** , 但那把守它的锁是独立的 ,
-       因为这个状态依然会被多个来源反复写入 .
-       原话 : "将Status还给repo吧" ;
-              "其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
-               竞争写入下 的一致性问题" . */
-    private volatile boolean abnormal;
-
-    /* 变更序号 . 每落一次库 , 它自增 . */
-    private volatile long statusRevision;
-
-    /* 上次检查时刻 . */
-    private volatile Instant lastCheckedAt;
-
-    /* 持久化抽象层 . 本 Repo 借它读写自身与自身历史 Version 在数据库中的数据 .
-       它**不持有任何运行时状态** : 它只是一个数据通道 ,
-       Version 实例的创建 , 装载 , 卸载 , 都由它按需完成 ,
-       本 Repo 只决定何时去要 , 何时交还 . */
-    private final Mapper mapper;
+    /* 本 Repo 记录的**路径可达状态** —— 是"上一次检查的结论" , 不是实时事实 .
+       **它由本对象自己持有** , 且**本对象只写它、不写库** :
+       落库归 Mapper.saveForMaintPthSts(repo) , 由编排方在那之后调用 .
+       原话 : "状态维护 不应该由于 repo 内部 调用 mapper 实现" .
+       以 volatile 存放 , 故读取无需加锁 : 读到的必是一个完整的值 ,
+       只是可能稍旧 ; 而"稍旧"对"能不能备份"这个判断而言是可以接受的 .
+       原话 : "将Status还给repo吧" .
+    */
+    private volatile PathStatus pathStatus;
 
     /* 本 Repo 名下全部 version 的 id 引用 . 这是**假持有** :
        本对象持有的是 id 集合 , 而非 Version 实例 ;
@@ -235,7 +224,7 @@ public class Repo {
     */
     /* 接口释意 :
         输入 repoId , 目标本体路径 ( **可为 null** ) , 创建时刻 ,
-        名下各 version 的 id 列表 , 路径可达状态 , 以及持久化抽象层 .
+        名下各 version 的 id 列表 , 以及路径可达状态 .
     */
     /* 接口职责 :
         把本 Repo 的身份固定下来 ; 目标若已给出 , 则一并固定 .
@@ -249,6 +238,8 @@ public class Repo {
         故包外代码无法自行造出一个 Repo .
         **本构造器不做任何 IO , 也不收任何 chunk 侧的数据** :
         状态由 Mapper 读好之后递进来 , 本对象只在内存中安放它 .
+        **它也不收 Mapper** : 本对象不认识持久化 ,
+        写下任何东西都是编排方在拿到结果之后去做的事 .
         **本对象不是 chunk 缓存的持有者** :
         chunk 身份快照是备份动作的输入 , 由备份的编排方在开始前取一次 ,
         与本对象无关 .
@@ -256,15 +247,11 @@ public class Repo {
                 其所有需要的组件的生命周期 在 其 被 mapper创建之初就决定好了" .
     */
     Repo(Long repoId, Path targetPath, Instant generateTime,
-            List<Long> versionIds, Mapper.RepoStatusState status, Mapper mapper) {
+            List<Long> versionIds, PathStatus pathStatus) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
         this.versionIds = versionIds == null ? List.of() : List.copyOf(versionIds);
-        this.mapper = Objects.requireNonNull(mapper, "mapper");
-        Objects.requireNonNull(status, "status");
-        this.abnormal = status.abnormal();
-        this.statusRevision = status.revision();
-        this.lastCheckedAt = status.lastCheckedAt();
+        this.pathStatus = Objects.requireNonNull(pathStatus, "pathStatus");
         /* 装载路径可以带目标 ( 来自库 ) , 也可以不带 ( generateRepo 造出的空壳 ) . */
         this.targetPath = targetPath;
         this.repoType = repoTypeOf(targetPath);
@@ -370,25 +357,23 @@ public class Repo {
     }
 
     /* 职责实现 :
-        查询本 Repo 的目标路径当前是否已失效 .
+        交出本 Repo 记录的路径可达状态 .
     */
     /* 接口释意 :
-        无输入 , 输出目标路径当前是否已失效 .
+        无输入 ; 输出上一次检查所得的 PathStatus .
     */
     /* 接口职责 :
         供备份动作作为前置条件 , 供查询引擎展示状态 .
-        **本读取不加锁** :
-        可达性以 volatile 存放 , 读到的必是一个完整的值 , 只是可能是稍旧的一个 ;
-        而"稍旧"对"能不能备份"这个判断而言 , 是可以接受的 ,
-        为此把读者堵在锁外 , 反倒不划算 .
+        **它给出的是"记录" , 不是"现在"** :
+        想知道现在还通不通 , 应当去 maintPathStatus() 再探一次 .
     */
     /* 一致性 :
         竞写 : 存在 , 但只有"稍旧"的风险 . 本读取不加锁 ,
                读到的是一个完整值 , 可能是上一轮检查的结果 .
-        原子性 : 不涉及 . 单个 boolean 的读取天然是原子的 .
+        原子性 : 单个引用的读取天然是原子的 .
     */
-    public boolean isAbnormal() {
-        return abnormal;
+    public PathStatus getPathStatus() {
+        return pathStatus;
     }
 
     /* 未初始化时为 null —— 那是"还没有目标 , 故还没有形态"的正常答案 . */
@@ -414,110 +399,59 @@ public class Repo {
         }
         return targetPath;
     }
-
     /* 职责实现 :
-        实现Repo承诺的 维护自身状态 .
+        **用例七 : 维护本 repo 记录的路径可达状态** .
     */
     /* 接口释意 :
-        检查 repo 所影射的备份目标路径是否可以达到 ,
-        是否有权限对文件进行读取操作 .
+        无输入 ; 输出本次检查带来的**变化方向** ( 未变 / 刚失效 / 刚恢复 ) .
     */
     /* 接口职责 :
-        检查目标路径当前是否可达 , 并据此转换自身的异常状态 ,
-        返回本次检查所发生的状态变化 . 三种结果 : 未发生变化 , 由正常变为异常 , 由异常变为正常 .
-        **它采用"排队"语义** :
-        若另一次检查此刻正在进行 , 本调用**等待**它做完 , 然后自己再探测一次 ,
-        以保证"最后走完的人留下的是最后一次探测的事实" .
-        用户手动触发走的就是这条路 , 他要一个确切的答案 , 值得等这一等 .
-        **它与"抢不到就让路"的那一路并存** :
-        自动维护者用的是 tryMaintainSelfStatus , 检查正在进行时它立即让路 ,
-        绝不排队 ; 用户手动触发用的是本接口 , 宁可等 .
-        两条路落在同一把锁上 , 故二者之间不会互相覆盖 .
-    */
-    /* 一致性 :
-        竞写 : **存在 , 且是本接口存在的全部理由** :
-               自动维护者与用户手动触发 , 两个来源会同时写这一行 .
-        原子性 : **探测与落库 , 整体在锁内** :
-                 排队者是在自己那一轮才探测 ,
-                 故最后走完的人留下的就是最后一次探测的事实 , 次序不会倒挂 .
-                 且坚持"先落库 , 后改内存" :
-                 落库失败 , 内存里的状态原封不动 , 二者仍同源 ;
-                 若反过来 , 落库失败时内存已经被改了 ,
-                 就会出现"内存说路径异常 , 库里说路径正常"的分裂 .
-    */
-    public RepoStatusChange maintainSelfStatus() {
-        statusLock.lock();
-        try {
-            return probeAndApplyStatus();
-        } finally {
-            statusLock.unlock();
-        }
-    }
-
-    /* 职责实现 :
-        非阻塞式地维护本 Repo 的状态 : 已有检查在进行时 , 直接让路 .
-    */
-    /* 接口释意 :
-        无输入 , 输出本次检查所发生的状态变化 ; 已有检查在进行时 , 输出空 .
-    */
-    /* 接口职责 :
-        与 maintainSelfStatus 做同样的事 , 区别只在**等与不等** :
-        若状态锁此刻被别人占着 , 本调用**立即返回空** ,
-        既不排队 , 也不改变任何状态 .
-        **自动维护者走的就是这条路** :
-        它的职责是"定期看一眼" , 上一眼还没看完 , 这一眼就没有看的必要 ;
-        等在那里只会让检查堆积 , 而在文件系统卡住的场合 , 堆积会没完没了 .
-        下一轮自然会补上 .
-        **返回空不是失败** : 它只表示"此刻有人在看 , 这一轮就不看了" .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 与排队的那一路共用同一把锁 .
-        原子性 : 让路的那一路 , 不做任何状态变更 , 故无原子性可言 .
-    */
-    public java.util.Optional<RepoStatusChange> tryMaintainSelfStatus() {
-        if (!statusLock.tryLock()) {
-            return java.util.Optional.empty();
-        }
-        try {
-            return java.util.Optional.of(probeAndApplyStatus());
-        } finally {
-            statusLock.unlock();
-        }
-    }
-
-    /* 职责实现 :
-        探测目标路径 , 判定变化 , 并落库 . 调用者须已持状态锁 .
-    */
-    /* 接口职责 :
-        **探测要问两件事 , 不是一件** :
+        三件事 , 且只有这三件 :
+        一 , **探测** : 用系统工具问一次"这个路径现在还通吗" ;
+        二 , **比对** : 把探测到的与自身记录的 pathStatus 比一比 ;
+        三 , **记下** : 把新结论写进自己的 pathStatus , 并交出变化方向 .
+        **判定要问两件事 , 不是一件** :
         一 , **它还在不在** ;
         二 , **我们还能不能读它** .
         原话 : "检查repo所影射的备份目标路径是否可以达到 ,
                 是否有权限对文件进行读取操作" .
-        **只查存在是不够的** :
-        一个目录可以存在 , 却对它没有读权限 ;
-        此时若报"正常" , 备份便会在扫描途中失败 ,
+        **只查存在是不够的** : 一个目录可以存在 , 却对它没有读权限 ;
+        此时若报"可达" , 备份便会在扫描途中失败 ,
         而状态却始终说正常 , 于是这个 repo 会被反复地备份 , 反复地失败 ,
         却始终没人知道它出了事 .
-        故可读性必须一并纳入判定 .
+        **它不落库** : 本对象不认识持久化 ,
+        写完这一笔的是编排方随后的 mapper.saveForMaintPthSts(repo) .
+        原话 : "状态维护 不应该由于 repo 内部 调用 mapper 实现" .
+        它也因此**不取锁** : 临界区里只剩一次探测与一次赋值 ,
+        而"落库与内存一致"这条不变量已不在本对象手里 .
+        竞写问题留到自动维护者落地时再议 .
     */
-    private RepoStatusChange probeAndApplyStatus() {
-        Path target = requireInitialized("maintainSelfStatus");
-        boolean reachableNow = java.nio.file.Files.exists(target)
-                && java.nio.file.Files.isReadable(target);
-        boolean wasAbnormal = this.abnormal;
-        Instant checkedAt = Instant.now();
-        long nextRevision = statusRevision + 1;
-        /* 先落库 . 落库失败 , 内存里的状态原封不动 , 二者仍同源 . */
-        mapper.saveRepoStatus(new Mapper.RepoStatusState(repoId, !reachableNow, nextRevision, checkedAt));
-        /* 落库成功 , 此时才让内存跟上 . */
-        this.abnormal = !reachableNow;
-        this.statusRevision = nextRevision;
-        this.lastCheckedAt = checkedAt;
-        if (!reachableNow == wasAbnormal) {
-            return RepoStatusChange.UNCHANGED;
+    /* 一致性 :
+        竞写 : 存在 —— 自动维护者与用户手动触发会同时探同一个路径 .
+               本阶段不处理 ( 本对象不取锁 ) ;
+               由于它只是"探测 + 赋值" , 最坏结果是后写者覆盖先写者 ,
+               而两者写的都是各自刚探测到的事实 , 不会产生幻觉值 .
+        原子性 : 单次 volatile 赋值是原子的 .
+                 它与随后的落库不是原子的 , 顺序应为
+                 "先探测并赋值 → 再落库" , 失败时库里留着上一次的结论 .
+    */
+    public PathStatusChange maintPathStatus() {
+        Path target = requireInitialized("maintainRepoPathStatus");
+
+        PathStatus probedNow = java.nio.file.Files.exists(target)
+                && java.nio.file.Files.isReadable(target)
+                        ? PathStatus.REACHABLE
+                        : PathStatus.UNREACHABLE;
+
+        PathStatus recordedBefore = this.pathStatus;
+        this.pathStatus = probedNow;
+
+        if (recordedBefore == probedNow) {
+            return PathStatusChange.UNCHANGED;
         }
-        return !reachableNow ? RepoStatusChange.BECAME_ABNORMAL : RepoStatusChange.RECOVERED_NORMAL;
+        return probedNow == PathStatus.UNREACHABLE
+                ? PathStatusChange.BECAME_UNREACHABLE
+                : PathStatusChange.RECOVERED_REACHABLE;
     }
 
     /* 职责实现 :

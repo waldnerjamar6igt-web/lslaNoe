@@ -98,8 +98,7 @@ class HeadlessChunkCleanTest {
     @Test
     void 没装载事实的Repo不许清理() {
         Repo bare = Mapper.newRepo(7L, Path.of("/tmp/x"), Instant.now(), List.of(),
-                new Mapper.RepoStatusState(7L, false, 0L, Instant.now()),
-                new CleanChunkMapperStub());
+                com.lsla.lslanoe.Domain.repository.PathStatus.REACHABLE);
 
         assertThrows(IllegalStateException.class, bare::cleanHeadlessChunk);
         assertTrue(bare.headlessChunkHashList().isEmpty(), "失败时台账也必须是空的");

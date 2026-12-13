@@ -33,7 +33,7 @@ public abstract class MapperStub implements Mapper {
     @Override
     public Repo generateRepo() {
         return Mapper.newRepo(REPO_ID, null, Instant.now(),
-                List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
+                List.of(), PathStatus.REACHABLE);
     }
 
     @Override
@@ -97,14 +97,15 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public RepoStatusState loadRepoStatus(Long repoId) {
-        return null;
+    public Repo getRepoForMaintainPathStatus(Long repoId) {
+        throw new UnsupportedOperationException();
     }
 
     @Override
-    public void saveRepoStatus(RepoStatusState state) {
+    public void saveForMaintPthSts(Repo repo) {
         throw new UnsupportedOperationException();
     }
+
 
     @Override
     public AutoBackupState loadAutoBackupState(Long repoId) {
@@ -125,7 +126,7 @@ public abstract class MapperStub implements Mapper {
        测试也须走同一条路 . */
     public Repo newRepo(Path targetPath) {
         return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
-                List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
+                List.of(), PathStatus.REACHABLE);
     }
 
     /* 经由 Mapper 装配出一个指向真实目标的空壳 Version ,

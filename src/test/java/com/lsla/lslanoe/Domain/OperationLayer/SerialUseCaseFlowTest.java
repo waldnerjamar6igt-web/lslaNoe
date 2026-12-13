@@ -2,7 +2,8 @@ package com.lsla.lslanoe.Domain.OperationLayer;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
-import com.lsla.lslanoe.Domain.repository.RepoStatusChange;
+import com.lsla.lslanoe.Domain.repository.PathStatus;
+import com.lsla.lslanoe.Domain.repository.PathStatusChange;
 import com.lsla.lslanoe.Domain.repository.Version;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
@@ -136,7 +137,7 @@ class SerialUseCaseFlowTest {
         assertTrue(mapper.chunkBytesOfRepo(repo.getRepoId()).isEmpty(), "chunk 字节应一并清空");
         assertTrue(mapper.table2.isEmpty(), "身份标记应一并清空");
         assertTrue(mapper.table1.isEmpty(), "表1 应一并清空");
-        assertTrue(mapper.statusRows.isEmpty(), "repo 状态行应一并清空");
+        assertTrue(mapper.pathStatusRows.isEmpty(), "repo 状态行应一并清空");
     }
 
     /* 职责实现 :
@@ -310,12 +311,16 @@ class SerialUseCaseFlowTest {
         OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
-        assertEquals(RepoStatusChange.UNCHANGED, repo.maintainSelfStatus(), "可达路径应为未变化");
+        assertEquals(PathStatusChange.UNCHANGED, layer.maintainRepoPathStatus(repo.getRepoId()),
+                "可达路径应为未变化");
 
         Files.delete(target);
-        assertEquals(RepoStatusChange.BECAME_ABNORMAL, repo.maintainSelfStatus(),
+        assertEquals(PathStatusChange.BECAME_UNREACHABLE, layer.maintainRepoPathStatus(repo.getRepoId()),
                 "路径消失后应转为异常");
-        assertTrue(repo.isAbnormal());
+        /* 落库的是本层新装载的那个 Repo , 不是上面这个 ;
+           故要验证"库里记下了新状态" , 而不是查手里这个实例 . */
+        assertEquals(PathStatus.UNREACHABLE, mapper.getRepoForMaintainPathStatus(repo.getRepoId()).getPathStatus(),
+                "库里必须记成 UNREACHABLE");
     }
 
     /* 职责实现 :
@@ -561,6 +566,7 @@ class SerialUseCaseFlowTest {
 
         /* 这里要调假库自己的两个观察方法 , 故用具体类型而非接口 . */
         private final InMemoryChunkManager chunkManager;
+        final List<String> maintainCalls = new ArrayList<>();
         private long nextRepoId = 1;
         private long nextVersionId = 100;
 
@@ -571,7 +577,7 @@ class SerialUseCaseFlowTest {
         /* 表2 的行必须知道属于哪个 repo —— 否则清理时无法只取本 repo 的身份行 .
            真实库里它是表的一个外键列 . */
         final Map<String, Long> table2Owner = new LinkedHashMap<>();
-        final Map<Long, RepoStatusState> statusRows = new LinkedHashMap<>();
+        final Map<Long, PathStatus> pathStatusRows = new LinkedHashMap<>();
         final Map<Long, AutoBackupState> autoBackupRows = new LinkedHashMap<>();
 
         InMemoryMapper(InMemoryChunkManager chunkManager) {
@@ -595,9 +601,9 @@ class SerialUseCaseFlowTest {
             row.repoId = nextRepoId++;
             row.generateTime = Instant.now();
             repoRows.put(row.repoId, row);
-            statusRows.put(row.repoId, new RepoStatusState(row.repoId, false, 0L, Instant.now()));
+            pathStatusRows.put(row.repoId, PathStatus.REACHABLE);
             return Mapper.newRepo(row.repoId, null, row.generateTime, List.of(),
-                    statusRows.get(row.repoId), this);
+                    pathStatusRows.get(row.repoId));
         }
 
         @Override
@@ -605,7 +611,7 @@ class SerialUseCaseFlowTest {
             List<Repo> repos = new ArrayList<>();
             for (RepoRow row : repoRows.values()) {
                 repos.add(Mapper.newRepo(row.repoId, row.targetPath, row.generateTime,
-                        row.versionIds, statusRows.get(row.repoId), this));
+                        row.versionIds, pathStatusRows.getOrDefault(row.repoId, PathStatus.REACHABLE)));
             }
             return repos;
         }
@@ -713,8 +719,8 @@ class SerialUseCaseFlowTest {
             RepoRow row = repoRows.get(repoId);
             return Mapper.newRepoForCleanChunk(repoId, row.targetPath, row.generateTime,
                     row.versionIds,
-                    new Mapper.RepoStatusState(repoId, false, 0L, Instant.now()),
-                    this, refByVersion, chunkStore);
+                    pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE),
+                    refByVersion, chunkStore);
         }
 
         @Override
@@ -742,7 +748,7 @@ class SerialUseCaseFlowTest {
             table2Owner.keySet().removeIf(h -> !table2.containsKey(h));
             ((InMemoryChunkManager) chunkManager).clearRepo(repoId);
             autoBackupRows.remove(repoId);
-            statusRows.remove(repoId);
+            pathStatusRows.remove(repoId);
             repoRows.remove(repoId);
         }
 
@@ -767,7 +773,7 @@ class SerialUseCaseFlowTest {
             Map<Long, VersionRow> versionRows;
             Map<Long, Set<String>> table1;
             Map<String, Long> table2;
-            Map<Long, RepoStatusState> statusRows;
+            Map<Long, PathStatus> pathStatusRows;
             Map<Long, AutoBackupState> autoBackupRows;
             Map<Long, Map<String, byte[]>> chunkBytes;
         }
@@ -797,7 +803,7 @@ class SerialUseCaseFlowTest {
             snap.table1 = new LinkedHashMap<>();
             table1.forEach((k, v) -> snap.table1.put(k, new LinkedHashSet<>(v)));
             snap.table2 = new LinkedHashMap<>(table2);
-            snap.statusRows = new LinkedHashMap<>(statusRows);
+            snap.pathStatusRows = new LinkedHashMap<>(pathStatusRows);
             snap.autoBackupRows = new LinkedHashMap<>(autoBackupRows);
             InMemoryChunkManager cm = (InMemoryChunkManager) chunkManager;
             snap.chunkBytes = cm.snapshotBytes();
@@ -813,8 +819,8 @@ class SerialUseCaseFlowTest {
             table1.putAll(snap.table1);
             table2.clear();
             table2.putAll(snap.table2);
-            statusRows.clear();
-            statusRows.putAll(snap.statusRows);
+            pathStatusRows.clear();
+            pathStatusRows.putAll(snap.pathStatusRows);
             autoBackupRows.clear();
             autoBackupRows.putAll(snap.autoBackupRows);
             ((InMemoryChunkManager) chunkManager).restoreBytes(snap.chunkBytes);
@@ -823,13 +829,19 @@ class SerialUseCaseFlowTest {
         }
 
         @Override
-        public RepoStatusState loadRepoStatus(Long repoId) {
-            return statusRows.get(repoId);
+        public Repo getRepoForMaintainPathStatus(Long repoId) {
+            RepoRow row = repoRows.get(repoId);
+            if (row == null) {
+                throw new IllegalStateException("库里没有这个 repo: " + repoId);
+            }
+            return Mapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
+                    pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE));
         }
 
         @Override
-        public void saveRepoStatus(RepoStatusState state) {
-            statusRows.put(state.repoId(), state);
+        public void saveForMaintPthSts(Repo repo) {
+            pathStatusRows.put(repo.getRepoId(), repo.getPathStatus());
+            maintainCalls.add("saveForMaintPthSts:" + repo.getRepoId());
         }
 
         @Override

@@ -164,7 +164,7 @@ class OperationLayerTest {
     void 未初始化时依赖目标路径的动作明确报错() {
         Repo repo = new RecordingMapper().generateRepo();
         assertThrows(IllegalStateException.class, () -> repo.resolveOutputRoot(Path.of("/tmp/out")));
-        assertThrows(IllegalStateException.class, repo::maintainSelfStatus);
+        assertThrows(IllegalStateException.class, repo::maintPathStatus);
     }
 
     /* 职责实现 :

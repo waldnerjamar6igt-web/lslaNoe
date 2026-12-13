@@ -1,6 +1,7 @@
 package com.lsla.lslanoe.Domain.OperationLayer;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.PathStatusChange;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
@@ -371,6 +372,46 @@ public class OperationLayer {
         int cleaned = repo.cleanHeadlessChunk();              /* 纯内存比对 , 记账 */
         mapper.saveForCleanHeadLessChunk(repo);               /* 剔表2 与 chunk 行 , 销账 */
         return cleaned;
+    }
+
+    /* 职责实现 :
+        **用例七 : 维护某个 repo 记录的路径可达状态** .
+    */
+    /* 接口释意 :
+        输入 repoId ; 输出本次检查带来的变化方向 ( 未变 / 刚失效 / 刚恢复 ) .
+    */
+    /* 接口职责 :
+        三步 , 与其它用例同构 :
+            一 , `mapper.getRepoForMaintainPathStatus(repoId)`
+                 只装载 targetPath 与 pathStatus 两个字段 ;
+            二 , `repo.maintPathStatus()`
+                 调系统工具探一次可达性 , 与自身记录的 pathStatus 比对 ,
+                 写回自己的字段 , 并交出变化方向 ;
+            三 , `mapper.saveForMaintPthSts(repo)`
+                 把那一列写回库 .
+        **探测在 Repo , 落库在 Mapper** :
+        Repo 既不持有 Mapper 也不收临时注入的协作者 ,
+        故"写"这一步只能由本层串起来 .
+        原话 : "状态维护 不应该由于 repo 内部 调用 mapper 实现" .
+        **本层不加自己的判断** : 什么叫可达 , 变化怎么算 , 归 Repo .
+        **变化为 UNCHANGED 时仍然落一次库** :
+        按你的流程三步总是一起走 ; 想省这一笔可在本层加个 if ,
+        但那属于性能取舍 , 不改变接口 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 ( 自动维护者与用户手动触发会同时探同一个路径 ) .
+        原子性 : 三步应同生共死 ; 本阶段不划事务 .
+                 中途失败只会让库里留着上一次的结论 , 下一次检查会盖过它 ——
+                 不会产生"库里说通 , 实际不通"之外的坏状态 ,
+                 而那正是下一次检查要纠正的东西 .
+    */
+    public PathStatusChange maintainRepoPathStatus(Long repoId) throws SQLException {
+        Objects.requireNonNull(repoId, "repoId");
+
+        Repo repo = mapper.getRepoForMaintainPathStatus(repoId); /* 只装载两个字段 */
+        PathStatusChange change = repo.maintPathStatus();        /* 探测 + 比对 + 写自身 */
+        mapper.saveForMaintPthSts(repo);                         /* 落那一列 */
+        return change;
     }
 
     /* 职责实现 :

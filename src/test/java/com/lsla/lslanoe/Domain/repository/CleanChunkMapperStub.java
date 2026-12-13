@@ -33,8 +33,7 @@ public final class CleanChunkMapperStub extends MapperStub {
     @Override
     public Repo getRepoForCleanChunk(Long repoId) {
         return Mapper.newRepoForCleanChunk(repoId, Path.of("/tmp/x"), Instant.now(), List.of(),
-                new Mapper.RepoStatusState(repoId, false, 0L, Instant.now()),
-                this, refByVersion, chunkStore);
+                PathStatus.REACHABLE, refByVersion, chunkStore);
     }
 
     /* 用例六 的落库 : 把清单里的哈希从表2 与 chunk 仓库里一并剔掉 . */
