@@ -106,8 +106,9 @@ import java.util.function.Supplier;
     7. **本组件负责 Version 实例的完整生命周期** :
        一 , **创建** ( generateVersion ) : 在数据库中建立一条 Version 记录 ,
            预分配其 versionId , 写入该 Repo 的备份目标路径 , 并交出对应的实例 ;
-       二 , **装载** ( loadVersion ) : 把数据库中的 Version 读成内存里的实例 ;
-       三 , **写回** ( save ) : 把内存中 Version 的全部状态写回数据库 ,
+       二 , **装载** : 按用例显式分作三个载入接口 ( getVersionIdentity /
+           getVersionMetaInfo / getVersionForRestore ) , 装多装少由接口名声明 ;
+       三 , **写回** ( save ) : 把内存中 Version 的全部状态写回数据库 ( 需 CONTENT 档 ) ,
            随后该实例的内存生命周期即告结束 ;
            若该实例已被标记待删除 , save 还会真正清除它的元信息 .
        原话 : "versionEngine这个组件没有存在的必要 ,
@@ -222,19 +223,22 @@ public interface Mapper {
     */
     /* 接口释意 :
         输入所属 repoId , versionId , 产生时间 , 备份目标根路径 ,
-        文件夹结构 , 文件列表 .
+        文件夹结构 , 文件列表 , 以及**这份实例装到了哪一档** .
     */
     /* 接口职责 :
         **这是 Version 的唯一实例化入口** , 理由同 newRepo .
-        所得实例自此即持有还原所需的全部元信息 .
+        装到哪一档由调用方 ( 即上面那几个 getVersion* ) 显式指定 ,
+        它决定 getFiles() / restoreTo 之类需要更多数据的动作能否通过 .
     */
     /* 一致性 :
         竞写 : 无 . 本方法只做一次对象装配 , 不触及任何共享数据 .
         原子性 : 不涉及 .
     */
     static Version newVersion(Long repoId, Long versionId, Instant generateTime,
-            Path targetPath, FolderStructure folderStructure, List<File> files) {
-        return new Version(repoId, versionId, generateTime, targetPath, folderStructure, files);
+            Path targetPath, FolderStructure folderStructure, List<File> files,
+            Version.LoadScope loadedScope) {
+        return new Version(repoId, versionId, generateTime, targetPath, folderStructure, files,
+                loadedScope);
     }
 
     /* 职责实现 :
@@ -340,28 +344,82 @@ public interface Mapper {
     Version generateVersion(Long repoId);
 
     /* 职责实现 :
-        装载一个 version : 把库中的 Version 读成内存里的实例 .
+        **显式载入之一 : 只载身份** .
     */
     /* 接口释意 :
         输入所属 repoId 与 versionId .
     */
     /* 接口职责 :
-        还原之前用它取得版本的元信息 ( 文件夹结构 , 文件 metaData , chunk 顺序表 ) ;
-        所得实例自此即可参与还原 .
+        交出一个只装到 **IDENTITY** 档的 Version :
+        versionId , repoId , generateTime , targetPath —— 仅此而已 ,
+        不带文件夹结构 , 也不带任何 File .
+        它用于三类场合 :
+        一 , **列版本** : 一个 repo 名下可能有成百上千个版本 ,
+            列表只要身份 , 谁也不需要为此把它们的内容载进内存 ;
+        二 , **判存在** ;
+        三 , **删除前确认目标** : 伪删除只需要认准"删哪一个" ,
+            连它的内容都不必读出来 .
+        **它存在的全部理由是省内存** :
+        与 getVersionForRestore 相比 , 它连一条 File 记录都不碰 .
     */
     /* 一致性 :
-        竞写 : **存在** . 与"删除同一个版本"可能并发 :
-               加载侧可能读出正在被删除的版本的半截数据 ,
-               删除侧若先落库 , 随后的写回还会把已删的版本又写回来 .
+        竞写 : 本阶段不处理 .
+               ( 与"删除同一个版本"并发时 , 可能读到正要被删的那一行 ;
+                 删除侧若先落库 , 随后的写回还会把已删的版本又写回来 . )
         原子性 : 单次查询是原子的 .
     */
-    Version loadVersion(Long repoId, Long versionId);
+    Version getVersionIdentity(Long repoId, Long versionId);
+
+    /* 职责实现 :
+        **显式载入之二 : 载元信息 , 但不载 chunk 顺序表** .
+    */
+    /* 接口释意 :
+        输入所属 repoId 与 versionId .
+    */
+    /* 接口职责 :
+        交出装到 **META_INFO** 档的 Version :
+        带上文件夹结构 , 以及全部 File 的元信息
+        ( 相对路径 / 大小 / 修改时间 / 权限 / 属主属组 / 文件身份 ) ,
+        **但每个 File 的 chunk 顺序表是空的** .
+        它用于**呈现一个版本的内容** :
+        要回答"这个版本里有哪些目录 , 哪些文件 , 各有多大" ,
+        却不需要为回答这些问题去装载 chunk 顺序表 ——
+        那一份才是真正占内存的大头 ( 大文件可以切成上千块 ) .
+        **不可拿它去还原** : 没有 chunk 顺序表就拼不回内容 ,
+        restoreTo 会因档位不足当场失败 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 单次查询是原子的 ; 文件夹结构与文件是两次读 ,
+               严格一致需把二者放进同一个事务 .
+    */
+    Version getVersionMetaInfo(Long repoId, Long versionId);
+
+    /* 职责实现 :
+        **显式载入之三 : 载全部 , 供还原使用** .
+    */
+    /* 接口释意 :
+        输入所属 repoId 与 versionId .
+    */
+    /* 接口职责 :
+        交出装到 **CONTENT** 档的 Version :
+        文件夹结构 , 全部 File 的元信息 , 以及每个文件的 chunk 顺序表与内部身份 .
+        这是唯一能交给 Version.restoreTo 的档位 ——
+        还原要靠 chunk 顺序表把内容逐块拼回去 .
+        **它是最贵的一次载入** , 故只有还原这一个用例用它 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 多次查询 ; 若要与"删版本"互斥 , 须由上层编排 .
+    */
+    Version getVersionForRestore(Long repoId, Long versionId);
 
     /* 职责实现 :
         写回一个 version : 把内存中 version 的全部状态落库 .
     */
     /* 接口释意 :
-        输入要写回的 version 实例 .
+        输入要写回的 version 实例 ; **它必须是 CONTENT 档** ——
+        否则 chunk 顺序表是空的 , 写出去的版本还原时拼不回内容 .
     */
     /* 接口职责 :
         把该 version 的当前内存状态写回数据库 :

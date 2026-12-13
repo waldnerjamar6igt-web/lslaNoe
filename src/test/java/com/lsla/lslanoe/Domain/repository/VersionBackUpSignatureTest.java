@@ -49,7 +49,7 @@ class VersionBackUpSignatureTest {
         Version version = new MapperStub() {
         }.newVersionFor(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
 
-        version.backUp(chunkManager);
+        version.initBackUp(chunkManager);
 
         assertNotNull(version.getFolderStructure(), "目录型目标应产出文件夹结构");
         assertEquals(2, version.getFiles().size(), "应扫出两个常规文件");
@@ -63,19 +63,56 @@ class VersionBackUpSignatureTest {
     }
 
     /* 职责实现 :
-        验证版本在实现之前元信息仍为空 .
+        验证空壳版本只装到身份档 , 且不许被当成装了内容 .
     */
     /* 接口职责 :
-        刚由 Mapper 装配出来的版本是空壳 :
-        它还没有文件夹结构 , 也没有文件 ;
-        这些要待备份动作填充 .
+        由 generateVersion 造出的实例只有身份 ;
+        此时去问它的文件夹结构 , 必须明确失败 ——
+        否则会得到一个"看起来是空"的答案 , 而空与没载入是两回事 .
     */
     @Test
-    void 版本在实现之前元信息仍为空() {
+    void 空壳版本只装到身份档() {
         Version version = new MapperStub() {
         }.newVersion(1L);
-        assertNull(version.getFolderStructure());
-        assertTrue(version.getFiles().isEmpty());
+        assertEquals(Version.LoadScope.IDENTITY, version.getLoadedScope());
+        assertThrows(IllegalStateException.class, version::getFolderStructure);
+        assertThrows(IllegalStateException.class, version::getFiles);
+    }
+
+    /* 职责实现 :
+        验证元信息档的版本可以呈现内容 , 但不能拿去还原 .
+    */
+    /* 接口职责 :
+        这是"载多载少由接口名声明"的实际后果 :
+        getVersionMetaInfo 交出的实例能回答"有哪些文件" ,
+        却没有 chunk 顺序表 ; 故 restoreTo 必须当场失败 ,
+        而不是写出一堆空文件 .
+    */
+    @Test
+    void 元信息档可以呈现内容但不能还原() throws Exception {
+        Path root = Files.createTempDirectory("metainfo-scope");
+        Files.writeString(root.resolve("a.txt"), "hello");
+        Version version = new MapperStub() {
+        }.newVersionFor(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        version.initBackUp(new RecordingChunkManager());
+
+        /* 把同一份内容降级成"只带元信息"的实例 ( chunk 顺序表清空 ) ,
+           模拟 getVersionMetaInfo 的产出 . */
+        java.util.List<File> metaOnly = version.getFiles().stream()
+                .map(f -> new File(f.getRelativePath(), f.getSize(), f.getLastModifiedTime(),
+                        f.getPermissions(), f.getOwner(), f.getGroup(), List.of(),
+                        f.getFileId(), f.getVersionId(), f.getRepoId()))
+                .toList();
+        Version downgraded = new MapperStub() {
+        }.newVersion(MapperStub.REPO_ID, version.getFolderStructure(), metaOnly,
+                Version.LoadScope.META_INFO);
+
+        assertEquals(Version.LoadScope.META_INFO, downgraded.getLoadedScope());
+        assertEquals(1, downgraded.getFiles().size(), "元信息档仍能呈现文件清单");
+        assertTrue(downgraded.getFiles().get(0).getChunkHashList().isEmpty(),
+                "元信息档不含 chunk 顺序表");
+        assertThrows(IllegalStateException.class,
+                () -> downgraded.restoreTo(root.resolve("out"), new RecordingChunkManager()));
     }
 
     /* 职责实现 :
@@ -147,7 +184,7 @@ class VersionBackUpSignatureTest {
         String contentOf(Path file) throws Exception {
             Version single = new MapperStub() {
             }.newVersionFor(MapperStub.REPO_ID, file, MapperStub.VERSION_ID);
-            single.backUp(new ChunkManagerStub() {
+            single.initBackUp(new ChunkManagerStub() {
                 @Override
                 public void writeChunk(Long repoId, String chunkHash, byte[] content) {
                     stored.putIfAbsent(chunkHash, content);

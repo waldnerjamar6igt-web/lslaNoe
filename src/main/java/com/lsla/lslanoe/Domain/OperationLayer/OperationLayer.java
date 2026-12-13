@@ -168,7 +168,7 @@ public class OperationLayer {
         这是一个**已落地**的用例 , 流程是定死的三步 , 且全在一个事务之内 :
             一 , 开事务 ;
             二 , **mapper.generateVersion(repoId)** —— 建一条版本记录 , 得到 Version 实例 ;
-            三 , **version.backUp(chunkManager)** ——
+            三 , **version.initBackUp(chunkManager)** ——
                 版本扫描自己的 targetPath , 产出 folderStructure 与全部 file ;
                 各 file 在 initBackUp 内经 chunkManager **直接新增 chunk 字节**
                 ( 不做内存去重 , 去重交给数据库 ) ;
@@ -178,7 +178,7 @@ public class OperationLayer {
                 含版本的元信息 , 以及上面那两张引用表 ;
             五 , 事务结束 .
         **次序不可颠倒** :
-        backUp 必须在 save 之前 —— 否则会先落一个没有内容的版本 ;
+        initBackUp 必须在 save 之前 —— 否则会先落一个没有内容的版本 ;
         save 必须在事务之内 —— 它把"已经在库里"的 chunk 字节与版本的元信息收束成一份完整版本 .
         **它只收 repoId , 不收 Repo 实例** :
         备份不需要 repo 的内存投影 , 只需要它的 id 去定位库里的行 ;
@@ -196,7 +196,7 @@ public class OperationLayer {
             return mapper.withinTransaction(() -> {
                 Version version = mapper.generateVersion(repoId);
                 try {
-                    version.backUp(chunkManager);
+                    version.initBackUp(chunkManager);
                 } catch (java.io.IOException e) {
                     /* 事务体不得抛受检异常 ; 包一层带出去 , 由外层还原 . */
                     throw new java.io.UncheckedIOException(e);
@@ -218,8 +218,8 @@ public class OperationLayer {
     /* 接口职责 :
         按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) :
             一 , **取锁** ;
-            二 , **取版本** : 经 Mapper.loadVersion(repoId, versionId) 取得实例 ,
-                它自带还原所需的全部元信息 ;
+            二 , **取版本** : 经 **Mapper.getVersionForRestore(repoId, versionId)** 取得实例 ——
+                还原需要 chunk 顺序表 , 故必须取 CONTENT 档 , 少一档都拼不回内容 ;
             三 , **算还原根** : 由 repo.resolveOutputRoot(指定位置) 得到 ——
                 目录型得到 <指定位置>/<原目录名> , 单文件型得到 <指定位置>/<原文件名> ;
                 **形态知识在 Repo 侧** , 本层只把它算成一条路径转交给 Version ;
@@ -252,7 +252,8 @@ public class OperationLayer {
         按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) ,
         并注意**两段的责任方不同** :
             一 , **取锁** ;
-            二 , **取版本** : Mapper.loadVersion(repoId, versionId) ;
+            二 , **取版本** : **Mapper.getVersionIdentity(repoId, versionId)** ——
+                伪删除只需认准"删哪一个" , 连内容都不必载进内存 ;
             三 , **版本自毁** : version.removeSelf() 只置待删除标记 ;
             四 , **落笔** : 在同一个事务之内调 **mapper.save(version)** ;
                 持久化层扫到待删除标记 , 清掉该版本的全部元信息 ,

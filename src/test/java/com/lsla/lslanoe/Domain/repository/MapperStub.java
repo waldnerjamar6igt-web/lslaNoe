@@ -51,7 +51,17 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public Version loadVersion(Long repoId, Long versionId) {
+    public Version getVersionIdentity(Long repoId, Long versionId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Version getVersionMetaInfo(Long repoId, Long versionId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Version getVersionForRestore(Long repoId, Long versionId) {
         throw new UnsupportedOperationException();
     }
 
@@ -109,8 +119,14 @@ public abstract class MapperStub implements Mapper {
     }
 
     /* 经由 Mapper 装配出一个已持有元信息的 Version . */
-    Version newVersion(Long repoId, FolderStructure folderStructure, List<File> files) {
+    Version newVersion(Long repoId, FolderStructure folderStructure, List<File> files,
+            Version.LoadScope scope) {
         return Mapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
-                folderStructure, files);
+                folderStructure, files, scope);
+    }
+
+    /* 已装到 CONTENT 档的版本 —— 还原类用例用它 . */
+    Version newVersion(Long repoId, FolderStructure folderStructure, List<File> files) {
+        return newVersion(repoId, folderStructure, files, Version.LoadScope.CONTENT);
     }
 }

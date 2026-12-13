@@ -211,6 +211,27 @@ import java.util.Objects;
 
 public class Version {
 
+    /* 组件释意 :
+        一个 Version 实例装了多少数据 .
+        **它不是业务状态 , 而是"这份实例装到什么程度"的标记** :
+        同一个 Version , 按需载入不同的量 , 以防内存过载 ——
+        列一个版本只需要身份 , 呈现它的内容需要元信息 ,
+        而还原才需要全部 chunk 顺序表 .
+        三档由浅入深 , 故以声明顺序比较深浅 .
+    */
+    public enum LoadScope {
+        /* 只有身份 : versionId , repoId , generateTime , targetPath .
+           用于列版本 , 判断存在 , 以及删除前确认目标 . */
+        IDENTITY,
+        /* 身份 + 文件夹结构 + 全部 File 的元信息 ( 相对路径 / 大小 / 时间 / 权限 / 属主属组 / 身份 ) ,
+           **但不含 chunk 顺序表** —— 那一份才是真正占内存的大头 .
+           用于呈现一个版本的内容 . */
+        META_INFO,
+        /* 全部 : 元信息 + 每个文件的 chunk 顺序表 .
+           还原必须用它 , 因为还原要靠 chunk 顺序表把内容拼回去 . */
+        CONTENT
+    }
+
     /* 本版本所属的 Repo 的 id . 版本语义上是 Repo 的一部分 , 故需要持有归属 . */
     private final Long repoId;
 
@@ -232,6 +253,12 @@ public class Version {
 
     /* 本版本内每个文件的内存投影 . 还原时据此重建每个文件 . */
     private List<File> files = List.of();
+
+    /* 本实例装了多少东西 .
+       **加载多少由取得的接口名显式声明** ( 见 Mapper 上那几个 getVersion* ) ;
+       本字段只是把那份声明记下来 , 使误用当场失败 ,
+       而不是拿一个只装了身份的实例去还原 , 静悄悄地写出空文件 . */
+    private LoadScope loadedScope = LoadScope.IDENTITY;
 
     /* 本版本是否已被标记为待删除 . 这是"伪删除"的凭据 :
        它先落在这个字段上 , 再由持久化层的写回动作扫描并真正清除本版本的元信息 .
@@ -285,10 +312,47 @@ public class Version {
         在还原时由调用方以参数传入 .
     */
     Version(Long repoId, Long versionId, Instant generateTime,
-            Path targetPath, FolderStructure folderStructure, List<File> files) {
+            Path targetPath, FolderStructure folderStructure, List<File> files,
+            LoadScope loadedScope) {
         this(repoId, versionId, generateTime, targetPath);
         this.folderStructure = folderStructure;
         this.files = List.copyOf(files);
+        this.loadedScope = Objects.requireNonNull(loadedScope, "loadedScope");
+    }
+
+    /* 职责实现 :
+        取得本实例装到了哪一档 .
+    */
+    /* 接口释意 :
+        无输入 , 输出加载档位 .
+    */
+    /* 接口职责 :
+        供调用方核对 : 手上这份实例是否装够了它要做的那件事 .
+        **它不是一个业务状态** , 而是"这份内存副本的完备程度" ;
+        故它不参与任何一致性判断 , 也不随业务动作变化 ,
+        除了 initBackUp 把一份空壳填成 CONTENT .
+    */
+    public LoadScope getLoadedScope() {
+        return loadedScope;
+    }
+
+    /* 职责实现 :
+        校验本实例装够了 act 所需的那一档 .
+    */
+    /* 接口释意 :
+        输入所需档位 , 以及调用方动作的名字 ( 仅用于错误信息 ) .
+    */
+    /* 接口职责 :
+        **装得不够就当场失败** : 否则拿一个只装了身份的实例去还原 ,
+        会静悄悄写出空文件 —— 那比抛错糟糕得多 .
+        错误信息里点明应该改用哪一个载入接口 , 使误用一眼可见 .
+    */
+    private void requireScope(LoadScope needed, String act) {
+        if (loadedScope.compareTo(needed) < 0) {
+            throw new IllegalStateException(act + " 需要 " + needed + " 档的实例 , 但 version "
+                    + versionId + " 只装到 " + loadedScope
+                    + " ; 请改用 Mapper 上对应的 getVersion* 接口载入 .");
+        }
     }
 
     /* 职责实现 :
@@ -367,6 +431,7 @@ public class Version {
                 后面如果用户需要的话 就让 QueryEngine去实现即可" .
     */
     public FolderStructure getFolderStructure() {
+        requireScope(LoadScope.META_INFO, "getFolderStructure");
         return folderStructure;
     }
 
@@ -386,6 +451,7 @@ public class Version {
                 后面如果用户需要的话 就让 QueryEngine去实现即可" .
     */
     public List<File> getFiles() {
+        requireScope(LoadScope.META_INFO, "getFiles");
         return Collections.unmodifiableList(files);
     }
 
@@ -439,7 +505,7 @@ public class Version {
     }
 
     /* 职责实现 :
-        完成本版本的备份 : 扫描目标 , 逐文件切分与入库 , 把本次备份的产出暂存在内存 .
+        实现 Version 承诺的 initBackUp : 扫描目标 , 逐文件切分与入库 , 把本次备份的产出暂存在内存 .
     */
     /* 接口释意 :
         输入 chunkManager —— 只此一个参数 .
@@ -449,7 +515,9 @@ public class Version {
         每个文件先以自身 fileId 作为内部身份 .
     */
     /* 接口职责 :
-        本接口完成"一个版本从无到有"的全过程 , 分三件 , 且只做这三件 :
+        **本接口由 Mapper.generateVersion 造出的空壳调用** :
+        那时它只有身份 ( IDENTITY 档 ) , 本接口把它填成 CONTENT 档 .
+        它完成"一个版本从无到有"的全过程 , 分三件 , 且只做这三件 :
             一 , **扫描** : 经 TargetTreeScanner 遍历 targetPath ,
                 产出本版本的 FolderStructure 与全部 File
                 ( 目录型 : 结构非 null ; 单文件型 : 结构为 null , 文件恰好一个 ) ;
@@ -483,7 +551,7 @@ public class Version {
         原子性 : 本接口自身不保证原子 ; 它运行在调用方划定的事务之内 ,
                  由事务给出"全成或全不成" .
     */
-    public void backUp(ChunkManager chunkManager) throws java.io.IOException {
+    public void initBackUp(ChunkManager chunkManager) throws java.io.IOException {
         Objects.requireNonNull(chunkManager, "chunkManager");
         java.nio.file.Path targetRoot = requireInitializedTarget();
 
@@ -497,6 +565,10 @@ public class Version {
             java.nio.file.Path source = targetRoot.resolve(file.getRelativePath());
             file.initBackUp(source, chunkManager);
         }
+
+        /* 三 , 本实例自此装满了内容 : chunk 顺序表与内部身份都已在各 File 身上 ,
+           故它就是 CONTENT 档 —— 落库与还原都够用 . */
+        this.loadedScope = LoadScope.CONTENT;
     }
 
     /* 职责实现 :
@@ -552,6 +624,7 @@ public class Version {
             throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
         Objects.requireNonNull(chunkManager, "chunkManager");
+        requireScope(LoadScope.CONTENT, "restoreTo");
         if (folderStructure == null) {
             /* 单文件 repo : 本版本的全部数据就是这一个文件 , 而它就是还原根本身 ,
                故写到输出根上即可 , 不建目录层 .
