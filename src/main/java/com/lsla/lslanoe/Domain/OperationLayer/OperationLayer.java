@@ -5,6 +5,7 @@ import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
 import java.nio.file.Path;
+import java.sql.SQLException;
 
 /* 组件释意 :
     **抽象操作层** .
@@ -117,6 +118,46 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
+        **用例一 : 创建一个 repo** —— 分配身份 , 认下备份目标 , 落行 .
+    */
+    /* 接口释意 :
+        输入要守护的备份目标本体路径 ; 输出新造出来的 Repo 实例 .
+    */
+    /* 接口职责 :
+        这是一个**已落地的用例** , 其流程是定死的四步 , 且全在一个事务之内 :
+            一 , 开事务 ;
+            二 , **Repo repo = mapper.generateRepo()** ——
+                此时 repo 内部只有它创建时的基本数据与 id ,
+                目标路径尚未给出 ( 它是 null ) ;
+            三 , **repo.init(targetPath)** ——
+                完成 targetPath 字段的填充 , 一经填写便不可改变 ;
+                它在内部校验目标真实可达 , 不可达即抛错 ;
+                targetPath 不为 null 即象征初始化完成 ;
+            四 , **mapper.save(repo)** —— 调用数据库写入 repo ;
+            五 , 事务结束 .
+        **顺序不可颠倒** :
+        init 必须在 save 之前 —— 否则会先落下一行没有目标的 repo ;
+        save 必须在事务之内 —— 它是这次用例子唯一的落库动作 .
+        **不可达的路径不会留下任何东西** :
+        init 抛出 BackupPathUnreachableException 后事务回滚 ,
+        既不落行 , 也不把半成品交给调用方 .
+        **本阶段不处理竞写与锁** : 按当前约定 , 一致性留到门锁机制落地时再说 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : **分配 id 与落行同在一个事务** ;
+                 中途失败即整体回滚 , 库里不会留下半初始化的 repo 行 .
+    */
+    public Repo generateRepo(Path targetPath) throws SQLException {
+        return mapper.withinTransaction(() -> {
+            Repo repo = mapper.generateRepo();
+            repo.init(targetPath);
+            mapper.save(repo);
+            return repo;
+        });
+    }
+
+    /* 职责实现 :
         为一个 repo 备份出一个新版本 .
     */
     /* 接口释意 :
@@ -136,7 +177,7 @@ public class OperationLayer {
             四 , **开事务** : Mapper.withinTransaction 之内 ,
                 调 version.backUp(snapshot, chunkManager) ,
                 把本次备份的 chunk 字节与引用落库 ,
-                再 mapper.saveVersion(version) 把元信息落库 ;
+                再 mapper.save(version) 把元信息落库 ;
             五 , **提交后还锁** .
         **本流程必须把两个"出口"合到一处** :
         Version 只认识 ChunkManager 与身份快照 , 不认识 Mapper ;
@@ -208,7 +249,7 @@ public class OperationLayer {
             一 , **取锁** ;
             二 , **取版本** : Mapper.loadVersion(repoId, versionId) ;
             三 , **版本自毁** : version.removeSelf() 只置待删除标记 ;
-            四 , **落笔** : 在同一个事务之内调 **mapper.saveVersion(version)** ;
+            四 , **落笔** : 在同一个事务之内调 **mapper.save(version)** ;
                 持久化层扫到待删除标记 , 清掉该版本的全部元信息 ,
                 并**先清它在表1 中的行** ;
             五 , **清无头 chunk** : 经 ChunkManager.cleanHeadlessChunk(repoId)

@@ -30,8 +30,9 @@ public abstract class MapperStub implements Mapper {
     static final Path TARGET_PATH = Path.of("/tmp/target");
 
     @Override
-    public Repo generateRepo(Path targetPath) {
-        return newRepo(targetPath);
+    public Repo generateRepo() {
+        return Mapper.newRepo(REPO_ID, null, Instant.now(),
+                List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
     }
 
     @Override
@@ -40,7 +41,7 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public void saveRepo(Repo repo) {
+    public void save(Repo repo) {
         throw new UnsupportedOperationException();
     }
 
@@ -55,13 +56,13 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public void saveVersion(Version version) {
+    public void save(Version version) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public void withinTransaction(Runnable action) {
-        action.run();
+    public <T> T withinTransaction(java.util.function.Supplier<T> action) {
+        return action.get();
     }
 
     @Override

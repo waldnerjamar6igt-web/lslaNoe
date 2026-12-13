@@ -1,24 +1,30 @@
 package com.lsla.lslanoe.Domain.OperationLayer;
 
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.BackupPathUnreachableException;
 import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
+import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.MapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /* 组件释意 :
-    验证抽象操作层已经立起来 , 且它的契约是可钉住的 :
-    三个协作者由装配注入 , 四个流程入口存在 ,
-    且在实现落地之前一律显式失败 —— 不是悄悄返回 null 或 0 冒充成功 .
+    验证抽象操作层 : 装配的契约 , 以及**用例一 generateRepo 的流程**.
 */
 /* 一致性 :
-    本测试不涉及并发 : 被测方法尚未实现 , 只验证装配与"待补"的显式失败 .
+    本测试不涉及并发 : 本阶段的用例不处理竞写 , 只验证次序与落点 .
 */
 class OperationLayerTest {
 
@@ -31,7 +37,7 @@ class OperationLayerTest {
     */
     @Test
     void 装配三个协作者() {
-        Mapper mapper = new NullMapper();
+        Mapper mapper = new RecordingMapper();
         LockManager lockManager = new NullLockManager();
         OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), lockManager);
         assertSame(lockManager, layer.lockManager());
@@ -39,17 +45,114 @@ class OperationLayerTest {
     }
 
     /* 职责实现 :
-        验证四个流程入口都已就位 , 且实现落地前一律显式失败 .
+        验证 generateRepo 用例的流程正是约定好的那四步 , 且全在事务之内 .
+    */
+    /* 接口职责 :
+        用户给定的流程 :
+            事务开启 → mapper.generateRepo() → repo.init(targetPath) →
+            mapper.save(repo) → 事务结束 .
+        本用例把它钉住 : 次序与事务边界都要对得上 ,
+        否则将来一动就没人发现流程被改了 .
+    */
+    @Test
+    void 创建repo的流程在事务内按序完成() throws Exception {
+        Path target = Files.createTempDirectory("generate-repo");
+        RecordingMapper mapper = new RecordingMapper();
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+
+        Repo repo = layer.generateRepo(target);
+
+        /* init 不是 Mapper 上的调用 , 故不在 calls 里 ;
+           它先于 save 发生 , 由 save 时 targetPath 已非 null 来证明 ( 见 RecordingMapper ) . */
+        assertEquals(List.of("withinTransaction", "generateRepo", "save"), mapper.calls);
+        assertEquals(target, repo.getTargetPath(), "targetPath 应由 init 填入");
+        assertEquals(Repo.RepoType.DIRECTORY, repo.getRepoType(), "形态应由目标推得");
+        assertNotNull(repo.getRepoId());
+    }
+
+    /* 职责实现 :
+        验证 generateRepo 交出的那个实例 , 在 init 之前确实只有身份 .
+    */
+    /* 接口职责 :
+        用户说 : "此时的 repo 内部不需要 [ 有 ] ... , 只有其创建的基本数据 和 id" ;
+        targetPath 为 null 即未初始化 , 故 RepoType 也只能是 null .
+    */
+    @Test
+    void 分配身份时的实例不带目标路径() {
+        Repo repo = new RecordingMapper().generateRepo();
+        assertNull(repo.getTargetPath(), "未初始化时 targetPath 为 null");
+        assertNull(repo.getRepoType(), "未初始化时形态为 null");
+        assertNotNull(repo.getRepoId());
+        assertNotNull(repo.getGenerateTime());
+    }
+
+    /* 职责实现 :
+        验证目标路径不可达时用例失败 , 且不落库 .
+    */
+    /* 接口职责 :
+        用户说 : "其内部应该检测路径真实可达 , 如果不可达直接抛出错误" ,
+        而该动作发生在 save 之前 —— 故这一行根本不会被写进去 .
+        "不可达"包含两种情形 : 不存在 , 以及存在但不可读 .
+    */
+    @Test
+    void 目标路径不存在时抛错且不落库() throws Exception {
+        Path gone = Files.createTempDirectory("generate-repo-gone");
+        Files.delete(gone);
+        RecordingMapper mapper = new RecordingMapper();
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+
+        assertThrows(BackupPathUnreachableException.class, () -> layer.generateRepo(gone));
+        assertEquals(List.of("withinTransaction", "generateRepo"), mapper.calls,
+                "init 抛错后不得继续走到 save");
+        assertTrue(mapper.saved.isEmpty(), "失败的用例不应写入任何 repo 行");
+    }
+
+    /* 职责实现 :
+        验证 targetPath 一经填写不可改变 .
+    */
+    /* 接口职责 :
+        用户说 : "这个接口完成 targetPath 字段的填充 , 一经填写 , 不可改变" .
+        二次 init 必须被拒 , 且不得改动已填的值 .
+    */
+    @Test
+    void 已初始化后不可再次改变目标路径() throws Exception {
+        Path first = Files.createTempDirectory("init-first");
+        Path second = Files.createTempDirectory("init-second");
+        Repo repo = new RecordingMapper().generateRepo();
+
+        repo.init(first);
+        assertEquals(first, repo.getTargetPath());
+        assertThrows(IllegalStateException.class, () -> repo.init(second));
+        assertEquals(first, repo.getTargetPath(), "已填的值不得被二次 init 改动");
+    }
+
+    /* 职责实现 :
+        验证尚未初始化的实例去算还原根 / 维护状态时报错 , 而不是抛 NPE .
+    */
+    /* 接口职责 :
+        这两个动作都依赖 targetPath ; 未初始化时给出明确的错 ,
+        比一个 NullPointerException 更容易看懂 .
+    */
+    @Test
+    void 未初始化时依赖目标路径的动作明确报错() {
+        Repo repo = new RecordingMapper().generateRepo();
+        assertThrows(IllegalStateException.class, () -> repo.resolveOutputRoot(Path.of("/tmp/out")));
+        assertThrows(IllegalStateException.class, repo::maintainSelfStatus);
+    }
+
+    /* 职责实现 :
+        验证剩下三个流程入口在实现落地前仍然显式失败 .
     */
     /* 接口职责 :
         **静默返回是最坏的一种"实现"** : 它会让上层以为备份成了 .
-        故在编排流程写出来之前 , 每个入口都必须抛 , 而不是装作做完了 .
+        故未实现的入口必须抛 , 而不是装作做完了 .
+        用例一 generateRepo 已经落地 , 不再属于本条 .
     */
     @Test
-    void 流程编排尚未实现时必须显式失败() {
+    void 未实现的流程入口显式失败() {
         OperationLayer layer = new OperationLayer(
-                new NullMapper(), new NullChunkManager(), new NullLockManager());
-        Repo repo = new NullMapper().newRepo(Path.of("/tmp/target"));
+                new RecordingMapper(), new NullChunkManager(), new NullLockManager());
+        Repo repo = new RecordingMapper().newRepo(Path.of("/tmp/target"));
 
         assertThrows(UnsupportedOperationException.class, () -> layer.backUpRepo(repo));
         assertThrows(UnsupportedOperationException.class,
@@ -58,9 +161,31 @@ class OperationLayerTest {
         assertThrows(UnsupportedOperationException.class, () -> layer.cleanHeadlessChunk(repo));
     }
 
-    /* 一个什么都不做的 Mapper 桩 : 只提供"装配 Repo"这一条路 ,
-       其余动作在本测试里用不到 . */
-    private static final class NullMapper extends MapperStub {
+    /* 记录调用次序的 Mapper 桩 . */
+    private static final class RecordingMapper extends MapperStub {
+        final List<String> calls = new ArrayList<>();
+        final List<Repo> saved = new ArrayList<>();
+
+        @Override
+        public <T> T withinTransaction(java.util.function.Supplier<T> action) {
+            calls.add("withinTransaction");
+            return action.get();
+        }
+
+        @Override
+        public Repo generateRepo() {
+            calls.add("generateRepo");
+            return super.generateRepo();
+        }
+
+        @Override
+        public void save(Repo repo) {
+            calls.add("save");
+            /* init 不是 Mapper 上的调用 , 故以"save 时 targetPath 已非 null"
+               来证明它确实先发生了 —— 这正是流程里那一步的作用 . */
+            assertNotNull(repo.getTargetPath(), "save 之前 targetPath 必须已由 init 填入");
+            saved.add(repo);
+        }
     }
 
     /* 一个什么都不做的 ChunkManager 桩 . */

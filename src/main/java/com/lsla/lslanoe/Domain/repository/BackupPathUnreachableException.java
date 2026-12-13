@@ -6,10 +6,12 @@ package com.lsla.lslanoe.Domain.repository;
     原话 : "repo.backUp()已经在执行途中发现路径不可达 直接抛出运行时异常 ,
     然后 异常处理器接收异常 , 对于抛出异常的repo执行和用户手动触发同样的
     直接调用 autoRepoMaintainer 立即执行一次 自动维护" .
-    **抛出者已由 Repo.backUp 变为 Version.backUp** :
-    Repo 不再负责备份 , 备份归 Version 自己 ;
-    而 version 包引用 repository 根包不构成包间的环 ,
-    故本异常自 Repo/ 迁至 repository 根包 .
+    **它在两处被抛出 , 而这两处是同一条不变量** :
+        一 , **创建时** : Repo.init(targetPath) 校验目标真实可达 ,
+            不可达即抛 —— 由此不会造出一个"认下了一个不存在的目标"的 repo ;
+        二 , **备份途中** : Version.backUp 发现目标已失效即抛 ——
+            由此不会把一次注定失败的备份做完 .
+    "路径可达"是这条不变量 ; 这两处只是发现它被破坏的两个时刻 .
     原话 : "Repo内部不需要实现backUp接口 , repo的职责不再去负责backUp了" .
 */
 /* 影射的数据 :

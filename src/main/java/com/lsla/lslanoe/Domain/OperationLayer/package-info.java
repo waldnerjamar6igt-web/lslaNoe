@@ -39,6 +39,6 @@
     3. **不决定自己何时被调用** : 触发器 ( 命令行 , 定时器 ) 归上层组件 .
     4. **不是业务对象的所有者** : 本层从不缓存 Repo 或 Version 的实例 ;
        Repo 的引用由 RepoManageEngine 给出 , Version 的实例经 Mapper 取用 ,
-       用完即交还 ( saveVersion ) .
+       用完即交还 ( mapper.save(version) ) .
 */
 package com.lsla.lslanoe.Domain.OperationLayer;

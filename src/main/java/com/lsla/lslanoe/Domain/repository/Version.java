@@ -458,7 +458,7 @@ public class Version {
         并经由 chunkManager 把新 chunk 的**字节与引用**落库 .
         本版本备份产生的元信息 ( 文件夹结构 , 全部文件的基本信息 ,
         文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
-        由 Mapper.saveVersion 完成** .
+        由 Mapper.save(version) 完成** .
         原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
                 (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
                 的持久化到数据库 由 unLoadVersion 实现" .

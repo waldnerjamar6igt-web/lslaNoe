@@ -1,5 +1,6 @@
 package com.lsla.lslanoe.Domain.RepoManageEngine;
 
+import com.lsla.lslanoe.Domain.OperationLayer.OperationLayer;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
 
@@ -55,6 +56,9 @@ public class RepoManageEngine {
     /* 持久化抽象层 . 本引擎的一切持久化动作都经由它 . */
     private final Mapper mapper;
 
+    /* 操作层 . 凡是要"按顺序做几步"的动作 , 都委托给它 , 本引擎不自行编排 . */
+    private final OperationLayer operationLayer;
+
     /* 以 repoId 为索引的 Repo 实例表 . */
     private final java.util.Map<Long, Repo> repos = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -62,13 +66,15 @@ public class RepoManageEngine {
         构造一个 Repo 管理引擎 , 指定其依赖的持久化抽象层 .
     */
     /* 接口释意 :
-        输入 Mapper .
+        输入 Mapper 与 OperationLayer .
     */
     /* 接口职责 :
-        把"本引擎的一切持久化动作都经由 Mapper"这一约束固定下来 .
+        把"本引擎的一切持久化动作都经由 Mapper"以及
+        "一切需要编排的流程都委托给 OperationLayer"这两条约束固定下来 .
     */
-    public RepoManageEngine(Mapper mapper) {
+    public RepoManageEngine(Mapper mapper, OperationLayer operationLayer) {
         this.mapper = mapper;
+        this.operationLayer = operationLayer;
     }
 
     /* 职责实现 :
@@ -122,11 +128,15 @@ public class RepoManageEngine {
         输入要守护的备份目标本体路径 .
     */
     /* 接口职责 :
-        经由 Mapper 分配 repoId 并建立相应的存储结构 , 取得 Repo 实例 ,
-        登记到内存实例表 , 并返回该 repoId .
+        创建这件事本身 ( 分配身份 → init → 落行 , 全在一个事务里 )
+        归 OperationLayer 的 generateRepo 用例 ;
+        本组件只负责把造出来的实例**登记进实例表** ——
+        这是"生命周期管理"与本层职责的分界线 :
+        本组件回答"这个实例由谁持有" , 不回答"它怎么被造出来" .
+        返回该 repoId .
     */
-    public Long createRepo(Path targetPath) {
-        Repo repo = mapper.generateRepo(targetPath);
+    public Long createRepo(Path targetPath) throws java.sql.SQLException {
+        Repo repo = operationLayer.generateRepo(targetPath);
         repos.put(repo.getRepoId(), repo);
         return repo.getRepoId();
     }

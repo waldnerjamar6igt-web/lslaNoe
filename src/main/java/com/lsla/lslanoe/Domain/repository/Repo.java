@@ -142,11 +142,16 @@ public class Repo {
        也是 chunk 引用关系表中用于区分各 Repo 的组成部分 . */
     private final Long repoId;
 
-    /* 要备份的目标本体路径 . */
-    private final Path targetPath;
+    /* 要备份的目标本体路径 .
+       **targetPath 是否为 null , 就是"本 Repo 是否已完成初始化"这件事本身** :
+       由 generateRepo 造出来的实例 , 它是 null ;
+       一经 init(Path) 填入 , 便不再改变 ( 二次 init 会被拒 ) .
+       从库里装载回来的实例 , 它直接就是库里那一列 , 故天然已初始化 . */
+    private Path targetPath;
 
-    /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 . */
-    private final RepoType repoType;
+    /* 本 Repo 的目标形态 . 目录型与文件型在扫描方式与还原输出形态上不同 .
+       它由 targetPath 的实际形态推得 , 故未初始化时为 null . */
+    private RepoType repoType;
 
     /* 本 Repo 的创建时刻 . 第一域查看 repo 具体信息要显示该字段 . */
     private final Instant generateTime;
@@ -197,11 +202,16 @@ public class Repo {
         装配一个 Repo 投影 .
     */
     /* 接口释意 :
-        输入 repoId , 目标本体路径 , 创建时刻 ,
+        输入 repoId , 目标本体路径 ( **可为 null** ) , 创建时刻 ,
         名下各 version 的 id 列表 , 路径可达状态 , 以及持久化抽象层 .
     */
     /* 接口职责 :
-        把本 Repo 的身份与目标固定下来 . 目标形态由目标路径的实际形态推得 ,
+        把本 Repo 的身份固定下来 ; 目标若已给出 , 则一并固定 .
+        **targetPath 为 null 是合法的 , 那是"尚未初始化"的实例** :
+        它由 generateRepo 造出 , 随后必须经 init(Path) 填入目标 ,
+        再由 mapper.save(repo) 落行 .
+        从库里装载回来的实例则直接带上那一列 , 故天然已初始化 .
+        目标形态由目标路径的实际形态推得 ,
         因为一个路径要么是目录要么是文件 , 不存在第三种情形 .
         **构造器是包级私有的** : 本类的实例只经由 Mapper 产出 ,
         故包外代码无法自行造出一个 Repo .
@@ -216,7 +226,6 @@ public class Repo {
     Repo(Long repoId, Path targetPath, Instant generateTime,
             List<Long> versionIds, Mapper.RepoStatusState status, Mapper mapper) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
-        this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
         this.versionIds = versionIds == null ? List.of() : List.copyOf(versionIds);
         this.mapper = Objects.requireNonNull(mapper, "mapper");
@@ -224,7 +233,69 @@ public class Repo {
         this.abnormal = status.abnormal();
         this.statusRevision = status.revision();
         this.lastCheckedAt = status.lastCheckedAt();
-        this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
+        /* 装载路径可以带目标 ( 来自库 ) , 也可以不带 ( generateRepo 造出的空壳 ) . */
+        this.targetPath = targetPath;
+        this.repoType = repoTypeOf(targetPath);
+    }
+
+    /* 职责实现 :
+        实现 Repo 承诺的 初始化 : 填入备份目标本体路径 .
+    */
+    /* 接口释意 :
+        输入要守护的备份目标本体路径 .
+    */
+    /* 接口职责 :
+        **这是"一个 repo 认下自己的备份目标"的唯一动作** .
+        三件事 , 且只有这三件 :
+        一 , **拒绝二次初始化** : targetPath 一经填写便不可改变 ;
+        二 , **校验目标真实可达** : 路径必须既存在、又可读 ——
+            只看存在是不够的 , 一个目录可以存在却对它没有读权限 ,
+            那样备份会在扫描途中失败 , 而状态却始终说正常 ;
+            不可达时直接抛出 BackupPathUnreachableException , 不留下半个实例 ;
+        三 , **填入目标并推得形态** .
+        **"targetPath 不为 null" 即是"已初始化"** :
+        本对象不另设布尔状态位 , 因为那会与字段本身构成两个答案 .
+        **一个已初始化的实例不会再走本接口** :
+        从库里装载回来的 repo 直接带着目标 , 故装载路径不经过本接口 ,
+        也就不会因"此刻目标恰好不可达"而拒绝装载 ——
+        那正是状态维护要发现、而不是要拒绝的事 .
+    */
+    /* 一致性 :
+        竞写 : **不涉及** ( 本阶段不处理竞写 ) .
+               本接口由创建用例在事务内、对象尚未外泄时调用一次 ,
+               故不存在两个来源同时初始化同一个实例的路径 .
+        原子性 : 纯内存赋值 ; 校验失败时一个字段也不改 .
+    */
+    public void init(Path targetPath) {
+        Objects.requireNonNull(targetPath, "targetPath");
+        if (this.targetPath != null) {
+            throw new IllegalStateException(
+                    "repo 已初始化 , targetPath 一经填写不可改变: repo " + repoId
+                            + " , 现有 " + this.targetPath + " , 试图改为 " + targetPath);
+        }
+        if (!(java.nio.file.Files.exists(targetPath) && java.nio.file.Files.isReadable(targetPath))) {
+            throw new BackupPathUnreachableException(repoId,
+                    "备份目标路径不可达 ( 不存在或不可读 ) : " + targetPath);
+        }
+        this.targetPath = targetPath;
+        this.repoType = repoTypeOf(targetPath);
+    }
+
+    /* 职责实现 :
+        由目标路径推得本 Repo 的形态 ; targetPath 为 null 时给出 null .
+    */
+    /* 接口释意 :
+        输入目标路径 ( 可为 null ) .
+    */
+    /* 接口职责 :
+        一个路径要么是目录 , 要么是文件 , 不存在第三种情形 ;
+        本方法就是这条事实的唯一落点 , 构造与 init 都经它 .
+    */
+    private static RepoType repoTypeOf(Path targetPath) {
+        if (targetPath == null) {
+            return null;
+        }
+        return java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
     }
 
     /* 职责实现 :
@@ -248,7 +319,8 @@ public class Repo {
         二者在"还原根"这一点上交汇 , 故不需要额外参数 .
     */
     public Path resolveOutputRoot(Path path) {
-        Path fileName = targetPath.getFileName();
+        Path target = requireInitialized("resolveOutputRoot");
+        Path fileName = target.getFileName();
         String name = fileName == null ? "" : fileName.toString();
         return path.resolve(name);
     }
@@ -287,8 +359,28 @@ public class Repo {
         return abnormal;
     }
 
+    /* 未初始化时为 null —— 那是"还没有目标 , 故还没有形态"的正常答案 . */
     public RepoType getRepoType() {
         return repoType;
+    }
+
+    /* 职责实现 :
+        取得"已初始化"这一前提 , 未初始化即报错 .
+    */
+    /* 接口释意 :
+        输入调用方动作的名字 , 仅用于错误信息 .
+    */
+    /* 接口职责 :
+        凡是依赖 targetPath 的动作 ( 算还原根 , 维护状态 ) ,
+        在未初始化的实例上都无意义 ; 与其抛一个 NPE ,
+        不如明确说"这个 repo 还没被 init" .
+    */
+    private Path requireInitialized(String action) {
+        if (targetPath == null) {
+            throw new IllegalStateException(
+                    action + " 需要已初始化的 repo , 但 repo " + repoId + " 尚未 init(targetPath)");
+        }
+        return targetPath;
     }
 
     /* 职责实现 :
@@ -378,8 +470,9 @@ public class Repo {
         故可读性必须一并纳入判定 .
     */
     private RepoStatusChange probeAndApplyStatus() {
-        boolean reachableNow = java.nio.file.Files.exists(targetPath)
-                && java.nio.file.Files.isReadable(targetPath);
+        Path target = requireInitialized("maintainSelfStatus");
+        boolean reachableNow = java.nio.file.Files.exists(target)
+                && java.nio.file.Files.isReadable(target);
         boolean wasAbnormal = this.abnormal;
         Instant checkedAt = Instant.now();
         long nextRevision = statusRevision + 1;
@@ -430,7 +523,7 @@ public class Repo {
            其名下全部 version 的元信息 , 其全部 chunk 的行 ( 引用与字节 ) ,
            其全部自动备份设置 , 以及其自身的记录 .
            **本对象不替持久化层删那些行** , 它只置标记与请求写回 . */
-        mapper.saveRepo(this);
+        mapper.save(this);
     }
 
     /* 职责实现 :

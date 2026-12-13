@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Supplier;
 
 /* 组件释意 :
     mapper 组件 , 是操作关系型数据库的抽象层 .
@@ -106,9 +107,9 @@ import java.util.List;
        一 , **创建** ( generateVersion ) : 在数据库中建立一条 Version 记录 ,
            预分配其 versionId , 写入该 Repo 的备份目标路径 , 并交出对应的实例 ;
        二 , **装载** ( loadVersion ) : 把数据库中的 Version 读成内存里的实例 ;
-       三 , **写回** ( saveVersion ) : 把内存中 Version 的全部状态写回数据库 ,
+       三 , **写回** ( save ) : 把内存中 Version 的全部状态写回数据库 ,
            随后该实例的内存生命周期即告结束 ;
-           若该实例已被标记待删除 , saveVersion 还会真正清除它的元信息 .
+           若该实例已被标记待删除 , save 还会真正清除它的元信息 .
        原话 : "versionEngine这个组件没有存在的必要 ,
                我认为在最新的设计和我们的一致性讨论下 ,
                version 实例 的生命周期 由 mapper进行负责即可" .
@@ -169,6 +170,10 @@ public interface Mapper {
     /* 接口释意 :
         输入 Repo 装配所需的全部数据 : 身份 , 目标 ,
         创建时刻 , 名下版本 id 列表 , 路径可达状态 , 以及持久化通道 .
+        **目标路径允许为 null** : 它不是一个"可选参数" ,
+        而是"这个 repo 此刻有没有被初始化"这一事实的载体 ——
+        targetPath 为 null 即未初始化 ( 由 generateRepo 造出的那种 ) ;
+        非 null 即已初始化 ( 从库里装载回来的那种 ) .
     */
     /* 接口职责 :
         **这是 Repo 的唯一实例化入口** .
@@ -233,24 +238,33 @@ public interface Mapper {
     }
 
     /* 职责实现 :
-        创建一个 repo : 在数据库中分配 repoId 与相应的存储结构 , 并交出对应的 Repo 实例 .
+        创建一个 repo : 分配 repoId 与其创建时刻 , 并交出对应的 Repo 实例 .
     */
     /* 接口释意 :
-        输入要守护的备份目标本体路径 .
+        **无输入** —— 本方法不收备份目标路径 .
     */
     /* 接口职责 :
         这是 Repo 实例的**唯一产出入口** ;
         Repo 的构造器是包级私有的 , 故外部无从绕过本方法自行造出一个 Repo .
-        实例一经造出 , 其全部协作对象 ( 状态 , 版本 id 列表 ) 已然定下 ,
-        此后不再变动 .
+        **它交出的是一个"只有基本数据和 id"的未初始化实例** :
+        targetPath 为 null , 故 RepoType 也为 null ;
+        名下没有版本 , 状态为初始值 .
+        **它不落行** : 只是把身份 ( id ) 与创建时刻定下来 ;
+        真正把这一行写进库的 , 是同一次事务里的 save(repo) ——
+        而 targetPath 由 repo.init(Path) 填入 .
+        故本方法之后 , 调用方必须依次完成：
+            repo.init(targetPath);
+            mapper.save(repo);
         原话 : "在repo和version创建时候 , 先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构)" .
     */
     /* 一致性 :
         竞写 : 存在 . 两个来源同时创建同一个 repo 时 ,
                repoId 的唯一性由数据库约束保证 , 重复创建只会得到同一个 id .
-        原子性 : 建记录与分配 id 在同一条语句内 , 是原子的 .
+        原子性 : 分配 id 是一条语句 , 它本身是原子的 ;
+               但"分配 id 与落行"之间有一步 init ,
+               故这三步必须由调用方放进同一个事务 ( 见 OperationLayer.generateRepo ) .
     */
-    Repo generateRepo(Path targetPath);
+    Repo generateRepo();
 
     /* 职责实现 :
         装载全部 repo : 在软件启动时把持久化的 repo 读成内存里的实例 .
@@ -270,7 +284,7 @@ public interface Mapper {
     List<Repo> loadRepos();
 
     /* 职责实现 :
-        写回一个 repo : 把内存中 repo 的状态落库 .
+        写回一个 repo : 把内存中 repo 的状态落库 ( 亦见 save(Version) ) .
     */
     /* 接口释意 :
         输入要写回的 repo 实例 .
@@ -299,7 +313,7 @@ public interface Mapper {
         原子性 : 单行写入是原子的 ;
                级联清除须在一个事务里完成 , 否则会留下删了一半的仓库 .
     */
-    void saveRepo(Repo repo);
+    void save(Repo repo);
 
     /* 职责实现 :
         创建一个 version : 在数据库中建立一条 Version 记录 , 并交出对应的 Version 实例 .
@@ -376,24 +390,27 @@ public interface Mapper {
                而该版本看起来是完整的 , 还原时才会发现文件缺失 .
                故这一批写必须同生共死 .
     */
-    void saveVersion(Version version);
+    void save(Version version);
 
     /* 职责实现 :
         把一批写入包进一个事务 .
     */
     /* 接口释意 :
-        输入要在事务中执行的写入动作 .
+        输入要在事务中执行的写入动作 ; 输出该动作的返回值 .
     */
     /* 接口职责 :
-        使"一次备份"成为一次全有或全无的写入 ;
+        使一批写入成为一次全有或全无的改动 ;
         提交 , 库里便是一个完整的版本 ; 回滚 , 库里便不曾有过它 .
+        **它要能带回一个值** : 事务内常要造出对象再交出去
+        ( 例如 generateRepo → init → save 这条流程 , 调用方要拿到那个 repo ) ,
+        故动作以 Supplier 表达 , 而不是 Runnable .
     */
     /* 一致性 :
         竞写 : 存在 . 事务只管数据库一侧 , 管不着文件系统 .
         原子性 : **事务内是原子的** ;
                事务外的动作 ( 开门锁 , 拿快照 ) 不在其保护之下 .
     */
-    void withinTransaction(Runnable action) throws SQLException;
+    <T> T withinTransaction(Supplier<T> action) throws SQLException;
 
     /* 职责实现 :
         读出某个 repo 的路径可达状态行 .
@@ -489,7 +506,7 @@ public interface Mapper {
     */
     /* 职责和边界 :
         1. 只承载 Repo 所需的状态字段 .
-        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) , 那些归 saveRepo .
+        2. 边界 : 不含 repo 的元数据 ( targetPath , generateTime , versionIds ) , 那些归 save(Repo) .
         3. 边界 : 不含 chunk 相关字段 , 不含 Version 相关字段 .
     */
     record RepoStatusState(Long repoId, boolean abnormal, long revision,
