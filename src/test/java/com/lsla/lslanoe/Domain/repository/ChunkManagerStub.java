@@ -15,7 +15,7 @@ import java.util.Set;
 /* 一致性 :
     本桩不持有任何跨用例共享的状态 ; 各测试自行声明它需要的记录字段 .
 */
-abstract class ChunkManagerStub implements ChunkManager {
+public abstract class ChunkManagerStub implements ChunkManager {
 
     @Override
     public void writeChunk(Long repoId, String chunkHash, byte[] content) {

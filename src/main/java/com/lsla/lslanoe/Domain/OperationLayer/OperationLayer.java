@@ -1,0 +1,289 @@
+package com.lsla.lslanoe.Domain.OperationLayer;
+
+import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.Repo;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
+
+import java.nio.file.Path;
+
+/* 组件释意 :
+    **抽象操作层** .
+    它只做三件事 , 且只做这三件 :
+        一 , **取锁与还锁** ;
+        二 , **编排动作序列** ;
+        三 , **调用数据库抽象层** ( Mapper 与 ChunkManager ) .
+    它不判定业务 , 不读写数据 , 不决定自己何时被调用 .
+
+    **它为何存在** :
+    在此之前 , "一份备份要按什么顺序做哪几步 , 期间独占谁" 这件事没有归属者 :
+    业务对象 ( Repo / Version ) 只管自己的语义 ,
+    数据库抽象层只管数据的进出 ,
+    上层引擎只管何时触发 .
+    三者之间的那句序列 , 落在任何一个身上都会把它压变形 :
+        落在 Version 上 → 它就得认识 Mapper 与事务 , 破坏"version 不认识持久化"的边界 ;
+        落在 Mapper 上 → 它就得懂业务 , 破坏"数据通道不做决策"的边界 ;
+        落在引擎上 → 每个引擎都要各写一遍 , 序列立刻分叉 .
+    故它单独成层 , 并成为**唯一**同时看得见锁、事务、两个抽象层与业务对象的地方 .
+
+    **本类当前只立骨架 , 不实现流程** :
+    用户 2026-12-13 明确「先建立一个这样的抽象层 , 不需要开始实现编排流程」.
+    故各流程方法只写契约 : 输入什么 , 顺序如何 , 边界在哪 ,
+    方法体一律抛出"实现待补" .
+*/
+/* 影射的数据 :
+    无 . 本层不持有任何业务数据 :
+    Repo 的引用由 RepoManageEngine 给出 , Version 的实例经 Mapper 取用且用完即交还 .
+*/
+/* 拥有的状态 :
+    无 ( 除三个协作者端口的引用外 , 本层不维护任何运行时业务状态 ) .
+    它刻意**不缓存**任何 Repo 或 Version 实例 ——
+    一旦缓存 , 它就变成了又一个"管别人生命周期"的组件 .
+*/
+/* 职责和边界 :
+    1. **取锁还锁** : 一次操作在整段序列期间独占其 repo ,
+       取锁在前 , 还锁在 finally 里 , 且不早于事务提交 .
+    2. **编排** : 把"一次业务操作"拆成有序的几步 ,
+       并决定哪几步在事务之内、哪几步在锁之内 .
+    3. **调用抽象层** : 一切落库动作经 Mapper 与 ChunkManager ,
+       本层自己不写一行 SQL , 也不碰 chunk 字节 .
+    4. **划定事务边界** : 一次操作中必须同生共死的写入 ,
+       由本层用 Mapper.withinTransaction 包起来 .
+    边界 :
+    1. **不做业务判定** : 该不该备份 / 路径通不通 / 版本是否存在 ,
+       归上层组件与业务对象 ; 本层只执行既定语义 .
+    2. **不实现数据读写** : 见上 .
+    3. **不决定触发时机** : 命令行、定时器、自动维护者各自触发 ,
+       本层只提供"做一次"的入口 .
+    4. **不外露 Repo 与 Version 的实例** : 入口只收 repoId 与必要参数 ,
+       实例在本层内部取用与交还 .
+    5. **不实现门锁本身** : 门锁是 LockManager 的实现 ,
+       本层只负责按纪律调用它 .
+*/
+/* 一致性 :
+    一 , **本层是"锁"与"事务"这两道闸门的交汇处 , 且次序固定** :
+        取锁 → 开事务 → 编排 → 提交 → 还锁 .
+        一 , **锁必须先于事务** :
+            若先开事务再取锁 , 两个操作会同时持有写事务并互相等待 ,
+            在 SQLite 这类"写者串行"的库上就是死锁 .
+        二 , **还锁不得早于提交** :
+            提交之前还锁 , 后来者会读到尚未落盘的数据 .
+        三 , **取锁还锁在 try-finally 之内** :
+            中途抛异常 ( 路径不可达、磁盘满、chunk 读不出 ) 时 ,
+            事务回滚 , 锁必须照还 , 否则该 repo 会被永久卡住 .
+    二 , **它把"多个来源撞在一起"这件事收成一处** :
+        备份 ( 用户触发 / 自动备份 ) , 还原 , 删版本 , 清无头 chunk ,
+        都是同一个 repo 上的操作 ;
+        它们之间的互斥此前无人把守 , 现由本层的锁统一裁决 .
+        原话 : "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证 ,
+                不需要chunkBackUpWindow来保证 一致性" .
+    三 , **它不消除竞写 , 只把它们排成序** :
+        锁只管"同时" , 事务只管"全成或全不成" ;
+        跨进程的写入次序仍要靠数据库层面的乐观锁 ( 状态行的 revision 即为此留的后路 ) .
+    四 , **本层自身不加自己的锁** :
+        它不持有共享状态 , 故没有本层内部需要互斥的东西 ;
+        唯一的锁是 LockManager 给出的、以 repo 为粒度的门锁 .
+*/
+public class OperationLayer {
+
+    /* 持久化抽象层 : repo 行与 version 行的读写 , 以及事务边界 . */
+    private final Mapper mapper;
+
+    /* chunk 文件仓库的数据库操作抽象层 : 字节行 , 两张引用表 , 以及无头 chunk 清理 . */
+    private final ChunkManager chunkManager;
+
+    /* 门锁 : 以 repo 为粒度的独占权 , 取锁与还锁归本层按纪律调用 . */
+    private final LockManager lockManager;
+
+    /* 职责实现 :
+        装配一个操作层 , 指定它的三个协作者 .
+    */
+    /* 接口释意 :
+        输入持久化抽象层 , chunk 文件仓库的操作抽象层 , 以及门锁 .
+    */
+    /* 接口职责 :
+        把"本层的一切落库动作都经由 Mapper 与 ChunkManager" ,
+        以及"一切互斥都经由 LockManager"这两条约束固定下来 .
+        **本层不自行创建这三个协作者** , 它们的生命周期在装配时即已确定 .
+        **装配不做任何 IO** : 构造器只记下引用 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 本方法只做一次引用装配 .
+        原子性 : 不涉及 .
+    */
+    public OperationLayer(Mapper mapper, ChunkManager chunkManager, LockManager lockManager) {
+        this.mapper = mapper;
+        this.chunkManager = chunkManager;
+        this.lockManager = lockManager;
+    }
+
+    /* 职责实现 :
+        为一个 repo 备份出一个新版本 .
+    */
+    /* 接口释意 :
+        输入该 repo 的引用 ; 输出本次备份出来的 versionId .
+        **输入的是 Repo 的引用而非 repoId** : Repo 的实例表归 RepoManageEngine 管 ,
+        本层不建自己的登记表 , 也不缓存实例 .
+    */
+    /* 接口职责 :
+        这是"新建一份备份"这条流程的**唯一**入口 .
+        它要按下面的次序 , 把四件本来分散的事串起来
+        ( 下列次序只是契约 , 本轮不实现 ) :
+            一 , **取锁** : 独占该 repo , 直到还锁 ;
+            二 , **取身份快照** : 经 ChunkManager.listAllFileRefs(repoId) 取一次 ,
+                包成 ChunkCacheSnapshot ——
+                **必须在备份开始前定格** , 否则刚登记的身份会影响后续文件的投票 ;
+            三 , **建版本** : 经 Mapper.generateVersion(repoId) 得到 Version 实例 ;
+            四 , **开事务** : Mapper.withinTransaction 之内 ,
+                调 version.backUp(snapshot, chunkManager) ,
+                把本次备份的 chunk 字节与引用落库 ,
+                再 mapper.saveVersion(version) 把元信息落库 ;
+            五 , **提交后还锁** .
+        **本流程必须把两个"出口"合到一处** :
+        Version 只认识 ChunkManager 与身份快照 , 不认识 Mapper ;
+        故 ChunkManager 的引用由本层递进去 ——
+        它本身就是 ChunkRefWriter ,
+        这是"业务对象不认识持久化"与"引用终归要落库"之间那道缝的补法 .
+        **路径不可达时** : version.backUp 抛 BackupPathUnreachableException ,
+        事务回滚 , 锁照还 ; 随后是否立即做一次状态维护 ,
+        归上层异常处理器决定 , 不归本层 .
+        原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
+                versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
+                然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+    */
+    /* 一致性 :
+        竞写 : **存在 , 且由本层裁决** :
+               用户触发与自动备份可能同时进来 , 二者抢同一把门锁 .
+               取锁走排队还是让路 , 由调用方选定的入口决定 .
+        原子性 : **一次备份是一整个事务** :
+                 建版本 , 写 chunk 字节与引用 , 写元信息 , 全在 withinTransaction 之内 .
+                 提交 , 库里便是一个完整的版本 ; 回滚 , 库里便不曾有过它 .
+                 锁与事务的次序见类注释 ( 先锁 , 后事务 , 提交后才还锁 ) .
+    */
+    public Long backUpRepo(Repo repo) {
+        throw new UnsupportedOperationException("备份流程编排待补");
+    }
+
+    /* 职责实现 :
+        把一个指定版本还原到指定位置 .
+    */
+    /* 接口释意 :
+        输入该 repo 的引用 , 要还原的 versionId , 以及使用者指定的还原位置 .
+    */
+    /* 接口职责 :
+        按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) :
+            一 , **取锁** ;
+            二 , **取版本** : 经 Mapper.loadVersion(repoId, versionId) 取得实例 ,
+                它自带还原所需的全部元信息 ;
+            三 , **算还原根** : 由 repo.resolveOutputRoot(指定位置) 得到 ——
+                目录型得到 <指定位置>/<原目录名> , 单文件型得到 <指定位置>/<原文件名> ;
+                **形态知识在 Repo 侧** , 本层只把它算成一条路径转交给 Version ;
+            四 , **还原本体** : version.restoreTo(还原根, chunkManager) ;
+            五 , **交还版本** : 按 Version 的契约 , 实例用完必须交还持久化层 ;
+            六 , **还锁** .
+        **还原不需要事务** : 它只读 chunk 行与元信息 , 写的是使用者指定的位置 ,
+        不在数据库里 ; 故锁之内只有读 , 没有提交可等 .
+        **还原的原子性不在本层** : 往目标目录逐层写 , 中途失败会留下还原了一半的目录 ;
+        它与"删除"不同 —— 删除有伪删除兜底 , 还原本就是往目标写 , 重跑一次即可 .
+    */
+    /* 一致性 :
+        竞写 : **存在** : 与同 repo 的备份、删版本互斥 , 由门锁裁决 .
+               它读 chunk 行的时刻 , 别的操作可能正想删掉它们 ;
+               锁把二者隔开 , 故还原期间不会读到"刚被清掉的 chunk" .
+        原子性 : **不在数据库一侧** , 本层不划事务 ;
+                 还原本就是幂等的重跑式操作 , 失败重来 .
+    */
+    public void restoreVersion(Repo repo, Long versionId, Path outputPath) {
+        throw new UnsupportedOperationException("还原流程编排待补");
+    }
+
+    /* 职责实现 :
+        删除一个指定版本 , 并在其后清理因此产生的无头 chunk .
+    */
+    /* 接口释意 :
+        输入该 repo 的引用与要删除的 versionId .
+    */
+    /* 接口职责 :
+        按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) ,
+        并注意**两段的责任方不同** :
+            一 , **取锁** ;
+            二 , **取版本** : Mapper.loadVersion(repoId, versionId) ;
+            三 , **版本自毁** : version.removeSelf() 只置待删除标记 ;
+            四 , **落笔** : 在同一个事务之内调 **mapper.saveVersion(version)** ;
+                持久化层扫到待删除标记 , 清掉该版本的全部元信息 ,
+                并**先清它在表1 中的行** ;
+            五 , **清无头 chunk** : 经 ChunkManager.cleanHeadlessChunk(repoId)
+                扫全表 , 把因此失去全部版本引用的 chunk 清掉 .
+                **它必须排在第四步之后** : 若不先清表1 ,
+                无头判定会读到尚未释放的行 , 把该删的 chunk 判成"还有人要" ;
+            六 , **还锁** .
+        **为什么第五步归本层编排 , 而不是归 Version** :
+        "还有谁需要这些 chunk" 要扫整张表1 ,
+        一个版本只看得到自己那几行 , 它答不了这个问题 ;
+        而"删完之后顺手扫一遍"的次序 , 只有本层同时看得见 Version 与 ChunkManager .
+        原话 : "考虑到其真实实现 , 过程中数据一定得扫整个chunkHash-versionId表 ,
+                这样的话就让 removeSelf这个接口 触及到了 其他version的 chunkHashVersion引用表 ,
+                所以 cleanHeadlessChunk 这个职责 应该 让 repo 去做" ——
+        该职责现在既不归 Version 也不归 Repo , 而归本层编排 .
+    */
+    /* 一致性 :
+        竞写 : **存在** : 与同 repo 的备份互斥 , 由门锁裁决 .
+               若删除与备份并发 , 备份正在用的 chunk 可能在删除后被判为无头而清掉 .
+        原子性 : **两段各有原子性 , 中间不是一个事务** :
+                 第四步 ( 版本元信息与表1 的行 ) 是一个事务 ;
+                 第五步 ( 清无头 chunk ) 是另一个事务 .
+                 这个分界是有意的 : 版本必须确实被删掉 ,
+                 即使随后的 chunk 清理失败 —— 那只是留下几个没人要的 chunk ,
+                 下一次清理会收掉 ; 反过来把两者绑进一个事务 ,
+                 则一次清理失败会把"删版本"也一起回滚 , 得不偿失 .
+    */
+    public void removeVersion(Repo repo, Long versionId) {
+        throw new UnsupportedOperationException("删版本流程编排待补");
+    }
+
+    /* 职责实现 :
+        清理某个 repo 的无头 chunk .
+    */
+    /* 接口释意 :
+        输入该 repo 的引用 ; 输出本次清掉了多少个 chunk .
+    */
+    /* 接口职责 :
+        单独暴露这一步 , 是因为它有两个来路 :
+            一 , 作为 removeVersion 的第五步 ( 删完之后顺手扫 ) ;
+            二 , 作为独立的维护动作 ( 定期 , 或用户手动下令 ) .
+        **本层只负责取锁、圈事务、调用 ChunkManager** :
+        扫什么、怎么判无头、删到什么粒度 , 全部在
+        ChunkManager.cleanHeadlessChunk 之内 , 本层不重复一遍 .
+        **取锁走哪一路由调用方选定** : 自动维护类走让路 ( 抢不到就跳过这一轮 ) ,
+        用户手动下令走排队 ( 拿一个确切的答案 ) .
+    */
+    /* 一致性 :
+        竞写 : **存在** : 与同 repo 的备份互斥 , 由门锁裁决 ——
+               这正是"扫描无头 chunk"与"一次备份"必须互斥的那道闸门 .
+        原子性 : **整个清理是一个事务** , 由 Mapper.withinTransaction 圈定 ,
+                 故失败即回滚 , 不会留下删了一半的状态 .
+    */
+    public int cleanHeadlessChunk(Repo repo) {
+        throw new UnsupportedOperationException("无头 chunk 清理编排待补");
+    }
+
+    /* 职责实现 :
+        取得本层为某个 repo 取的那把门锁的端口 .
+    */
+    /* 接口释意 :
+        无输入 , 输出门锁端口 .
+    */
+    /* 接口职责 :
+        供上层在"要不要排队"这件事上做选择时使用 :
+        本层的各流程默认走排队 ;
+        自动维护类组件若想走让路 , 需自己先 tryAcquire ,
+        拿不到就跳过这一轮 , 而不是进来等 .
+        **本方法不给业务对象用** : Repo 与 Version 从不需要门锁 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 只是暴露一个已装配好的端口 .
+        原子性 : 不涉及 .
+    */
+    public LockManager lockManager() {
+        return lockManager;
+    }
+}

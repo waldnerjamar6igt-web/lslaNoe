@@ -18,7 +18,7 @@ import java.util.List;
     本桩不持有任何跨用例共享的状态 ;
     唯一的状态是各测试自己声明的记录字段 .
 */
-abstract class MapperStub implements Mapper {
+public abstract class MapperStub implements Mapper {
 
     /* 桩件使用的 repoId . */
     static final Long REPO_ID = 1L;
@@ -91,7 +91,7 @@ abstract class MapperStub implements Mapper {
 
     /* 经由 Mapper 装配出一个 Repo . 这是 Repo 在生产路径上的唯一来源 ,
        测试也须走同一条路 . */
-    Repo newRepo(Path targetPath) {
+    public Repo newRepo(Path targetPath) {
         return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
                 List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
     }
