@@ -180,12 +180,91 @@ class OperationLayerTest {
                 new RecordingMapper(), new NullChunkManager(), new NullLockManager());
         Repo repo = new RecordingMapper().newRepo(Path.of("/tmp/target"));
 
-        /* 用例二已落地 , 故它不再属于"未实现的入口" ;
-           这里只验剩下三个仍然显式失败 . */
-        assertThrows(UnsupportedOperationException.class,
-                () -> layer.restoreVersion(repo, 1L, Path.of("/tmp/out")));
+        /* 用例二与用例三已落地 , 故它们不再属于"未实现的入口" ;
+           这里只验剩下的仍然显式失败 . */
         assertThrows(UnsupportedOperationException.class, () -> layer.removeVersion(repo, 1L));
         assertThrows(UnsupportedOperationException.class, () -> layer.cleanHeadlessChunk(repo));
+    }
+
+    /* 职责实现 :
+        **用例三 : 还原** —— 端到端跑一遍备份与还原 .
+    */
+    /* 接口职责 :
+        用户给定的流程 :
+            Version version = mapper.getVersionForRestore(versionId) ;
+            version.restoreTo(targetPath , chunkManager) ;
+            直接调用 GC 回收 version .
+        本用例把它钉住 :
+        一 , 只以 versionId 取版本 ( 不收 repoId ) ;
+        二 , 还原出来的目录树与文件内容与原目标逐字相同 ;
+        三 , **还原不写库** —— 全程不得出现 mapper.save .
+    */
+    @Test
+    void 还原用例把版本内容写回目标位置() throws Exception {
+        Path source = Files.createTempDirectory("restore-src");
+        Files.writeString(source.resolve("a.txt"), "hello");
+        Files.createDirectory(source.resolve("sub"));
+        Files.writeString(source.resolve("sub/b.txt"), "world!");
+
+        /* 先真备份一遍 , 得到一份 CONTENT 档的版本 . */
+        RecordingChunkManager store = new RecordingChunkManager();
+        Version backedUp = new MapperStub() {
+        }.newVersionFor(MapperStub.REPO_ID, source, MapperStub.VERSION_ID);
+        backedUp.initBackUp(store);
+
+        /* 模拟"从库里载回来" : 只认 versionId . */
+        LoadOnlyMapper mapper = new LoadOnlyMapper(backedUp);
+        OperationLayer layer = new OperationLayer(mapper, store, new NullLockManager());
+
+        Path out = Files.createTempDirectory("restore-out");
+        layer.restoreVersionTo(MapperStub.VERSION_ID, out);
+
+        assertEquals("hello", Files.readString(out.resolve("a.txt")));
+        assertEquals("world!", Files.readString(out.resolve("sub/b.txt")));
+        assertEquals(List.of("getVersionForRestore"), mapper.calls,
+                "只应调用一次显式载入 , 且不得写库");
+    }
+
+    /* 只实现"取还原档版本"这一条路的 Mapper 桩 ,
+       并记下被调用过的接口名 , 以便断言还原不改写数据库 . */
+    private static final class LoadOnlyMapper extends MapperStub {
+        final List<String> calls = new ArrayList<>();
+        private final Version loaded;
+
+        LoadOnlyMapper(Version loaded) {
+            this.loaded = loaded;
+        }
+
+        @Override
+        public Version getVersionForRestore(Long versionId) {
+            calls.add("getVersionForRestore");
+            return loaded;
+        }
+
+        @Override
+        public void save(Version version) {
+            calls.add("save");
+            throw new AssertionError("还原是只读的 , 不应写库");
+        }
+    }
+
+    /* 可写可读的 chunk 桩 : 同一 hash 只留第一份 , 正如数据库侧的 INSERT OR IGNORE . */
+    private static final class RecordingChunkManager extends ChunkManagerStub {
+        private final java.util.Map<String, byte[]> stored = new java.util.HashMap<>();
+
+        @Override
+        public void writeChunk(Long repoId, String chunkHash, byte[] content) {
+            stored.putIfAbsent(chunkHash, content);
+        }
+
+        @Override
+        public byte[] readChunk(Long repoId, String chunkHash) {
+            byte[] content = stored.get(chunkHash);
+            if (content == null) {
+                throw new IllegalStateException("库里没有这块 chunk: " + chunkHash);
+            }
+            return content;
+        }
     }
 
     /* 记录调用次序的 Mapper 桩 . */

@@ -32,7 +32,7 @@ class VersionLoadScopeTest {
     */
     @Test
     void 身份档只装身份() {
-        Version version = new StubLoaders().getVersionIdentity(MapperStub.REPO_ID, 7L);
+        Version version = new StubLoaders().getVersionIdentity(7L);
         assertEquals(Version.LoadScope.IDENTITY, version.getLoadedScope());
         assertEquals(7L, version.getVersionId());
         assertEquals(MapperStub.REPO_ID, version.getRepoId());
@@ -49,7 +49,7 @@ class VersionLoadScopeTest {
     */
     @Test
     void 元信息档不装chunk顺序表() {
-        Version version = new StubLoaders().getVersionMetaInfo(MapperStub.REPO_ID, 7L);
+        Version version = new StubLoaders().getVersionMetaInfo(7L);
         assertEquals(Version.LoadScope.META_INFO, version.getLoadedScope());
         assertEquals(1, version.getFiles().size());
         File only = version.getFiles().get(0);
@@ -69,7 +69,7 @@ class VersionLoadScopeTest {
     */
     @Test
     void 还原档装齐内容() {
-        Version version = new StubLoaders().getVersionForRestore(MapperStub.REPO_ID, 7L);
+        Version version = new StubLoaders().getVersionForRestore(7L);
         assertEquals(Version.LoadScope.CONTENT, version.getLoadedScope());
         assertEquals(List.of("h1", "h2"), version.getFiles().get(0).getChunkHashList());
     }
@@ -109,19 +109,19 @@ class VersionLoadScopeTest {
                 null, null, List.of(), 11L, 7L, REPO_ID);
 
         @Override
-        public Version getVersionIdentity(Long repoId, Long versionId) {
-            return Mapper.newVersion(repoId, versionId, Instant.now(), TARGET_PATH);
+        public Version getVersionIdentity(Long versionId) {
+            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH);
         }
 
         @Override
-        public Version getVersionMetaInfo(Long repoId, Long versionId) {
-            return Mapper.newVersion(repoId, versionId, Instant.now(), TARGET_PATH,
+        public Version getVersionMetaInfo(Long versionId) {
+            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH,
                     structure, List.of(metaOnly), Version.LoadScope.META_INFO);
         }
 
         @Override
-        public Version getVersionForRestore(Long repoId, Long versionId) {
-            return Mapper.newVersion(repoId, versionId, Instant.now(), TARGET_PATH,
+        public Version getVersionForRestore(Long versionId) {
+            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH,
                     structure, List.of(full), Version.LoadScope.CONTENT);
         }
     }

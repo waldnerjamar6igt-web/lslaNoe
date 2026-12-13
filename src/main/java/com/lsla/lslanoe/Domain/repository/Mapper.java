@@ -347,9 +347,12 @@ public interface Mapper {
         **显式载入之一 : 只载身份** .
     */
     /* 接口释意 :
-        输入所属 repoId 与 versionId .
+        **只输入 versionId** —— 不收 repoId .
     */
     /* 接口职责 :
+        **versionId 是全库唯一的** : 它由数据库的单一序列分配 ,
+        故凭它一个就能定位那一行 , 不必再要 repoId ;
+        该行自己带着 repoId , 载回来的实例因此仍知道自己的归属 .
         交出一个只装到 **IDENTITY** 档的 Version :
         versionId , repoId , generateTime , targetPath —— 仅此而已 ,
         不带文件夹结构 , 也不带任何 File .
@@ -368,13 +371,13 @@ public interface Mapper {
                  删除侧若先落库 , 随后的写回还会把已删的版本又写回来 . )
         原子性 : 单次查询是原子的 .
     */
-    Version getVersionIdentity(Long repoId, Long versionId);
+    Version getVersionIdentity(Long versionId);
 
     /* 职责实现 :
         **显式载入之二 : 载元信息 , 但不载 chunk 顺序表** .
     */
     /* 接口释意 :
-        输入所属 repoId 与 versionId .
+        **只输入 versionId** , 理由同 getVersionIdentity .
     */
     /* 接口职责 :
         交出装到 **META_INFO** 档的 Version :
@@ -393,13 +396,13 @@ public interface Mapper {
         原子性 : 单次查询是原子的 ; 文件夹结构与文件是两次读 ,
                严格一致需把二者放进同一个事务 .
     */
-    Version getVersionMetaInfo(Long repoId, Long versionId);
+    Version getVersionMetaInfo(Long versionId);
 
     /* 职责实现 :
         **显式载入之三 : 载全部 , 供还原使用** .
     */
     /* 接口释意 :
-        输入所属 repoId 与 versionId .
+        **只输入 versionId** , 理由同 getVersionIdentity .
     */
     /* 接口职责 :
         交出装到 **CONTENT** 档的 Version :
@@ -412,7 +415,7 @@ public interface Mapper {
         竞写 : 本阶段不处理 .
         原子性 : 多次查询 ; 若要与"删版本"互斥 , 须由上层编排 .
     */
-    Version getVersionForRestore(Long repoId, Long versionId);
+    Version getVersionForRestore(Long versionId);
 
     /* 职责实现 :
         写回一个 version : 把内存中 version 的全部状态落库 .

@@ -7,6 +7,7 @@ import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Objects;
 
 /* 组件释意 :
     **抽象操作层** .
@@ -210,49 +211,74 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
-        把一个指定版本还原到指定位置 .
+        **用例三 : 把一个版本还原到指定位置** .
     */
     /* 接口释意 :
-        输入该 repo 的引用 , 要还原的 versionId , 以及使用者指定的还原位置 .
+        输入要还原的 versionId , 以及使用者指定的还原位置 ;
+        不收 Repo , 也不收 repoId —— 版本凭 versionId 全库唯一定位 .
     */
     /* 接口职责 :
-        按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) :
-            一 , **取锁** ;
-            二 , **取版本** : 经 **Mapper.getVersionForRestore(repoId, versionId)** 取得实例 ——
-                还原需要 chunk 顺序表 , 故必须取 CONTENT 档 , 少一档都拼不回内容 ;
-            三 , **算还原根** : 由 repo.resolveOutputRoot(指定位置) 得到 ——
-                目录型得到 <指定位置>/<原目录名> , 单文件型得到 <指定位置>/<原文件名> ;
-                **形态知识在 Repo 侧** , 本层只把它算成一条路径转交给 Version ;
-            四 , **还原本体** : version.restoreTo(还原根, chunkManager) ;
-            五 , **交还版本** : 按 Version 的契约 , 实例用完必须交还持久化层 ;
-            六 , **还锁** .
-        **还原不需要事务** : 它只读 chunk 行与元信息 , 写的是使用者指定的位置 ,
-        不在数据库里 ; 故锁之内只有读 , 没有提交可等 .
-        **还原的原子性不在本层** : 往目标目录逐层写 , 中途失败会留下还原了一半的目录 ;
-        它与"删除"不同 —— 删除有伪删除兜底 , 还原本就是往目标写 , 重跑一次即可 .
+        这是一个**已落地**的用例 , 只有两步 , 全程不写数据库 :
+            一 , **取版本** : mapper.getVersionForRestore(versionId) ——
+                载回来的实例持有文件夹结构、全部 file 的数据 ,
+                并且凭注入的 chunkManager 能够读到本仓库的全部 chunk 字节 ;
+                之所以指定这一档 , 是因为还原要靠 chunk 顺序表把内容拼回去 ,
+                少一档就拼不出来 ;
+            二 , **还原本体** : version.restoreTo(targetPath, chunkManager) ——
+                把 chunkManager 注入进去 , 它才读得到 chunk 去还原文件 .
+            三 , **就地弃置版本** : 本用例不保留该实例 ——
+                它不放进任何字段 , 也不放进任何表 ,
+                方法返回时最后一个强引用随之消失 , 由 GC 回收 .
+        **为什么还原之后不交还持久化层** :
+        还原是**只读**的 —— 它没有改变版本本身的任何事实 ,
+        故不调用 mapper.save(version) .
+        从前那条"用完必须交还持久化层"是为"读出来改了再写回"的场合设的 ;
+        还原不在其列 , 写回反而会把一份刚读出来的旧数据又盖回去 .
+        **为什么强调"直接 GC 回收"** :
+        CONTENT 档的实例是系统里最占内存的一种对象 ——
+        整棵文件夹结构、全部文件的元信息、以及每份文件的 chunk 顺序表都在它身上 .
+        留一个引用 , 就等于把这份负担一直背在内存里 ;
+        故本用例只在方法栈上持有它 , 出来即放 .
+        **还原不需要事务** : 它只读 chunk 行与元信息 ,
+        写的是使用者指定的位置 , 不在数据库里 .
+        **还原的原子性不在本层** : 往目标目录逐层写 ,
+        中途失败会留下还原了一半的目录 ;
+        它与"删除"不同 —— 删除有伪删除兜底 ,
+        还原本就是往目标写 , 重跑一次即可 .
+        本阶段不处理竞写与锁 .
     */
     /* 一致性 :
-        竞写 : **存在** : 与同 repo 的备份、删版本互斥 , 由门锁裁决 .
-               它读 chunk 行的时刻 , 别的操作可能正想删掉它们 ;
-               锁把二者隔开 , 故还原期间不会读到"刚被清掉的 chunk" .
+        竞写 : 本阶段不处理 .
         原子性 : **不在数据库一侧** , 本层不划事务 ;
                  还原本就是幂等的重跑式操作 , 失败重来 .
     */
-    public void restoreVersion(Repo repo, Long versionId, Path outputPath) {
-        throw new UnsupportedOperationException("还原流程编排待补");
+    public void restoreVersionTo(Long versionId, Path targetPath)
+            throws java.io.IOException {
+        Objects.requireNonNull(versionId, "versionId");
+        Objects.requireNonNull(targetPath, "targetPath");
+
+        /* 一 , 取版本 : 必须 CONTENT 档 , 否则拼不回内容 . */
+        Version version = mapper.getVersionForRestore(versionId);
+
+        /* 二 , 还原本体 : chunkManager 注入进去 , 它才读得到 chunk . */
+        version.restoreTo(targetPath, chunkManager);
+
+        /* 三 , 到此为止 : version 只是本方法的局部变量 ,
+           返回即失去最后一个强引用 , 由 GC 回收 ;
+           不写库 , 也不留在任何地方 . */
     }
 
     /* 职责实现 :
         删除一个指定版本 , 并在其后清理因此产生的无头 chunk .
     */
     /* 接口释意 :
-        输入该 repo 的引用与要删除的 versionId .
+        输入要删除的 versionId .
     */
     /* 接口职责 :
         按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) ,
         并注意**两段的责任方不同** :
             一 , **取锁** ;
-            二 , **取版本** : **Mapper.getVersionIdentity(repoId, versionId)** ——
+            二 , **取版本** : **Mapper.getVersionIdentity(versionId)** ——
                 伪删除只需认准"删哪一个" , 连内容都不必载进内存 ;
             三 , **版本自毁** : version.removeSelf() 只置待删除标记 ;
             四 , **落笔** : 在同一个事务之内调 **mapper.save(version)** ;

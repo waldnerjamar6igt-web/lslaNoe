@@ -51,17 +51,17 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public Version getVersionIdentity(Long repoId, Long versionId) {
+    public Version getVersionIdentity(Long versionId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public Version getVersionMetaInfo(Long repoId, Long versionId) {
+    public Version getVersionMetaInfo(Long versionId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public Version getVersionForRestore(Long repoId, Long versionId) {
+    public Version getVersionForRestore(Long versionId) {
         throw new UnsupportedOperationException();
     }
 
