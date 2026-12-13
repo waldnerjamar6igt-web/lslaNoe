@@ -29,10 +29,11 @@ package com.lsla.lslanoe.Domain.repository;
     抛它的那个动作 , 发生在一次备份的入口处 ,
     那里已经先问过状态 : 路径是否可达 .
     **本异常最有价值的一面 , 是它把"路径不可达"这件事 , 变成了可被上层统一处置的事件** :
-    上层收到它之后 , 会去触发一次立即的状态维护 ,
-    那一次维护会走 Repo 的状态锁 , 于是与自动维护者之间的次序 ,
-    由那把锁来保证 ;
-    若没有这把锁 , 用户看到的就会是"状态迟迟不更新" .
+    上层收到它之后 , 会去触发一次立即的状态维护
+    ( OperationLayer.maintainRepoPathStatus ) ;
+    那一次与自动维护者之间的次序 , 本该由门锁保证 ——
+    而门锁**尚未接入** , 故此刻两个来源只是各探各的 .
+    若这层互斥长期缺席 , 用户看到的就会是"状态迟迟不更新" .
     原话 : "repo.backUp()已经在执行途中发现路径不可达 直接抛出运行时异常 ,
             然后 异常处理器接收异常 , 对于抛出异常的repo执行和用户手动触发同样的
             直接调用 autoRepoMaintainer 立即执行一次 自动维护" .
@@ -69,5 +70,4 @@ public class BackupPathUnreachableException extends RuntimeException {
     public Long getRepoId() {
         return repoId;
     }
-
 }

@@ -58,5 +58,4 @@ public final class ChunkHashes {
             throw new IllegalStateException("SHA-256 不可用", e);
         }
     }
-
 }

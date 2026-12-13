@@ -243,5 +243,4 @@ public final class TargetTreeScanner {
     */
     public record ScanResult(FolderStructure folderStructure, List<File> files) {
     }
-
 }

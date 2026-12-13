@@ -5,6 +5,7 @@ package com.lsla.lslanoe.Domain.AutoRepoBackUper;
     它是"按每个 repo 自己设定的间隔 , 定期给它做一次备份"这件事的归属者 .
     原话 : "对于 autoBackUper 提供储存 每个repo的自动备份间隔时间 和 刷新一致性" ;
            "本组件不实现定期自动备份 , 那属于 autoBackUper" .
+    **现状 : 本类还没有实现** ( 空类 ) .
 */
 /* 影射的数据 :
     无 . 每个 repo 的自动备份间隔与时间点 , 保存在数据库里 ,
@@ -16,8 +17,9 @@ package com.lsla.lslanoe.Domain.AutoRepoBackUper;
 /* 职责和边界 :
     1. 定期检查各 repo 是否到了该备份的时刻 , 到了便触发一次备份 .
     2. 边界 : **只触发 , 不编排备份** .
-       备份的内在过程由 Version 完成 ,
-       本组件只是走到备份动作那一层 .
+       备份的内在过程由 Version 完成 ;
+       "生成版本 → 填内容 → 落库"这套序列归 OperationLayer.backUpRepo(repoId) ,
+       本组件只负责"什么时候去调它" .
     3. 边界 : 不管理 repo 的生死 , 那属 RepoManageEngine .
     4. 边界 : 不维护路径状态 , 那属 AutoRepoMaintainer .
     5. 边界 : **它自己也是备份的一个来源** ,
@@ -29,7 +31,8 @@ package com.lsla.lslanoe.Domain.AutoRepoBackUper;
     一 , **它与用户手动触发的备份 , 会撞在一起** :
         二者都会走同一条备份路径 , 谁先谁后由门锁机制裁决 .
         原话 : "上面的window是直接开给 新增version备份用的 ,
-                为的就是防止多个来源触发备份机制" ;
+                为的就是防止多个来源触发备份机制" ——
+        那个 window 已被删除 , 互斥改由将来的门锁承担 ;
                "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证 ,
                 不需要chunkBackUpWindow来保证 一致性" .
     二 , **它与自己的上一轮 , 也会撞在一起** :

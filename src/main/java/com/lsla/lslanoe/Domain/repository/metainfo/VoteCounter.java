@@ -6,8 +6,10 @@ import java.util.Map;
 /* 组件释意 :
     投票计票器 .
     它是 File 在切分过程中使用的一个小工具 , 用于统计"本次切分命中了各身份的多少次" .
-    切分是逐块串行进行的 , 每切出一块便拿它的哈希去问内存缓存 :
-    若命中某个既有身份 , 该身份便得一票 . 全部切完后 , 得票最多的身份即本次文件最可能的归属 .
+    切分是逐块串行进行的 , 每切出一块便拿它的哈希去问"这块命中过哪些既有身份" ,
+    命中则对应身份得票 . 全部切完后 , 得票最多的身份即本次文件最可能的归属 .
+    **现状 : 本类有用 , 但它服务的那套投票流程尚未接上** ——
+    喂票进来的命中结果原本取自一份已删除的身份快照 ( 见 File.voteOutIntnlFileId ) .
     原话 : "and let versionFile's chunk's chunkHash to hit cache , to count which intnlFile ocr most frquently .
             get the intnlFileId" .
     它被抽出为独立文件 , 是为了不让 File.java 承载两个顶层类型 .
@@ -97,5 +99,4 @@ class VoteCounter {
     int votesOf(Long intnlFileId) {
         return tally.getOrDefault(intnlFileId, 0);
     }
-
 }

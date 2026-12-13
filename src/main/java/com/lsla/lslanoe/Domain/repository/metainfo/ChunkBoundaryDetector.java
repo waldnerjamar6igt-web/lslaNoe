@@ -40,7 +40,6 @@ package com.lsla.lslanoe.Domain.repository.metainfo;
         故它的失败不会留下半成品 .
 */
 
-
 public interface ChunkBoundaryDetector {
 
     /* 职责实现 :
@@ -70,5 +69,4 @@ public interface ChunkBoundaryDetector {
         也不会因为迟迟找不到切点而让单块无限增长 .
     */
     int nextBoundary(byte[] buffer, int from, int to);
-
 }

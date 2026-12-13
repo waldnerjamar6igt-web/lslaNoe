@@ -1,8 +1,9 @@
 /* 包释意 :
     **chunk 机制的公共件** .
     它是 Version 与 File 共同依赖的一块 :
-    Version 与 File 借它存 chunk 与登记引用 ,
-    Repo 不碰它 ( 它对 chunk 仓库一无所知 ) ;
+    Version 与 File 借它**存 chunk 字节与读回字节** .
+    **Repo 也不碰它** : Repo 只与一份哈希清单打交道 ( 干净与否的判定 ) ,
+    那份清单由 Mapper 装载 , 字节的增删由 Mapper 的持久化接口执行 ;
     放在任一业务包内 , 另一方都得跨包依赖 , 于是形成环 .
     原话 : "如果有这两者都需要用到的工具类 , 那就整体放在 repository 包里面你自己分出来的包里面" .
 
@@ -18,16 +19,14 @@
             我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
 
     **包内的组件** :
-        一 , **ChunkManager** —— chunk 文件仓库的数据库操作抽象层 .
-            它是**唯一**能动 chunk 字节行与两张引用表的端口 :
-            存 , 取 , 登记引用 , 删一个 chunk , 列存活 / 库有 / 身份全量 ,
-            以及无头 chunk 的清理 .
-            实现落在持久化层 ;
-            使 Repo 与 Version 都不必知道数据库的存在 ,
-            也不必各自实现 chunk 仓库的增删 .
+        一 , **ChunkManager** —— chunk **内容**的读写端口 : 写一块 , 读一块 .
+            就这两个动作 . 引用表与 chunk 行的增删**不在它这里** ——
+            那归 Mapper 的持久化接口 ( save / saveForCleanHeadLessChunk / removeRepo ) .
+            理由 : 它看不见 表1 ( 谁还引用着 ) , 也看不见 表2 ( 身份 ) ,
+            故"哪些该删"本就不是它能回答的问题 .
         二 , **ChunkHashes** —— 内容哈希的计算 .
         三 , **RollingHashBoundaryDetector** 等切点判定实现 , 归 metainfo 包 ;
-            本包只管 chunk 的存放与引用 .
+            本包只管 chunk 字节的存放与取回 .
 
     **本包的边界** :
     1. **本包不认识版本与身份的业务语义** :
@@ -39,12 +38,15 @@
        chunk 字节与身份行都直接新增进库 , 重复交给数据库裁决 ;
        故没有哪一份"身份缓存"需要在内存里被谁长期持有或刷新 .
     3. **本包不承担 chunk 的存活判定** :
-       判定"哪些 chunk 已无人引用"归 ChunkManager.cleanHeadlessChunk .
-       它原先长在 Repo 上 , 现已移入本包 ——
-       因为它要同时触及三张表 , 而"同时看得见三者"的是本组件 , 不是某个 repo 投影 .
+       判定"哪些 chunk 已无人引用"归 Repo ( cleanHeadlessChunk ) ——
+       它拿 Mapper 装载来的 表1 与仓库清单做一次纯内存比对 , 得出的哈希记进台账 .
+       剔除则归 Mapper.saveForCleanHeadLessChunk .
+       本包在这条链上**一个动作都没有** :
+       它不认识两张引用表 , 也不该认识 .
        原话 : "他的边界就是 清理无头chunk单靠其一个无法完成" .
     4. **本包不管理事务** :
        一次备份的"存字节 + 登记引用"必须由调用方放进同一个事务 ,
        否则上面那条不变量不成立 .
+       剔无头同理 : 表2 的行与 chunk 行应由那一步自己包进一个事务 .
 */
 package com.lsla.lslanoe.Domain.repository.chunk;

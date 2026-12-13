@@ -133,5 +133,4 @@ public final class FileIdGenerator {
         hash ^= (hash >>> 33);
         return hash;
     }
-
 }

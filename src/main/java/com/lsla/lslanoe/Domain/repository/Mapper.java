@@ -24,11 +24,17 @@ import java.util.function.Supplier;
     故整个持久化层的职责范围从"可被字段化的部分"扩到"包含 chunk 内容" .
     原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
             我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
-    **这份职责被切成两个端口 , 不在本组件一家身上** :
-    repo 行与 version 行归本组件 ;
-    chunk 文件仓库 ( 字节行与两张引用表 , 含无头 chunk 清理 ) 归 ChunkManager .
-    两者本属同一个数据库 , 但对外分开 ,
-    因为"一个 repo 是什么"与"一个 chunk 仓库里有什么"是两件事 , 各有自己的不变量 .
+    **这份职责被切成三个部分 , 不在本组件一家身上** :
+    一 , **repo 行 , version 行 , 两张 chunk 引用表 , 以及 chunk 行的增删** → 本组件 ;
+    二 , **chunk 字节本身的写入与读出** → ChunkManager ;
+    三 , **"哪些 chunk 成了无头"的判定** → Repo.cleanHeadlessChunk ( 纯内存比对 ) .
+    三者本属同一个数据库 , 但对外分开 ,
+    因为"一个 repo 是什么" , "某块内容还在不在" , "某块内容还有没有人要"
+    是三个不同的问题 , 各有自己的不变量 .
+    **一行只有一个主人** :
+    表1 / 表2 / chunk 行由本组件写与删 ,
+    ChunkManager 只管字节的进出 , Repo 只管判定 —— 三方都不越界 ,
+    否则"谁删谁不删"就没人说得清 .
     **这条改变换来的 , 是悬挂引用问题的整体消失** :
     原先 chunk 在文件系统上 , 数据库事务管不着 ,
     故"写 chunk 文件"与"登记引用"只能靠次序去容忍失败 ,
@@ -44,10 +50,15 @@ import java.util.function.Supplier;
     外部代码想要一个 Repo 或一个 Version , 只能向本组件索取 .
     原话 : "repo和version都必须通过mapper组件来实例化" .
 
-    **它不是一个独立的业务部件 , 而是 RepoManageEngine 与 Repo 共同依赖的下级组件** :
-    一方面 , RepoManageEngine 借它创建 repo ( 分配 repoId 与存储结构 ) 与销毁 repo ;
-    另一方面 , Repo 借它读写自身与自身历史版本在数据库中的数据 .
-    因此它不独立对使用者暴露 , 只被上述二者依赖 .
+    **它不是独立的业务部件 , 而是由 OperationLayer 统一调用的下级组件** :
+    凡"按顺序做几步"的动作都归 OperationLayer ,
+    本组件只提供单步的读写与事务边界 ,
+    并**不替任何业务对象编排** .
+    **它不进业务对象的口袋** :
+    Repo 与 Version 都不持有本组件的引用 ,
+    故而"状态维护"与"无头清理"这类动作 ,
+    只能是编排方在拿到业务对象的结果之后 , 再来向本组件要写 .
+    原话 : "mapper 不可以 被 repo 和 version 持有 , 也不可以被临时注入" .
 
     **它是操作数据的抽象工具 , 不是业务决策者** :
     它只回答"数据在数据库里是什么样 , 怎么写进去 , 怎么读出来" ,
@@ -55,12 +66,12 @@ import java.util.function.Supplier;
     原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
             version的创建必须通过versionEngine进行" .
 
-    **它只管 repo 行与 version 行 , 不管 chunk 文件仓库** :
-    chunk 的字节行与两张引用表 ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId )
-    都以 repoId 分区 , 它们是另一个整体 , 归 **ChunkManager** ;
-    本组件不向业务对象暴露任何 chunk 增删接口 .
-    两边本属同一个数据库 , 但对外是两个端口 ——
-    "一个 repo 是什么" 归本组件 , "一个 chunk 仓库里有什么" 归 ChunkManager .
+    **它管引用表与 chunk 行 , 不管 chunk 字节本身** :
+    表1 ( chunkHash-versionId ) 、表2 ( chunkHash-intnlFileId ) 与 chunk 行
+    都以 repoId 分区 , 它们的增删归本组件 ——
+    因为"某个版本需要哪些 chunk" 与 "某块内容还在不在" 是同一次写入里的数据 .
+    字节的写入与读出归 **ChunkManager** .
+    "什么成了无头" 归 **Repo** 的判定 .
     **chunk 身份缓存根本不存在** :
     本阶段不做内存去重 , 也不做跨版本身份投票 ——
     同一块内容被多个文件各写一次 , 由库侧的 insert-or-ignore 裁决 ;
@@ -79,12 +90,22 @@ import java.util.function.Supplier;
     2. 装载 : 启动时装载全部 repo ; 还原前装载单个 version .
     3. 写回 : 落库 , 维持运行时对象与数据库的一致性 .
     4. 事务边界 : 把一次备份的多次写入包进一个事务 .
-    5. repo 状态行与自动备份设置的读写 .
-    6. **本组件不负责 chunk 文件仓库** : 它的字节行与两张引用表的读写 ,
-       以及无头 chunk 的清理 , 全部归 ChunkManager .
+    5. 路径状态列 ( pathStatus ) 与自动备份设置的读写 .
+    6. **两张 chunk 引用表与 chunk 行的增删归本组件** :
+       随 save(Version) 写入 , 由 saveForCleanHeadLessChunk 剔除 ,
+       由 removeVersion / removeRepo 按范围清除 .
+       **但 chunk 字节的写入与读出归 ChunkManager** ——
+       本组件不开那个口子 .
+    7. **按用例分开的装载与写回** :
+       装载 getVersionIdentity / getVersionMetaInfo / getVersionForRestore /
+       getRepoForCleanChunk / getRepoForMaintainPathStatus ;
+       写回 save(Version) / save(Repo) / saveForCleanHeadLessChunk / saveForMaintPthSts .
+       名字即声明了这一次要付多少内存 , 也声明了要动哪一部分数据 .
     边界 :
-    1. 只管可以被字段化的部分 ( repoId , versionId , 文件夹结构 , 文件和文件夹的 metaData ,
-       路径引用 , 自动备份间隔等 ) ; 备份产生的数据文件本身不在其职责范围内 , 只持有路径引用 .
+    1. 只管可被字段化的部分 ( repoId , versionId , 文件夹结构 , 文件与文件夹的 metaData ,
+       chunk 哈希与引用 , pathStatus , 自动备份间隔等 ) .
+       **但 chunk 字节是例外** : 它已改存数据库 ,
+       故"行"随本组件 , "字节的进出"归 ChunkManager .
     2. 不管理目标路径文件和历史版本文件 — 那是 Repo 与 Version 运行时对象的职责 .
     3. 不执行备份 , 不维护路径状态 , 不持有 autoBackUpSwitch .
     4. 不负责系统日志 .
@@ -96,13 +117,14 @@ import java.util.function.Supplier;
        **两者的删除范围有意不同** , 见各自的接口职能 :
        删版本不碰 chunk 字节与历史身份标记 ;
        删 repo 则连它们一并清掉 .
-    6. **本组件把 repo 的元数据与它的状态分作两行** :
-       一 , repo 的元数据行 ( targetPath , generateTime , versionIds ) ;
-       二 , repo 的状态行 ( 是否异常 , 变更序号 , 上次检查时刻 ) .
-       之所以分行 , 是因为二者是**两条不同的不变量** ,
-       各有自己的触发时机 ; 若共处一行 , 两次写回就会互相覆盖 ,
+    6. **repo 的元数据与 pathStatus 是两笔不同的写** , 走两个接口 :
+       一 , 元数据 ( targetPath , generateTime , versionIds ) → save(Repo) ;
+       二 , 路径状态 ( pathStatus 一列 ) → saveForMaintPthSts(Repo) .
+       之所以分开 , 是因为二者是**两条不同的不变量** ,
+       各有自己的触发时机 ; 若共用一个接口 , 两次写回就会互相覆盖 ,
        后写的那一次把前一次顺手抹掉 .
-       状态行只由 Repo 写 , 元数据行也只由 Repo 写 , 但它们互不干涉 .
+       在库里它们是否同一行 , 是实现的事 ( 目前由 schema 决定 , 尚未定 ) ;
+       接口上必须先分开 , 否则两类写入无法各自演化 .
        原话 : "应该将 repoStatus 从 repo对象里面拆分出来作为一个对象 ,
                因为其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
                竞争写入下 的一致性问题" .
@@ -113,7 +135,7 @@ import java.util.function.Supplier;
            getVersionMetaInfo / getVersionForRestore ) , 装多装少由接口名声明 ;
        三 , **写回** ( save ) : 把内存中 Version 的全部状态写回数据库 ( 需 CONTENT 档 ) ,
            随后该实例的内存生命周期即告结束 ;
-           若该实例已被标记待删除 , save 还会真正清除它的元信息 .
+           **save 只写不删** : 删除归 removeVersion(versionId) .
        原话 : "versionEngine这个组件没有存在的必要 ,
                我认为在最新的设计和我们的一致性讨论下 ,
                version 实例 的生命周期 由 mapper进行负责即可" .
@@ -160,8 +182,9 @@ import java.util.function.Supplier;
         "加载一个版本"与"删除同一个版本"可能并发 .
         加载侧会读出一个正在被删除的版本的半截数据 ;
         删除侧若先落库 , 随后的写回还会把已删的版本又写回来 .
-        故这两件事必须互斥 ,
-        而裁决的那把锁 , 在 Repo 手里 ——
+        故这两件事必须互斥 ;
+        裁决的那把锁属于门锁机制 ( 以 repoId 为粒度 , 由 OperationLayer 取还 ) ,
+        **它尚未接入** .
         本组件只负责数据的进出 , 不负责决定何时该进出 .
 */
 public interface Mapper {
@@ -548,7 +571,7 @@ public interface Mapper {
         二 , **表2 的身份标记** ( chunkHash-intnlFileId ) ; 
         三 , **chunk 字节行** ( 本仓库的全部 chunk 内容 ) ;
         四 , **自动备份设置** ;
-        五 , **repo 的状态行** ( 是否异常 / 变更序号 / 上次检查时刻 ) ;
+        五 , **repo 的 pathStatus 列** ;
         六 , **repo 行自身** .
         **它比 removeVersion 多出 5 ~ 3 那几样 , 因为口径不同** :
         删一个版本 , 其余的版本还要活着 , 故 chunk 与身份标记不能动 ;
@@ -565,8 +588,6 @@ public interface Mapper {
                  那比"什么都没删"更难收拾 .
     */
     void removeRepo(Long repoId);
-
-
 
     /* 职责实现 :
         **用例六 的落库一步** : 把 Repo 扫出的无头 chunk , 从两张表与 chunk 仓库里剔掉 .
@@ -710,7 +731,6 @@ public interface Mapper {
         原子性 : 单次查询是原子的 .
     */
     List<Long> listVersionIds(Long repoId);
-
 
     /* 组件释意 :
         自动备份状态 .

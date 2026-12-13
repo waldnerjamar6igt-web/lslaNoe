@@ -16,17 +16,19 @@ package com.lsla.lslanoe.Domain.RepoQueryEngine;
 */
 /* 职责和边界 :
     1. 查询软件当前维护的所有Repo的RepoIds , 在终端打印
-    2. 查询指定 的Repo 的详细 数据 , 返回 其 Id , 维护路径 , 状态 .
+    2. 查询指定 Repo 的详细数据 , 返回其 id , 维护路径 , 以及 pathStatus .
     3. 列出 指定 的Repo 部分 Version 的 VersionId , 及其备份时间 .
     4. 边界 : **不改动任何数据** . 它只读 , 只呈现 .
     5. 边界 : **版本的具体信息 , 归本组件呈现** ;
        Version 自身不开放面向使用者的纯读查询 .
        原话 : "后面如果用户需要的话 就让 QueryEngine去实现即可" .
     6. 边界 : **本组件不构造 Repo 与 Version** :
-       它只读取由 Mapper 装配件 ;
+       它只读 Mapper 装配好的实例 ;
        即便要呈现一个版本的详情 , 也是向 Mapper 索取 ,
        而不是自行造一个 Version .
        原话 : "repo和version都必须通过mapper组件来实例化" .
+    7. **现状 : 三个查询方法都还没有实现** , 调用即抛"查询实现待补" .
+       本组件目前只是契约 , 不产生任何可用结果 .
 */
 /* 一致性 :
     **本组件只读 , 故它面对的竞写只有"读到稍旧的数据"这一种 ,
@@ -58,13 +60,13 @@ public class RepoQueryEngine {
     }
 
     /* 职责实现 :
-        查询指定 的Repo 的详细 数据 , 返回 其 Id , 维护路径 , 状态 .
+        查询指定 Repo 的详细数据 , 返回其 id , 维护路径 , 以及 pathStatus .
     */
     /* 接口释意 :
         输入 repoId .
     */
     /* 接口职责 :
-        呈现该 repo 的身份 , 维护路径 , 与路径可达状态 .
+        呈现该 repo 的身份 , 维护路径 , 与记录的路径可达状态 ( PathStatus ) .
     */
     public void listSpecificRepoInfo(Long RepoId) {
         throw new UnsupportedOperationException("查询实现待补");

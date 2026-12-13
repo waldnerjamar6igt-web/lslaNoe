@@ -20,16 +20,18 @@
         **OperationLayer**  —— ① 取锁还锁 ② 编排动作序列 ③ 调用下面的抽象层
             │
             ├──▶ Mapper          —— repo 行与 version 行的读写
-            ├──▶ ChunkManager    —— chunk 文件仓库的读写与清理
+            ├──▶ ChunkManager    —— chunk 内容本身的读写
             └──▶ LockManager     —— 取锁与还锁
             │
             ▼
-        业务对象 ( Repo , Version )  —— 只管"这一步的语义" , 以端口为参数临时借用
+        业务对象 ( Repo , Version )  —— 只管"这一步的语义" ;
+                                      它们**不持有** Mapper , 也不收临时注入的协作者
 
-    **本包当前只立骨架 , 不实现流程** :
-    用户 2026-12-13 明确「先建立一个这样的抽象层 , 不需要开始实现编排流程」.
-    故本包的每个流程方法都只声明契约 , 方法体一律抛出"实现待补" ;
-    锁的端口同理 , 只有形状没有实现 .
+    **本包当前已实现七个用例** :
+    generateRepo / backUpRepo / restoreVersionTo / removeVersion / removeRepo /
+    cleanHeadlessChunk / maintainRepoPathStatus .
+    **门锁尚未接入** : 七个流程都不取锁 , LockManager 仍只有形状没有实现 ;
+    事务只包在 generateRepo 与 backUpRepo 两处 .
 
     **本包的边界** :
     1. **不做业务判定** : "这个 repo 该不该备份" , "这个路径通不通" ,
@@ -38,7 +40,9 @@
        本层自己不写一行 SQL , 也不碰 chunk 字节 .
     3. **不决定自己何时被调用** : 触发器 ( 命令行 , 定时器 ) 归上层组件 .
     4. **不是业务对象的所有者** : 本层从不缓存 Repo 或 Version 的实例 ;
-       Repo 的引用由 RepoManageEngine 给出 , Version 的实例经 Mapper 取用 ,
-       用完即交还 ( mapper.save(version) ) .
+       每个用例自己在开头装载、用完即弃 ,
+       落库则交给 Mapper 上对应的 save* 接口 .
+    5. **不替业务对象决定要不要落库** : 业务对象只改内存 ( 如 Repo 的
+       pathStatus 与无头 chunk 台账 ) , "写回"是本层下一步的事 .
 */
 package com.lsla.lslanoe.Domain.OperationLayer;

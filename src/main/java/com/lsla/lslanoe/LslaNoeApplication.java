@@ -9,5 +9,4 @@ public class LslaNoeApplication {
 	public static void main(String[] args) {
 		SpringApplication.run(LslaNoeApplication.class, args);
 	}
-
 }

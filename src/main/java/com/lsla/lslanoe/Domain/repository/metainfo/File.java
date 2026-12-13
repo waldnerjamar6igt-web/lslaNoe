@@ -48,8 +48,10 @@ import java.util.Set;
         **本类不持有任何 chunk 部件** .
         备份期间所需的四样外部资源 , 以**参数**形式临时借入 ,
         本类自身不留存 :
-        一 , **chunkManager** ( ChunkManager ) —— 新 chunk 的字节与引用落库之处 ;
-        二 , **身份识别缓存快照** —— 投票的唯一依据 , 不可变 , 各文件并发只读 ;
+        一 , **chunkManager** ( ChunkManager ) —— 新 chunk **字节**的落库之处
+            ( 引用不在这里登记 : 表1 / 表2 归 Mapper.save(version) ) ;
+        二 , **身份识别缓存快照** —— 曾用作投票的唯一依据 ; **该快照已删除** ,
+            故投票目前悬空 ( 见 voteOutIntnlFileId 的说明 ) ;
         三 , **本次备份内的去重集合** —— 并发切出同一块时 , 由认领到者负责写入 .
         它们全部随本次备份消亡 , 备份一结束 , 便不再与本文件有关 .
         切分与投票则是本类自身的静态方法 , 无须向外部借 .
@@ -85,7 +87,10 @@ import java.util.Set;
        outPutFileToFolder 依赖 , outPutFileToPath 不依赖 .
     4. 本类不认识 Repo . 备份所需的资源经由 initBackUp() 的参数借入 ,
        由 Version 在备份期间转交 .
-    5. **本类不持有真正的 chunk 缓存** , 只在 initBackUp() 执行期间经参数读入**缓存快照**用于投票 .
+    5. **本类不持有真正的 chunk 缓存** .
+       曾经它在 initBackUp() 执行期间经参数读入一份**缓存快照**用于投票 ,
+       那份快照已删除 ; 目前每个文件的内部身份直接取自身的 fileId ,
+       跨版本的身份识别尚未接上 .
        原话 : "file ... 其本质上不应该 持有 真正的缓存 ,
                只有在其执行备份期间(切片,新增chunk入库,身份识别投票) 期间其短暂的 读入 cache" .
        这既出于职责边界 , 也出于正确性 : 若各文件在 initBackUp() 内各自改写缓存 ,
@@ -446,6 +451,12 @@ public class File {
         原话 : "file,initBackUp的 真实身份识别投票 需要 用到 这个 缓存快照" ;
                "提供一个hitCache(chunkHash)接口 , 返回 List<intnlFileId>" .
         边界 : 不切分 , 不写 chunk 行 , 不触碰数据库 , 不认识版本 .
+        **现状 : 本方法还没有实现** , 调用即抛"投票实现待补" .
+        它曾经依赖的"本次备份开始前的身份快照" ( ChunkCacheSnapshot ) 已被删除 ,
+        那份快照不再由任何业务对象持有 ; 要重新接上 ,
+        需要先决定命中结果从哪里来 ( 一次查询 , 还是一次装载 ) .
+        故跨版本的文件身份识别目前**没有生效** :
+        现阶段每个文件的内部身份直接取自身的 fileId ( 见 initBackUp ) .
     */
     public static Long voteOutIntnlFileId(List<String> chunkHashList, Long fileId,
             List<Long> hitIdentities) {
@@ -711,5 +722,4 @@ public class File {
             }
         }
     }
-
 }

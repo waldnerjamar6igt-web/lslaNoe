@@ -28,7 +28,8 @@ import java.util.List;
     2. 本组件**不转发**备份与还原动作 .
        使用者从本组件取得 Repo 的引用之后 ,
        备份与还原由 Version 自己完成 , 无需经由本组件 .
-    3. 本组件不持有 chunk 机制的任何部件 , chunk 相关组件只属于 Repo .
+    3. 本组件不持有 chunk 机制的任何部件 ; 也不碰 chunk 侧的任何数据 ——
+       那要么归 Mapper 的持久化接口 , 要么归 OperationLayer 的用例 .
     4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
     5. **本组件不构造 Repo** :
        Repo 的实例只经由 Mapper 产出 , 本组件只是取来并持有 ,
