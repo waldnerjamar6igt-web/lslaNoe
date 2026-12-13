@@ -682,6 +682,24 @@ class SerialUseCaseFlowTest {
 
         /* ---- 删除 ---- */
 
+        /* 表2 的身份行归 Mapper , 故由它删 . */
+        @Override
+        public void removeFileRefs(Long repoId, String chunkHash) {
+            table2.remove(chunkHash);
+        }
+
+        /* 表1 是存活权威 : 本 repo 名下所有版本引用到的哈希 . */
+        @Override
+        public Set<String> listLiveChunkHashes(Long repoId) {
+            Set<String> live = new LinkedHashSet<>();
+            for (VersionRow v : versionRows.values()) {
+                if (v.repoId.equals(repoId)) {
+                    live.addAll(table1.getOrDefault(v.versionId, Set.of()));
+                }
+            }
+            return live;
+        }
+
         @Override
         public void removeVersion(Long versionId) {
             /* 只删 : version 行 , 表1 中它的行 ; chunk 字节与表2 有意不动 . */
@@ -871,31 +889,8 @@ class SerialUseCaseFlowTest {
         }
 
         @Override
-        public Set<String> listLiveChunkHashes(Long repoId) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
         public Set<String> listChunkHashes(Long repoId) {
             return bytesOfRepo(repoId).keySet();
-        }
-
-        @Override
-        public int cleanHeadlessChunk(Long repoId) {
-            /* 存活基准 = 表1 里仍被版本引用的哈希 ; 库有 = 字节行 .
-               两者相减即无头 , 逐个删字节与身份行 . */
-            Set<String> live = new LinkedHashSet<>();
-            mapperOwner.table1.values().forEach(live::addAll);
-            Set<String> present = new LinkedHashSet<>(bytesOfRepo(repoId).keySet());
-            present.removeAll(live);
-
-            int cleaned = 0;
-            for (String hash : present) {
-                bytesOfRepo(repoId).remove(hash);
-                mapperOwner.table2.remove(hash);
-                cleaned++;
-            }
-            return cleaned;
         }
     }
 

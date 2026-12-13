@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /* 组件释意 :
@@ -506,6 +507,44 @@ public interface Mapper {
                  那比"什么都没删"更难收拾 .
     */
     void removeRepo(Long repoId);
+
+    /* 职责实现 :
+        列出某个 repo 名下 , 仍被版本引用的全部 chunk 哈希 ( 表1 去重 ) .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        **表1 ( chunkHash-versionId ) 是 chunk 存活与否的唯一权威 ,
+        而表1 归本组件** —— 故"什么还活着"这个问题只能由本组件回答 .
+        ChunkManager 只认得字节行与表2 , 它看不到"谁还引用着" ,
+        这就是无头 chunk 的判定必须由编排方把两边凑起来的原因 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 单次查询是原子的 ; 但它与随后的删除不是 ,
+               故两步应同处一个事务 .
+    */
+    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
+
+    /* 职责实现 :
+        删掉某个 chunk 的身份行 ( 表2 chunkHash-intnlFileId ) .
+    */
+    /* 接口释意 :
+        输入 repoId 与 chunkHash .
+    */
+    /* 接口职责 :
+        供无头 chunk 的清理使用 : 一块内容没人要了 , 它的身份标记也失去意义 .
+        **表2 归本组件** : 它由 save(Version) 随版本一起写入 ,
+        故也只能由本组件删 —— 一行一个主人 .
+        **它不删字节行** : 那是 ChunkManager 的事 .
+        两者由编排方 ( OperationLayer.cleanHeadlessChunk ) 成对调用 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 单行删除是原子的 .
+    */
+    void removeFileRefs(Long repoId, String chunkHash) throws SQLException;
 
     /* 职责实现 :
         把一批写入包进一个事务 .

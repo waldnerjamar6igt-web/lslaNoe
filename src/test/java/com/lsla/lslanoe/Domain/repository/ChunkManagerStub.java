@@ -32,17 +32,8 @@ public abstract class ChunkManagerStub implements ChunkManager {
     }
 
     @Override
-    public Set<String> listLiveChunkHashes(Long repoId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
     public Set<String> listChunkHashes(Long repoId) {
         throw new UnsupportedOperationException();
     }
 
-    @Override
-    public int cleanHeadlessChunk(Long repoId) {
-        throw new UnsupportedOperationException("无头 chunk 清理实现待补");
-    }
 }

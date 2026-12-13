@@ -8,6 +8,7 @@ import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Objects;
+import java.util.Set;
 
 /* 组件释意 :
     **抽象操作层** .
@@ -343,27 +344,53 @@ public class OperationLayer {
     */
     /* 接口释意 :
         输入 repoId ; 输出本次清掉了多少个 chunk .
-        只收 id —— 与其余用例一致 : 清理不需要 repo 的内存投影 .
     */
     /* 接口职责 :
-        它把"清无头 chunk"这件事交给 **ChunkManager.cleanHeadlessChunk(repoId)** ,
-        本层不重复一遍扫表的逻辑 :
-        取存活基准 ( 表1 ) 、取库里事实 ( 字节行 ) 、逐对相减并删除 ,
-        只有同时看得见那三张表的组件才做得对 , 而那正是 ChunkManager .
-        **它存在的必要** : 删除一个版本 ( 用例四 ) 有意不动 chunk 字节与身份标记 ,
-        于是那些行会变成"没人引用、但仍占着库"的孤儿 ;
-        没有本用例 , 这些孤儿就永远收不回来 .
+        三样原料 , 分属两个端口 , **只有本层同时拿得到** ,
+        故这套编排只能在这里 :
+            一 , **存活基准** —— 表1 ( 还有谁引用着 ) :
+                归 Mapper , 由 mapper.listLiveChunkHashes(repoId) 给出 ;
+            二 , **库里事实** —— 字节行 ( 实际存着哪些 ) :
+                归 ChunkManager , 由 chunkManager.listChunkHashes(repoId) 给出 ;
+            三 , **删除** —— 分两个主人 , **各删自己那一行** :
+                字节行 ( 内容 ) 归 ChunkManager → chunkManager.removeChunk(repoId, hash) ;
+                身份行 ( 表2 ) 归 Mapper     → mapper.removeFileRefs(repoId, hash) .
+                一行只有一个主人 , 故编排方必须两边都叫到 ;
+                只在一边删 , 另一边就会留下永远清不掉的残行 .
+        两者之差即无头 ; 逐个删掉 .
+        **为什么这一步不放在 ChunkManager** :
+        它看不见表1 , 也就答不出"谁还引用着" ——
+        让它自己清 , 它只能靠猜 ;
+        而"同时看得见两边"的组件 , 在本设计里根本不存在 ,
+        存在的只有本层 ( 它持有两个端口 ) .
+        **它存在的必要** : 用例四 ( 删版本 ) 有意不动 chunk 与身份标记 ,
+        于是那些行会变成孤儿 ; 没有本用例 , 孤儿永远收不回来 .
         **何时扫由调用方决定** : 定期维护走让路 , 用户下令走排队 .
         本阶段不处理并发与锁 .
     */
     /* 一致性 :
         竞写 : 本阶段不处理 .
-        原子性 : 整批删除应在一个事务之内 —— 它由 ChunkManager 的实现负责 ;
-                 失败即回滚 , 不留删了一半的状态 .
+        原子性 : 取基准 , 取事实 , 逐个删除 , 三步应同生共死 ;
+                 本阶段不划事务 , 故中途失败会留下删了一半的状态 ——
+                 那种状态是安全的 ( 只是留着几个没人要的块 ) ,
+                 下一次扫描会接着收 .
     */
     public int cleanHeadlessChunk(Long repoId) throws SQLException {
         Objects.requireNonNull(repoId, "repoId");
-        return chunkManager.cleanHeadlessChunk(repoId);
+
+        Set<String> live = mapper.listLiveChunkHashes(repoId);        /* 表1 : 存活权威 */
+        Set<String> present = chunkManager.listChunkHashes(repoId);   /* 字节行 : 库里事实 */
+
+        int cleaned = 0;
+        for (String chunkHash : present) {
+            if (live.contains(chunkHash)) {
+                continue;
+            }
+            chunkManager.removeChunk(repoId, chunkHash);   /* 字节行 : 内容本身 */
+            mapper.removeFileRefs(repoId, chunkHash);      /* 身份行 : 表2 */
+            cleaned++;
+        }
+        return cleaned;
     }
 
     /* 职责实现 :

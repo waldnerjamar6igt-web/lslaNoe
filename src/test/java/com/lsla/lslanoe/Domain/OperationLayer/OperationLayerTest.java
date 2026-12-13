@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -177,22 +178,34 @@ class OperationLayerTest {
         只有 ChunkManager 同时看得见那三张表 , 故那件事归它 .
         本用例只验转发与返回值 .
     */
+    /* 职责实现 :
+        验证清理无头 chunk 是**本层编排** : 存活基准取自 Mapper , 库里事实取自 ChunkManager .
+    */
+    /* 接口职责 :
+        没有任何单个组件同时看得见两边 , 故相减只能在这里做 .
+        本用例只验这条接线 : 一个端给存活集 , 另一端给现存集 , 差集被逐一删掉 .
+    */
     @Test
-    void 清理无头chunk委托给ChunkManager() throws Exception {
-        int[] invoked = {0};
+    void 清理无头chunk由本层把两端凑起来() throws Exception {
+        RecordingMapper mapper = new RecordingMapper();
+        mapper.live = Set.of("alive");
+        java.util.List<String> removed = new java.util.ArrayList<>();
         com.lsla.lslanoe.Domain.repository.chunk.ChunkManager chunkManager =
                 new ChunkManagerStub() {
                     @Override
-                    public int cleanHeadlessChunk(Long repoId) {
-                        invoked[0]++;
-                        return 3;
+                    public Set<String> listChunkHashes(Long repoId) {
+                        return new java.util.LinkedHashSet<>(List.of("alive", "orphan"));
+                    }
+
+                    @Override
+                    public void removeChunk(Long repoId, String chunkHash) {
+                        removed.add(chunkHash);
                     }
                 };
-        OperationLayer layer = new OperationLayer(
-                new RecordingMapper(), chunkManager, new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NullLockManager());
 
-        assertEquals(3, layer.cleanHeadlessChunk(7L));
-        assertEquals(1, invoked[0], "应恰好转发一次 , 不自己再扫一遍");
+        assertEquals(1, layer.cleanHeadlessChunk(7L));
+        assertEquals(List.of("orphan"), removed, "只应删掉没人引用的那块");
     }
 
     /* 职责实现 :
@@ -278,6 +291,7 @@ class OperationLayerTest {
 
     /* 记录调用次序的 Mapper 桩 . */
     private static final class RecordingMapper extends MapperStub {
+        Set<String> live = Set.of();
         final List<String> calls = new ArrayList<>();
         final List<Repo> saved = new ArrayList<>();
         final List<Version> savedVersions = new ArrayList<>();
@@ -321,6 +335,16 @@ class OperationLayerTest {
         @Override
         public void removeRepo(Long repoId) {
             calls.add("removeRepo:" + repoId);
+        }
+
+        @Override
+        public Set<String> listLiveChunkHashes(Long repoId) {
+            return live;
+        }
+
+        @Override
+        public void removeFileRefs(Long repoId, String chunkHash) {
+            calls.add("removeFileRefs:" + chunkHash);
         }
 
         @Override

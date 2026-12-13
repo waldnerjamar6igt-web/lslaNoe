@@ -6,6 +6,7 @@ import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /* 组件释意 :
     Mapper 接口的测试桩基类 .
@@ -67,6 +68,16 @@ public abstract class MapperStub implements Mapper {
 
     @Override
     public void save(Version version) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void removeFileRefs(Long repoId, String chunkHash) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Set<String> listLiveChunkHashes(Long repoId) {
         throw new UnsupportedOperationException();
     }
 
