@@ -60,9 +60,10 @@ import java.util.function.Supplier;
     本组件不向业务对象暴露任何 chunk 增删接口 .
     两边本属同一个数据库 , 但对外是两个端口 ——
     "一个 repo 是什么" 归本组件 , "一个 chunk 仓库里有什么" 归 ChunkManager .
-    **chunk 身份缓存不归任何业务对象** :
-    需要它时由编排方取一份不可变快照 , 交给 Version ;
-    Repo 与 Version 都不持有它 , 也不提供取快照或刷新的接口 .
+    **chunk 身份缓存根本不存在** :
+    本阶段不做内存去重 , 也不做跨版本身份投票 ——
+    同一块内容被多个文件各写一次 , 由库侧的 insert-or-ignore 裁决 ;
+    故没有任何一份"身份缓存"需要谁来持有或刷新 .
     原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
             不需要用什么 engine和 manager帮助其管理其数据" .
 */
@@ -182,9 +183,8 @@ public interface Mapper {
         造它的人必须先持有一个 Mapper , 这便把"谁有权创建 Repo"这件事收敛到一处 .
         本方法不读库 , 不写库 , 只做装配 ;
         真正的读写由本组件的实例方法完成 .
-        **它不接收 chunk 身份镜像** :
-        那份镜像不是 Repo 的影射数据 , 而是备份的输入 ;
-        备份开始前由编排方取一份快照即可 .
+        **它不接收 chunk 侧的任何数据** :
+        那些不是 Repo 的影射数据 .
         原话 : "repo和version都必须通过mapper组件来实例化" .
     */
     /* 一致性 :
@@ -452,7 +452,11 @@ public interface Mapper {
         一 , **version 行自身** ( repoId , versionId , generateTime , targetPath ) ;
         二 , **表1 中属于它的行** ( versionId-chunkHash , 即版本 chunk 引用标记 ) ;
         三 , **它的全部 file 记录** ;
-        四 , **它的 folderStructure 记录** .
+        四 , **它的 folderStructure 记录** ;
+        五 , **并把该 versionId 从所属 repo 行的"版本 id 列表"里去掉** .
+           这一条最容易漏 : 那一列存着"这个 repo 名下有哪些版本" ,
+           漏删它 , loadRepos 之后就会把一个已删除的版本 id 又交回来 ——
+           库里的行没了 , 内存投影却还说它在 .
         **不删的 , 也是有意不删的两样** :
         一 , **chunk 字节行** —— 它可能还被别的版本引用着 ,
             一个版本无从判断"还有没有人要它" ;
@@ -519,7 +523,7 @@ public interface Mapper {
     /* 一致性 :
         竞写 : 存在 . 事务只管数据库一侧 , 管不着文件系统 .
         原子性 : **事务内是原子的** ;
-               事务外的动作 ( 开门锁 , 拿快照 ) 不在其保护之下 .
+               事务外的动作 ( 开门锁 ) 不在其保护之下 .
     */
     <T> T withinTransaction(Supplier<T> action) throws SQLException;
 

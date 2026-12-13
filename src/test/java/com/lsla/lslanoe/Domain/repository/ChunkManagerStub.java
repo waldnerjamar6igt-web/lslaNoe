@@ -2,7 +2,6 @@ package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
-import java.util.Map;
 import java.util.Set;
 
 /* 组件释意 :
@@ -28,11 +27,6 @@ public abstract class ChunkManagerStub implements ChunkManager {
     }
 
     @Override
-    public void writeRef(Long repoId, String chunkHash, Long intnlFileId, Long versionId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
     public void removeChunk(Long repoId, String chunkHash) {
         throw new UnsupportedOperationException();
     }
@@ -44,11 +38,6 @@ public abstract class ChunkManagerStub implements ChunkManager {
 
     @Override
     public Set<String> listChunkHashes(Long repoId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Map<String, Set<Long>> listAllFileRefs(Long repoId) {
         throw new UnsupportedOperationException();
     }
 

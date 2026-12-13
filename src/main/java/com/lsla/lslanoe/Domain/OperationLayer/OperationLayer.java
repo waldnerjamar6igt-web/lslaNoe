@@ -339,29 +339,31 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
-        清理某个 repo 的无头 chunk .
+        **用例六 : 清理某个 repo 的无头 chunk** .
     */
     /* 接口释意 :
-        输入该 repo 的引用 ; 输出本次清掉了多少个 chunk .
+        输入 repoId ; 输出本次清掉了多少个 chunk .
+        只收 id —— 与其余用例一致 : 清理不需要 repo 的内存投影 .
     */
     /* 接口职责 :
-        单独暴露这一步 , 是因为它有两个来路 :
-            一 , 作为 removeVersion 的第五步 ( 删完之后顺手扫 ) ;
-            二 , 作为独立的维护动作 ( 定期 , 或用户手动下令 ) .
-        **本层只负责取锁、圈事务、调用 ChunkManager** :
-        扫什么、怎么判无头、删到什么粒度 , 全部在
-        ChunkManager.cleanHeadlessChunk 之内 , 本层不重复一遍 .
-        **取锁走哪一路由调用方选定** : 自动维护类走让路 ( 抢不到就跳过这一轮 ) ,
-        用户手动下令走排队 ( 拿一个确切的答案 ) .
+        它把"清无头 chunk"这件事交给 **ChunkManager.cleanHeadlessChunk(repoId)** ,
+        本层不重复一遍扫表的逻辑 :
+        取存活基准 ( 表1 ) 、取库里事实 ( 字节行 ) 、逐对相减并删除 ,
+        只有同时看得见那三张表的组件才做得对 , 而那正是 ChunkManager .
+        **它存在的必要** : 删除一个版本 ( 用例四 ) 有意不动 chunk 字节与身份标记 ,
+        于是那些行会变成"没人引用、但仍占着库"的孤儿 ;
+        没有本用例 , 这些孤儿就永远收不回来 .
+        **何时扫由调用方决定** : 定期维护走让路 , 用户下令走排队 .
+        本阶段不处理并发与锁 .
     */
     /* 一致性 :
-        竞写 : **存在** : 与同 repo 的备份互斥 , 由门锁裁决 ——
-               这正是"扫描无头 chunk"与"一次备份"必须互斥的那道闸门 .
-        原子性 : **整个清理是一个事务** , 由 Mapper.withinTransaction 圈定 ,
-                 故失败即回滚 , 不会留下删了一半的状态 .
+        竞写 : 本阶段不处理 .
+        原子性 : 整批删除应在一个事务之内 —— 它由 ChunkManager 的实现负责 ;
+                 失败即回滚 , 不留删了一半的状态 .
     */
-    public int cleanHeadlessChunk(Repo repo) {
-        throw new UnsupportedOperationException("无头 chunk 清理编排待补");
+    public int cleanHeadlessChunk(Long repoId) throws SQLException {
+        Objects.requireNonNull(repoId, "repoId");
+        return chunkManager.cleanHeadlessChunk(repoId);
     }
 
     /* 职责实现 :

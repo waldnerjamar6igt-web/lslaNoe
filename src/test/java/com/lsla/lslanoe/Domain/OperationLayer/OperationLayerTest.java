@@ -169,19 +169,30 @@ class OperationLayerTest {
     /* 职责实现 :
         验证剩下三个流程入口在实现落地前仍然显式失败 .
     */
+    /* 职责实现 :
+        验证无头 chunk 清理这一个入口把活交给 ChunkManager , 并带回清理数量 .
+    */
     /* 接口职责 :
-        **静默返回是最坏的一种"实现"** : 它会让上层以为备份成了 .
-        故未实现的入口必须抛 , 而不是装作做完了 .
-        用例一 generateRepo 已经落地 , 不再属于本条 .
+        本层**不重复一遍扫表逻辑** : 取存活基准与库里事实、逐对相减 ,
+        只有 ChunkManager 同时看得见那三张表 , 故那件事归它 .
+        本用例只验转发与返回值 .
     */
     @Test
-    void 未实现的流程入口显式失败() {
+    void 清理无头chunk委托给ChunkManager() throws Exception {
+        int[] invoked = {0};
+        com.lsla.lslanoe.Domain.repository.chunk.ChunkManager chunkManager =
+                new ChunkManagerStub() {
+                    @Override
+                    public int cleanHeadlessChunk(Long repoId) {
+                        invoked[0]++;
+                        return 3;
+                    }
+                };
         OperationLayer layer = new OperationLayer(
-                new RecordingMapper(), new NullChunkManager(), new NullLockManager());
-        Repo repo = new RecordingMapper().newRepo(Path.of("/tmp/target"));
+                new RecordingMapper(), chunkManager, new NullLockManager());
 
-        /* 用例一至五均已落地 , 只剩无头 chunk 清理这一个入口还是占位 . */
-        assertThrows(UnsupportedOperationException.class, () -> layer.cleanHeadlessChunk(repo));
+        assertEquals(3, layer.cleanHeadlessChunk(7L));
+        assertEquals(1, invoked[0], "应恰好转发一次 , 不自己再扫一遍");
     }
 
     /* 职责实现 :
