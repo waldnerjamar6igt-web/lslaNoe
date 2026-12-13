@@ -243,7 +243,7 @@ public class OperationLayer {
         写的是使用者指定的位置 , 不在数据库里 .
         **还原的原子性不在本层** : 往目标目录逐层写 ,
         中途失败会留下还原了一半的目录 ;
-        它与"删除"不同 —— 删除有伪删除兜底 ,
+        它与"删除"不同 —— 删除在库里一次做完 ,
         还原本就是往目标写 , 重跑一次即可 .
         本阶段不处理竞写与锁 .
     */
@@ -269,48 +269,73 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
-        删除一个指定版本 , 并在其后清理因此产生的无头 chunk .
+        **用例四 : 删除一个版本** .
     */
     /* 接口释意 :
-        输入要删除的 versionId .
+        输入 versionId —— 它全库唯一 , 故不收 repoId , 也不收 Repo .
     */
     /* 接口职责 :
-        按下面的次序编排 ( 下列次序只是契约 , 本轮不实现 ) ,
-        并注意**两段的责任方不同** :
-            一 , **取锁** ;
-            二 , **取版本** : **Mapper.getVersionIdentity(versionId)** ——
-                伪删除只需认准"删哪一个" , 连内容都不必载进内存 ;
-            三 , **版本自毁** : version.removeSelf() 只置待删除标记 ;
-            四 , **落笔** : 在同一个事务之内调 **mapper.save(version)** ;
-                持久化层扫到待删除标记 , 清掉该版本的全部元信息 ,
-                并**先清它在表1 中的行** ;
-            五 , **清无头 chunk** : 经 ChunkManager.cleanHeadlessChunk(repoId)
-                扫全表 , 把因此失去全部版本引用的 chunk 清掉 .
-                **它必须排在第四步之后** : 若不先清表1 ,
-                无头判定会读到尚未释放的行 , 把该删的 chunk 判成"还有人要" ;
-            六 , **还锁** .
-        **为什么第五步归本层编排 , 而不是归 Version** :
-        "还有谁需要这些 chunk" 要扫整张表1 ,
-        一个版本只看得到自己那几行 , 它答不了这个问题 ;
-        而"删完之后顺手扫一遍"的次序 , 只有本层同时看得见 Version 与 ChunkManager .
-        原话 : "考虑到其真实实现 , 过程中数据一定得扫整个chunkHash-versionId表 ,
-                这样的话就让 removeSelf这个接口 触及到了 其他version的 chunkHashVersion引用表 ,
-                所以 cleanHeadlessChunk 这个职责 应该 让 repo 去做" ——
-        该职责现在既不归 Version 也不归 Repo , 而归本层编排 .
+        这是一个**已落地**的用例 , 只有一步 :
+            mapper.removeVersion(versionId) ;
+        它删掉的范围恰是 :
+            一 , version 行自身 ( 含 repoId 与 versionId 的那一列 ) ;
+            二 , 表1 中属于它的行 ( versionId-chunkHash , 版本 chunk 引用标记 ) ;
+            三 , 它的全部 file 记录 ;
+            四 , 它的 folderStructure 记录 .
+        **本用例不处理的两样** ( 有意留给别处 ) :
+            一 , **chunk 的删除** —— chunk 可能还被别的版本引用着 ;
+            二 , **文件历史身份标记** ( 表2 chunkHash-intnlFileId ) ——
+                它比某一个版本的寿命长 .
+        这两样由用例五 removeRepo 在清整个仓库时一并处理 ,
+        或由无头 chunk 的清理单独收掉 .
+        **它不载入任何对象** : 删除只需要 id .
+        这正是它与"读出版本、打待删除标记、再写回"那一套的分野 :
+        那一套为了删一个东西 , 得先把东西整份读进内存 ——
+        而删除本来就不需要知道它长什么样 .
+        本阶段不处理并发与锁 .
     */
     /* 一致性 :
-        竞写 : **存在** : 与同 repo 的备份互斥 , 由门锁裁决 .
-               若删除与备份并发 , 备份正在用的 chunk 可能在删除后被判为无头而清掉 .
-        原子性 : **两段各有原子性 , 中间不是一个事务** :
-                 第四步 ( 版本元信息与表1 的行 ) 是一个事务 ;
-                 第五步 ( 清无头 chunk ) 是另一个事务 .
-                 这个分界是有意的 : 版本必须确实被删掉 ,
-                 即使随后的 chunk 清理失败 —— 那只是留下几个没人要的 chunk ,
-                 下一次清理会收掉 ; 反过来把两者绑进一个事务 ,
-                 则一次清理失败会把"删版本"也一起回滚 , 得不偿失 .
+        竞写 : 本阶段不处理 .
+        原子性 : 四组删除应同生共死 ;
+                 本阶段只做单次调用 , 事务边界随 removeVersion 的实现而定 .
     */
-    public void removeVersion(Repo repo, Long versionId) {
-        throw new UnsupportedOperationException("删版本流程编排待补");
+    public void removeVersion(Long versionId) {
+        Objects.requireNonNull(versionId, "versionId");
+        mapper.removeVersion(versionId);
+    }
+
+    /* 职责实现 :
+        **用例五 : 删除一个 repo 及其全部数据** .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        这是一个**已落地**的用例 , 只有一步 :
+            mapper.removeRepo(repoId) ;
+        它把这个仓库清得一件不留 :
+            一 , 其名下全部 version 的数据 ( version 行 , file , folderStructure , 表1 ) ;
+            二 , 表2 的文件历史身份标记 ;
+            三 , chunk 字节行 ;
+            四 , 自动备份设置 ;
+            五 , repo 的状态行 ;
+            六 , repo 行自身 .
+        **与用例四的口径差别 , 正是"删一个"与"删全部"的差别** :
+        删一个版本时 , 其余的版本还要活着 , 故 chunk 与身份标记不能动 ;
+        删整个仓库时 , 没有任何东西还需要它们 , 留着就是纯粹的垃圾 .
+        **它同样不载入对象 , 也不逐个载入 version** :
+        全部按 repoId 一次性清掉 —— "假持有"的设计在这里兑现 :
+        删一个上千版本的仓库 , 不需要把那一千个版本读进内存 .
+        本阶段不处理并发与锁 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 六组删除应同生共死 ;
+                 中途失败会留下一个删了一半的仓库 , 比"什么都没删"更难收拾 .
+    */
+    public void removeRepo(Long repoId) {
+        Objects.requireNonNull(repoId, "repoId");
+        mapper.removeRepo(repoId);
     }
 
     /* 职责实现 :

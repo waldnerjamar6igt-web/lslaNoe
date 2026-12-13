@@ -41,7 +41,7 @@ import java.util.List;
         创建要分配 repoId , 这一步由 Mapper 内部的唯一约束保证 ;
         本组件的实例表以 repoId 为键 , 重复的创建只会覆盖同一项 , 无害 .
     二 , **删除与备份 / 还原撞上** :
-        removeRepo 取出实例并从表里移除 , 随即调用该实例的 removeSelf ;
+        removeRepo 先请操作层清库 , 再从表里摘牌 ;
         若此刻有一次备份正在进行 , 二者会同时动同一个 repo 的 chunk 行 ;
         真正把两者隔开的 , 将是门锁机制 ——
         本组件只负责"把实例从表里摘掉" , 动作本身由 Repo 裁决 .
@@ -148,17 +148,15 @@ public class RepoManageEngine {
         输入 repoId .
     */
     /* 接口职责 :
-        调用该 repo 的删除职责 , 使其不再被维护 , 并从内存实例表中移除其引用 .
-        删除动作本身由 Repo 承担 , 本组件只负责生命周期层面的收尾 .
-        **本接口不声明异常** : 删除落到数据库一侧 ,
-        由持久化层在一次写回里扫标记并级联清除 ;
-        真正读取数据库的那一步在 Mapper 的实现里 , 不经过本组件 .
+        删除这件事 ( 清库里的数据 ) 归 OperationLayer 的 removeRepo 用例 ;
+        本组件只负责把实例从表里摘掉 ——
+        与 createRepo 对称 : 那边是"造出来之后登记" , 这边是"清掉之后摘牌" .
+        **摘牌不依赖实例存在** : 库里可能有一行 repo ,
+        而内存表里没有对应的实例 ( 例如从未 uploadAllRepo ) ;
+        那时仍要清库 , 故先清库 , 再摘牌 , 且摘牌允许空 .
     */
     public void removeRepo(Long repoId) {
-        Repo repo = repos.remove(repoId);
-        if (repo == null) {
-            return;
-        }
-        repo.removeSelf();
+        operationLayer.removeRepo(repoId);
+        repos.remove(repoId);
     }
 }

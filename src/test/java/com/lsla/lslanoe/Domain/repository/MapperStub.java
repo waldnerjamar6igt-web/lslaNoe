@@ -71,6 +71,16 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
+    public void removeVersion(Long versionId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void removeRepo(Long repoId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public <T> T withinTransaction(java.util.function.Supplier<T> action) {
         return action.get();
     }

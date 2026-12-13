@@ -138,8 +138,6 @@ import java.util.Objects;
     二 , **它自己的元信息** : 文件夹结构 , 全部文件 ,
         以及它们的 chunk 顺序表与内部身份 .
         这些在备份期间一次性定下 , 此后只读 .
-    三 , **一个待删除标记** ( isRemoved ) : 那是"伪删除"的凭据 ,
-        详见 removeSelf .
 */
 /* 职责和边界 :
     配合 Repo 的 chunk 行 , 利用 Version 自身的数据 , 将 repo的历史形态 还原到 指定路径下 .
@@ -259,11 +257,6 @@ public class Version {
        本字段只是把那份声明记下来 , 使误用当场失败 ,
        而不是拿一个只装了身份的实例去还原 , 静悄悄地写出空文件 . */
     private LoadScope loadedScope = LoadScope.IDENTITY;
-
-    /* 本版本是否已被标记为待删除 . 这是"伪删除"的凭据 :
-       它先落在这个字段上 , 再由持久化层的写回动作扫描并真正清除本版本的元信息 .
-       原话 : "version.removeSelf(); 的实现机制应该同理" . */
-    private boolean isRemoved;
 
     /* 职责实现 :
         构造一个空壳版本对象 . 用于"已分配 id , 备份尚在进行"的场合 .
@@ -645,63 +638,5 @@ public class Version {
         folderStructure.outPutFolderMetaData(targetPath);
     }
 
-    /* 职责实现 :
-        销毁本版本 , 使其不再是一个历史版本 . (在Repo调用下)
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        **本接口是"伪实现"** :
-        它不亲自去删除任何一行数据 , 而是先在自己身上打一个待删除的标记 ,
-        再由一次持久化写回 , 让持久化层扫描到这个标记 , 真正清除本版本的元信息 .
-        原话 : "version.removeSelf(); 的实现机制应该同理" ;
-               "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-                这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么其就会将整个repo的全部数据删除掉" .
-        **它与 Repo.removeSelf 是同一个机制 , 只是粒度不同** :
-        Repo 的标记落在 repo 上 , 触发的是整个仓库的级联清除 ;
-        本版本的标记落在 version 上 , 触发的是本版本元信息的清除 .
-        **它同样不自行从数据库中删除自己的记录** ,
-        那是持久化层的职责 ; 本方法只打标记 , 并清空内存中持有的元信息 .
-        **本方法要清除的数据 , 精确到这四样** :
-        一 , **本版本在表1 中的全部行** ( chunkHash-versionId ) ;
-        二 , **本版本的全部 File 记录** ;
-        三 , **本版本的 FolderStructure 记录** ;
-        四 , **本版本自身的记录** ( versionId , generateTime 等 ) .
-        原话 : "其删除删除职责 应该更具体 , 是删除 chunkHash-versionId 和 file 以及
-                folderStruction 以及自身的 信息 versionId , generateTime 以及 等等的信息" .
-        **它不删除 chunk 文件** :
-        chunk 文件是整个 repo 共用的 , 同一份内容在多个版本间只有一份 ;
-        本版本消失 , 只意味着它不再需要那些 chunk ,
-        至于那些 chunk 是否已无人需要 , 要问全表才知道 .
-        那件事归 Repo .
-        原话 : "而不包括 删除 chunk 文件" .
-    */
-    public void removeSelf() {
-        /* 一 , 打标记 . 本版本自此进入待删除状态 .
-           随后的持久化写回会扫描到这个标记 , 并据此真正清除本版本的元信息 :
-           它的全部 File , 它的 FolderStructure , 以及它自身的记录 . */
-        this.isRemoved = true;
-        /* 二 , 清空本版本在内存中持有的元信息 :
-           它的文件夹结构 , 它的全部文件 .
-           这些数据自此不再有用 , 留着只会占内存 . */
-        this.folderStructure = null;
-        this.files = List.of();
-    }
-
-    /* 职责实现 :
-        暴露本版本是否已被标记为待删除 .
-    */
-    /* 接口释意 :
-        无输入 , 输出是否已标记待删除 .
-    */
-    /* 接口职责 :
-        供外部与持久化层查知本版本是否已进入待删除状态 .
-        该标记在 removeSelf 被调用时置下 , 在真正的元信息清除完成后 ,
-        持久化层会把这一行本身也一并删除 .
-    */
-    public boolean isRemoved() {
-        return isRemoved;
-    }
 
 }

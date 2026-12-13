@@ -70,16 +70,17 @@ import java.util.concurrent.locks.ReentrantLock;
         序号能让后写者认出"我这一笔比库里那笔旧" .
     三 , **上次检查时刻** . 随状态一同落库 ,
         排查"自动维护还在不在跑"时 , 首先要看的就是库里那一列 .
-    四 , **待删除标记** . 那是"伪删除"的凭据 , 详见 removeSelf .
 */
 /* 职责和边界 :
-    1. **本类的职责限于三件事** :
-        一 , **完成 Repo 的初始化创建** ( 由 Mapper 装配时完成 , 创建阶段不进行备份 ) ;
-        二 , **维护自身状态** ( maintainSelfStatus / tryMaintainSelfStatus ) ;
-        三 , **伪删除自身** ( removeSelf ) .
+    1. **本类的职责限于两件事** :
+        一 , **完成 Repo 的初始化创建** ( init 认下备份目标 ; 创建阶段不进行备份 ) ;
+        二 , **维护自身状态** ( maintainSelfStatus / tryMaintainSelfStatus ) .
+       **它不负责删除自己** : 删 repo 是 Mapper.removeRepo(repoId) 的事 ,
+       经用例 removeRepo 驱动 —— 删除不需要先把对象读出来 ,
+       故本对象身上不挂删除动作 , 也不带"待删除"标记 .
        原话 : "Repo内部不需要实现backUp接口 , repo的职责不再去负责backUp了 ,
                其现在只负责 完成Repo初始化创建(创建阶段不进行备份) ,
-               和 维护自身状态(.miantainSelfStatus() . ) ; 以及伪删除自身" .
+               和 维护自身状态(.miantainSelfStatus() . )" .
     2. **备份 , 还原 , 删版本三件事全部归 Version 自己** :
        本 Repo 不提供这三个入口 , 也不替别人管理别人的生命周期 .
        原话 : "首先repo 现在的职责 就是 进行 删除特定版本 , 还原特定版本 ,
@@ -92,13 +93,10 @@ import java.util.concurrent.locks.ReentrantLock;
        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
     4. **本 Repo 不分配 repoId 与 versionId** , 那由 Mapper 负责 .
-    5. **本 Repo 删除自身时 , 也不亲自删 chunk 行** :
-       它只置下待删除标记 , 由 Mapper 的写回在级联清除里连同 chunk 行一并清掉 .
+    5. **本 Repo 不负责删除** :
+       删除归用例 ( Mapper.removeRepo ) , 归本对象的是"活着的时候维护自己" .
     6. **本 Repo 不替 Mapper 决定数据的去留** :
-       删除时它只置下标记 , 由 Mapper 的一次写回扫描该标记并执行级联清除 ;
-       它不直接去删引用表里的行 .
-       原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-               这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么它就会将整个repo的全部数据删除掉" .
+       它只读不删 ; 数据的去留由 Mapper 的 remove* 按 id 直接执行 .
     7. **本 Repo 不持有任何其他组件** : 唯一的引用是 Mapper , 且只用于数据读写 .
        它不持有 Version 实例 , 不持有 chunk 组件 , 也不持有任何引擎 .
        原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
@@ -180,12 +178,6 @@ public class Repo {
        Version 实例的创建 , 装载 , 卸载 , 都由它按需完成 ,
        本 Repo 只决定何时去要 , 何时交还 . */
     private final Mapper mapper;
-
-    /* 本 Repo 是否已被标记为待删除 . 这是"伪删除"的凭据 :
-       它先落在这个字段上 , 再由 mapper 的写回动作扫描并真正清除全部数据 .
-       原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-               这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么它就会将整个repo的全部数据删除掉" */
-    private boolean isRemoved;
 
     /* 本 Repo 名下全部 version 的 id 引用 . 这是**假持有** :
        本对象持有的是 id 集合 , 而非 Version 实例 ;
@@ -489,43 +481,8 @@ public class Repo {
     }
 
     /* 职责实现 :
-        实现Repo承诺的 删除 自身 , 彻底停止 对于影射的仓库的维护 , 并且删除Version数据的操作
+        取得本 Repo 名下全部 version 的 id .
     */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        删除本 Repo 的全部数据 , 使其不再被维护 .
-        **本接口是"伪实现"** :
-        它不亲自去删除任何一行数据 , 而是先在自己身上打一个待删除的标记 ,
-        再由一次持久化写回 , 让持久化层扫描到这个标记 , 真正清除本 repo 的全部数据 .
-        原话 : "其实现 其实是伪实现 , 是其内部做一个标记 , isRemoved , repository.saveRepo();
-                这个接口内部会扫描这个标记 , 如果 isRemoved=true , 那么它就会将整个repo的全部数据删除掉" .
-        **它不调用任何一个 Version** :
-        本对象对 version 是**假持有** —— 持有的是 versionId 集合 , 而非 Version 实例 ;
-        它若要逐个删除 , 就得先把每个 Version 加载进内存 , 那既昂贵 , 又违背"假持有"的设计 .
-        真正的级联清除 , 由持久化层依据 repoId 一次性完成 :
-        其全部 version 的元信息 , 其全部 chunk 的行 ( 引用与**字节** ) ,
-        其全部自动备份设置 , 以及其自身的记录 .
-        原话 : "repo.removeSelf()不需要调用任何version" .
-        **改存数据库之后 , 本接口只剩一步** :
-        chunk 字节也是库里的行 , 故不存在"先清引用 , 再删文件"的第二步 ;
-        一次级联清除就把引用与字节一并带走 ,
-        中间不会出现任何悬挂态 .
-        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
-                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
-    */
-    public void removeSelf() {
-        /* 一 , 打标记 . 本对象自此进入待删除状态 . */
-        this.isRemoved = true;
-
-        /* 二 , 触发一次持久化写回 . 持久化层扫描到标记 , 便真正清除本 repo 的全部数据 :
-           其名下全部 version 的元信息 , 其全部 chunk 的行 ( 引用与字节 ) ,
-           其全部自动备份设置 , 以及其自身的记录 .
-           **本对象不替持久化层删那些行** , 它只置标记与请求写回 . */
-        mapper.save(this);
-    }
-
     /* 职责实现 :
         取得本 Repo 名下全部 version 的 id .
     */
@@ -542,19 +499,5 @@ public class Repo {
         return Collections.unmodifiableList(versionIds);
     }
 
-    /* 职责实现 :
-        暴露本 Repo 是否已被标记为待删除 .
-    */
-    /* 接口释意 :
-        无输入 , 输出是否已标记待删除 .
-    */
-    /* 接口职责 :
-        供外部与持久化层查知本 repo 是否已进入待删除状态 .
-        该标记在 removeSelf 被调用时置下 , 在真正的数据清除完成后 ,
-        持久化层会把这一行本身也一并删除 .
-    */
-    public boolean isRemoved() {
-        return isRemoved;
-    }
 
 }

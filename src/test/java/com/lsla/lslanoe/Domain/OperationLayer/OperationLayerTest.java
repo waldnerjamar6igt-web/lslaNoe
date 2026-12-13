@@ -180,9 +180,7 @@ class OperationLayerTest {
                 new RecordingMapper(), new NullChunkManager(), new NullLockManager());
         Repo repo = new RecordingMapper().newRepo(Path.of("/tmp/target"));
 
-        /* 用例二与用例三已落地 , 故它们不再属于"未实现的入口" ;
-           这里只验剩下的仍然显式失败 . */
-        assertThrows(UnsupportedOperationException.class, () -> layer.removeVersion(repo, 1L));
+        /* 用例一至五均已落地 , 只剩无头 chunk 清理这一个入口还是占位 . */
         assertThrows(UnsupportedOperationException.class, () -> layer.cleanHeadlessChunk(repo));
     }
 
@@ -302,6 +300,16 @@ class OperationLayerTest {
         public void save(Version version) {
             calls.add("saveVersion");
             savedVersions.add(version);
+        }
+
+        @Override
+        public void removeVersion(Long versionId) {
+            calls.add("removeVersion:" + versionId);
+        }
+
+        @Override
+        public void removeRepo(Long repoId) {
+            calls.add("removeRepo:" + repoId);
         }
 
         @Override
