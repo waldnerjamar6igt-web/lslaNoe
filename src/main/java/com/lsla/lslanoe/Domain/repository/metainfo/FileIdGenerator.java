@@ -4,9 +4,8 @@ import java.nio.file.Path;
 
 /* 组件释意 :
     文件身份 id 的生成约定 .
-    它与 ChunkNaming 同为 chunk / 文件机制对外共享的约定持有者 :
-    ChunkNaming 约定"chunk 文件叫什么" , 本类约定"文件身份 id 是什么" .
-    抽出来是为了让这个约定只有一份 , 避免各处各写各的 .
+    它是一个**对外共享的约定持有者** : 约定"文件身份 id 是什么" ,
+    使这个约定只有一份 , 避免各处各写各的 .
     原话 : "sfcFileId : auto create" .
     注 : 原话中的 sfcFileId , 在当前设计中即 File 所持有的 fileId ,
     该字段名已由 sfcFileId 改名为 fileId .

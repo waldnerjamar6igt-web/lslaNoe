@@ -25,9 +25,6 @@ abstract class MapperStub implements Mapper {
     /* 桩件使用的 repoId . */
     static final Long REPO_ID = 1L;
 
-    /* 桩件使用的 chunk 仓库路径 . */
-    static final Path CHUNK_REPO_PATH = Path.of("/tmp/chunk-repo-stub");
-
     /* 桩件使用的版本 id . */
     static final Long VERSION_ID = 100L;
 
@@ -100,6 +97,21 @@ abstract class MapperStub implements Mapper {
     }
 
     @Override
+    public void writeChunk(Long repoId, String chunkHash, byte[] content) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public byte[] readChunk(Long repoId, String chunkHash) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Set<String> listChunkHashes(Long repoId) {
+        return Set.of();
+    }
+
+    @Override
     public void removeFileRefs(Long repoId, String chunkHash) {
         throw new UnsupportedOperationException();
     }
@@ -117,7 +129,7 @@ abstract class MapperStub implements Mapper {
     /* 经由 Mapper 装配出一个 Repo . 这是 Repo 在生产路径上的唯一来源 ,
        测试也须走同一条路 . */
     Repo newRepo(Path targetPath) {
-        return Mapper.newRepo(REPO_ID, targetPath, CHUNK_REPO_PATH, Instant.now(),
+        return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
                 List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()),
                 Map.of(), this);
     }

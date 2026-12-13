@@ -1,10 +1,9 @@
 package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkRefWriter;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkStore;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -20,21 +19,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VersionBackUpSignatureTest {
 
     /* 职责实现 :
-        验证备份动作不再接收窗口 .
+        验证备份动作不再接收窗口 , 也不再接收任何文件系统路径 .
     */
     /* 接口职责 :
         备份窗口的概念已被删除 ;
-        备份动作只接收 chunk 仓库路径 , 身份快照 , 引用登记出口这三样 ,
-        不再多一个参数 .
+        chunk 字节已改存数据库 , 故备份动作只接收身份快照与储存端口两样 ,
+        不再有一个 chunk 仓库路径参数 .
     */
     @Test
-    void 备份动作不再接收窗口() {
+    void 备份动作只接收身份快照与储存端口() {
         ChunkCacheSnapshot snapshot = new ChunkCacheSnapshot(Map.of());
-        ChunkRefWriter writer = (repoId, hash, fileId, versionId) -> { };
+        ChunkStore store = new MapperStub() {
+        };
         Version version = new MapperStub() {
         }.newVersion(1L);
         assertThrows(UnsupportedOperationException.class,
-                () -> version.backUp(Path.of("/tmp/chunks"), snapshot, writer));
+                () -> version.backUp(snapshot, store));
     }
 
     /* 职责实现 :

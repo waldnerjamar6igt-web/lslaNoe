@@ -1,6 +1,6 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkRefWriter;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkStore;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 
@@ -20,6 +20,20 @@ import java.util.Set;
             提供repo和version的刷新一致性接口 用以维持当前运行时repo 和version 的数据和状态 与 数据库中的状态一致 ,
             对于 autoBackUper 提供储存 每个repo的自动备份间隔时间 和 刷新一致性 .
             设计上 关系型数据库 只管 可以被字段化的部分 , 备份产生的 数据文件 并不在其职责范围内 , 数据库只是持有其路径引用 ."
+    **上引最后一句已被推翻** :
+    chunk 的字节不再放在计算机文件系统上 , 而是**直接存在数据库里** ;
+    故本组件的职责范围从"可被字段化的部分"扩到"包含 chunk 内容" .
+    原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+            我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
+    **这条改变换来的 , 是悬挂引用问题的整体消失** :
+    原先 chunk 在文件系统上 , 数据库事务管不着 ,
+    故"写 chunk 文件"与"登记引用"只能靠次序去容忍失败 ,
+    失败时留下无人引用的 chunk 文件 .
+    改存数据库之后 , 两者落在同一次写入里 ,
+    失败即整体回滚 ; 库里既不会有"引用在而字节不在" ,
+    也不会有"字节在而引用不在" .
+    "只要 Version 存在于数据库中 , 它就是完整的"这条不变量 ,
+    由此从元信息一层扩展到**它所需的内容**一层 .
 
     **它同时是 Repo 与 Version 两个核心业务对象的唯一实例化入口** :
     二者的构造器是包级私有的 , 只有本包内的 mapper 实现能够产出它们 ;
@@ -37,14 +51,15 @@ import java.util.Set;
     原话 : "repository这个组件不负责创建 version , 本质上其只是操作数据的抽象工具 .
             version的创建必须通过versionEngine进行" .
 
-    **它同时是 chunk 引用关系表的操作入口** :
-    两张表 ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 以 repoId 分区 ,
+    **它同时是 chunk 的储存与引用表的操作入口** :
+    chunk 的字节 ( chunkHash 及其内容 ) 与两张引用表
+    ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 都以 repoId 分区 ,
     本组件以 repoId 为参数对它们读写 ;
-    内存中的镜像则归 Repo 自身持有 .
-    **本组件实现 ChunkRefWriter** :
-    故它本身就是一个引用登记的出口 ,
+    内存中的身份镜像则归 Repo 自身持有 .
+    **本组件实现 ChunkStore** :
+    故它本身就是一个 chunk 的储存与登记出口 ,
     备份期间可直接把它交给 Version.backUp , 无须另作转接 ;
-    而 Version 与 File 由此只需认识 ChunkRefWriter 这一个端口 ,
+    而 Version 与 File 由此只需认识 ChunkStore 这一个端口 ,
     不必认识持久化组件 .
     原话 : "不需要chunkManager这些东西本质上 , Version和Repo内部只需要持有影射的数据即可 ,
             不需要用什么 engine和 manager帮助其管理其数据" .
@@ -102,7 +117,8 @@ import java.util.Set;
 /* 一致性 :
     **本组件是全系统持久化一致性的最终落点** , 它的一举一动都落在竞写的射程之内 .
     一 , **它以一个事务边界 , 换取"库里只有完整的 Version"这条不变量** :
-        一次备份要写很多东西 ( 版本元信息 , 若干文件 , 若干 chunk 引用 ) ,
+        一次备份要写很多东西 ( 版本元信息 , 若干文件 , 若干 chunk 引用 ,
+        以及**若干 chunk 的字节本身** ) ,
         若分多次调用 , 中途失败就会留下半成品 ;
         而半成品版本 , 恰恰是"幽灵Version" .
         故本组件提供 withinTransaction ,
@@ -111,12 +127,16 @@ import java.util.Set;
         原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
                 不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
                 只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
-        **事务只管数据库一侧** :
-        chunk 文件是文件系统上的东西 , 事务管不着 ,
-        故那次备份的次序仍须遵守 :
-        **先落 chunk 文件 , 后落引用关系** ,
-        这样即使中途失败 , 最多留下几个无人引用的 chunk 文件 ,
-        靠一次全量清除即可回收 , 而不会留下"引用已登记 , 文件却不存在"的悬挂引用 .
+        **chunk 字节改存数据库之后 , 事务覆盖的范围也不再是"数据库一侧"** :
+        原先 chunk 在文件系统上 , 事务管不着 ,
+        故那次备份只能靠"**先落 chunk 文件 , 后落引用关系**"这条次序去容忍失败 ,
+        失败时最多留下几个无人引用的 chunk 文件 , 靠一次全量清除回收 .
+        **现在 chunk 字节与引用行在同一个事务里** ,
+        所以那条次序不再是为了"容忍失败"而存在 ——
+        它只是同一事务内的书写顺序 , 失败即整体回滚 ,
+        库里既不会有"引用在而字节不在" , 也不会有"字节在而引用不在" .
+        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
     二 , **它不提供乐观锁 , 也不提供悲观锁** :
         它只如实执行单条语句 , 不做并发裁决 ;
         那些裁决留在上层 —— 因为只有上层知道"这次改动该跟什么互斥" .
@@ -126,7 +146,7 @@ import java.util.Set;
         或者前者把后者的数据删掉 ;
         故这一段必须在一个事务里 , 且该事务要与并发写回互斥 .
         当前尚未实现 , 属后续待办 .
-    四 , **chunk 引用表按 repoId 分区** :
+    四 , **chunk 相关行按 repoId 分区** :
         两个 repo 对同一 chunk 哈希的引用 , 是两行 , 互不干涉 ;
         这使得"删除一个版本 , 只清它自己那几行"成为可能 ,
         也使得"哪些 chunk 失去了全部引用"这个问题 , 可以在单个 repo 的范围内回答 .
@@ -140,13 +160,13 @@ import java.util.Set;
         而裁决的那把锁 , 在 Repo 手里 ——
         本组件只负责数据的进出 , 不负责决定何时该进出 .
 */
-public interface Mapper extends ChunkRefWriter {
+public interface Mapper extends ChunkStore {
 
     /* 职责实现 :
         装配一个 Repo 实例 .
     */
     /* 接口释意 :
-        输入 Repo 装配所需的全部数据 : 身份 , 目标 , chunk 仓库路径 ,
+        输入 Repo 装配所需的全部数据 : 身份 , 目标 ,
         创建时刻 , 名下版本 id 列表 , 路径可达状态 , chunk 身份镜像 , 以及持久化通道 .
     */
     /* 接口职责 :
@@ -164,10 +184,10 @@ public interface Mapper extends ChunkRefWriter {
                故数据本身的新鲜度由那一侧的读负责 .
         原子性 : 不涉及 .
     */
-    static Repo newRepo(Long repoId, Path targetPath, Path chunkRepoPath, Instant generateTime,
+    static Repo newRepo(Long repoId, Path targetPath, Instant generateTime,
             List<Long> versionIds, RepoStatusState status,
             Map<String, Set<Long>> chunkMirror, Mapper mapper) {
-        return new Repo(repoId, targetPath, chunkRepoPath, generateTime, versionIds, status,
+        return new Repo(repoId, targetPath, generateTime, versionIds, status,
                 chunkMirror, mapper);
     }
 
@@ -219,7 +239,7 @@ public interface Mapper extends ChunkRefWriter {
     /* 接口职责 :
         这是 Repo 实例的**唯一产出入口** ;
         Repo 的构造器是包级私有的 , 故外部无从绕过本方法自行造出一个 Repo .
-        实例一经造出 , 其全部协作对象 ( chunk 仓库路径 , 状态 , 版本 id 列表 ) 已然定下 ,
+        实例一经造出 , 其全部协作对象 ( 状态 , 版本 id 列表 , chunk 身份镜像 ) 已然定下 ,
         此后不再变动 .
         原话 : "在repo和version创建时候 , 先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构)" .
     */
@@ -454,19 +474,22 @@ public interface Mapper extends ChunkRefWriter {
     List<Long> listVersionIds(Long repoId);
 
     /* 职责实现 :
-        清除某个 chunk 在表2 中的身份行 .
+        删除某个 chunk 的**全部行** : 它的字节行 , 它的身份行 ( 表2 ) .
     */
     /* 接口释意 :
         输入 repoId 与 chunk 哈希 .
     */
     /* 接口职责 :
-        供无头 chunk 的清理使用 :
-        先清表2 的行 , 再删磁盘上的文件 , 次序不可颠倒 ,
-        否则留下"文件没了 , 表里还指着"的悬挂引用 .
+        供无头 chunk 的清理使用 .
+        **字节与身份一并删除 , 且落在同一个事务里** :
+        不存在"表里还指着而字节没了"的中间态 ——
+        原先那种悬挂只能靠"先清引用 , 后删文件"的次序去避免 ,
+        现在两者是同一个库里的行 , 一次删除就能同时清掉 .
     */
     /* 一致性 :
         竞写 : 存在 . 清理期间可能有新的引用登记 .
-        原子性 : 单条写入是原子的 .
+        原子性 : 单条删除是原子的 ;
+               跨多行的整批删除需调用方用事务包起来 .
     */
     void removeFileRefs(Long repoId, String chunkHash) throws SQLException;
 
@@ -481,11 +504,38 @@ public interface Mapper extends ChunkRefWriter {
         无头 chunk 的清理即以本方法的输出为存活基准 .
     */
     /* 一致性 :
-        竞写 : 存在 . 扫描期间可能有并发增删 ;
-               刚刚写下的 chunk 可能还查不到 , 故扫描与备份必须互斥 .
+        竞写 : **原先最危险的那一条 , 已随改存数据库而消失** .
+               原先 chunk 在文件系统上 , 备份刚写下的文件在表1 中查不到 ,
+               此刻扫过去会把它误判成无头 .
+               现在 chunk 字节与引用行在同一个写事务里 ,
+               而 SQLite 的写者是串行的 :
+               清理事务要么在备份提交之前跑 ( 那时字节行尚未存在 ) ,
+               要么在提交之后跑 ( 那时引用行已存在 ) ;
+               中间那个 "有字节无引用" 的状态对外不可见 .
+        原子性 : 单次查询是原子的 .
+               但清理是 "查询 + 删除" 两个动作 ,
+               故整批清理仍应用事务包起来 , 否则会留下删了一半的状态 .
+     */
+    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
+
+    /* 职责实现 :
+        列出某个 repo 名下 , 库里实际存在的全部 chunk 哈希 .
+    */
+    /* 接口释意 :
+        输入 repoId .
+    */
+    /* 接口职责 :
+        为清理无头 chunk 提供判据的一侧 :
+        与 listLiveChunkHashes 相减 , 即得无主的 chunk .
+        **它列的是库里的事实** , 不是内存镜像 ;
+        内存镜像只记着"成功备份过的 chunk" , 失败备份留下的行它看不见 .
+    */
+    /* 一致性 :
+        竞写 : 存在 . 列举期间可能有备份在写入新 chunk ;
+               故列出的结果是一个时刻的快照 , 据此作出的删除决定必须紧接着在同一事务内执行 .
         原子性 : 单次查询是原子的 .
     */
-    Set<String> listLiveChunkHashes(Long repoId) throws SQLException;
+    Set<String> listChunkHashes(Long repoId) throws SQLException;
 
     /* 职责实现 :
         列出某个 repo 名下 , 全部 chunk 哈希与其命中的内部文件身份 .

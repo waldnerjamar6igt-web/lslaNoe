@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkFiles;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -21,7 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
     **它的实例只由 Mapper 产出** :
     Mapper 是本包的装配点 —— id 的分配 , 存储结构的建立 ,
-    chunk 仓库路径的决定 , 状态行的读取 , 全在 Mapper 内部完成 ,
+    chunk 身份镜像的读取 , 状态行的读取 , 全在 Mapper 内部完成 ,
     然后连同已装配好的协作对象一起 , 交给本类的构造器 .
     本类的构造器是包级私有的 , 故包外无从绕过 Mapper 造出一个 Repo .
     原话 : "repo不可在内部管理其他对象的生命周期 ,
@@ -54,19 +53,14 @@ import java.util.concurrent.locks.ReentrantLock;
         原话 : "其真实影射的数据几乎是空壳 , 影射的数据 是 各个版本的引用 versionId ,
                 和 repoId , targetPath , generateTime" .
 
-    三 , **本 Repo 的 chunk 仓库路径**
-        即 备份库/<repoId>/chunks/ , 本 Repo 的备份数据落在这里 .
-        路径由 Mapper 在装配时决定 , 本对象只是持有它 .
-        原话 : "最好的方法是让 chunk文件仓库路径被 chunkFileSys持有" .
-
-    四 , **chunk 身份的内存镜像**
+    三 , **chunk 身份的内存镜像**
         即 : chunk 哈希 -> 命中它的内部文件身份集合 .
         它是表2 的内存投影 , 随备份与清理不断增减 ,
         也是各 File 投票时命中与否的依据 .
         **表1 不作镜像** : 表1 的权威查询走 listLiveChunkHashes , 足矣 .
-        **本 chunk 仓库中已存在的 chunk 哈希集合亦不作镜像** :
-        它只记着"成功备份过的 chunk" , 失败备份留下的文件它看不见 ;
-        故清无头 chunk 的判据改为直接列目录 .
+        **库里实际存在的 chunk 哈希集合亦不作镜像** :
+        它只记着"成功备份过的 chunk" , 失败备份留下的行它看不见 ;
+        故清无头 chunk 的判据改为直接列出库中的 chunk 行 .
         原话 : "file历史身份快速识别缓存 ( chunkHash - intnlFileId ) ;
                 版本chunk引用表 ( versionId-chunkHash )" .
 
@@ -100,13 +94,18 @@ import java.util.concurrent.locks.ReentrantLock;
        本 Repo 不提供这三个入口 , 也不替别人管理别人的生命周期 .
        原话 : "首先repo 现在的职责 就是 进行 删除特定版本 , 还原特定版本 ,
                以及新产生备份都直接 交给 Version 自己处理" .
-    3. **本 Repo 只管理自己的 chunk 仓库 , 无法察觉其他 Repo 的 chunk 仓库** ,
+    3. **本 Repo 只管理自己的 chunk , 无法察觉其他 Repo 的 chunk** ,
        也不做跨 Repo 的全局去重 .
+       **chunk 的字节与引用现已改存数据库** :
+       本 Repo 不再持有一条 chunk 仓库路径 ,
+       也不做任何文件系统操作 ——
+       存的、取的、删的 , 全部归 Mapper 的 chunk 行 .
+       原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+               我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
     4. **本 Repo 不分配 repoId 与 versionId** , 那由 Mapper 负责 .
-    5. **本 Repo 独占 chunk 仓库路径 , 但不亲自做文件操作** :
-       文件的读写与删除 , 交给无状态的静态工具 ( ChunkFiles ) ,
-       它以路径为参数 , 自己不持有任何东西 .
-       原话 : "如果需要函数性质操作的话 , 可以借助 无状态的工具类的静态函数 解决" .
+    5. **本 Repo 独占自己的 chunk 行 , 但不亲自执行 SQL** :
+       读写删除一律经 Mapper ;
+       本 Repo 只决定"何时去动" , 不决定"怎么写".
     6. **本 Repo 不替 Mapper 决定数据的去留** :
        删除时它只置下标记 , 由 Mapper 的一次写回扫描该标记并执行级联清除 ;
        它不直接去删引用表里的行 .
@@ -175,11 +174,6 @@ public class Repo {
     /* 本 Repo 的创建时刻 . 第一域查看 repo 具体信息要显示该字段 . */
     private final Instant generateTime;
 
-    /* 本 Repo 的 chunk 仓库路径 . 即 备份库/<repoId>/chunks/ .
-       **本对象是它的持有者** ; 具体的文件操作交给静态工具 ChunkFiles ,
-       它以路径为参数 , 自己不持有任何东西 . */
-    private final Path chunkRepoPath;
-
     /* chunk 哈希 -> 命中它的内部文件身份集合 . 表2 的内存镜像 ,
        也是 File 投票时的命中依据 .
        由 Mapper 在装配时以表2 的全量内容填入 , 此后由本对象维护 . */
@@ -231,7 +225,7 @@ public class Repo {
         装配一个 Repo 投影 .
     */
     /* 接口释意 :
-        输入 repoId , 目标本体路径 , 本 Repo 的 chunk 仓库路径 , 创建时刻 ,
+        输入 repoId , 目标本体路径 , 创建时刻 ,
         名下各 version 的 id 列表 , 路径可达状态 ,
         表2 的全量内容 ( 即 chunk 身份镜像的初始值 ) , 以及持久化抽象层 .
     */
@@ -246,12 +240,11 @@ public class Repo {
         原话 : "repo不可在内部管理其他对象的生命周期 ,
                 其所有需要的组件的生命周期 在 其 被 mapper创建之初就决定好了" .
     */
-    Repo(Long repoId, Path targetPath, Path chunkRepoPath, Instant generateTime,
+    Repo(Long repoId, Path targetPath, Instant generateTime,
             List<Long> versionIds, Mapper.RepoStatusState status,
             Map<String, Set<Long>> chunkMirror, Mapper mapper) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
-        this.chunkRepoPath = Objects.requireNonNull(chunkRepoPath, "chunkRepoPath");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
         this.versionIds = versionIds == null ? List.of() : List.copyOf(versionIds);
         this.mapper = Objects.requireNonNull(mapper, "mapper");
@@ -308,25 +301,6 @@ public class Repo {
         if (allFileRefs != null) {
             allFileRefs.forEach((hash, ids) -> this.chunkToIntnlFileIds.put(hash, ids));
         }
-    }
-
-    /* 职责实现 :
-        暴露本 Repo 的 chunk 仓库路径 .
-    */
-    /* 接口释意 :
-        无输入 , 输出 chunk 仓库路径 .
-    */
-    /* 接口职责 :
-        供备份方与还原方以参数形式取得 chunk 仓库路径 .
-        **本 Repo 是该路径的持有者** ; 但路径的用法以参数传递 ,
-        使"谁在用哪条仓库"一目了然 .
-    */
-    /* 一致性 :
-        竞写 : 无 . 路径自本 Repo 诞生起不变 .
-        原子性 : 不涉及 .
-    */
-    public Path chunkRepoPath() {
-        return chunkRepoPath;
     }
 
     /* 职责实现 :
@@ -506,27 +480,25 @@ public class Repo {
         本对象对 version 是**假持有** —— 持有的是 versionId 集合 , 而非 Version 实例 ;
         它若要逐个删除 , 就得先把每个 Version 加载进内存 , 那既昂贵 , 又违背"假持有"的设计 .
         真正的级联清除 , 由持久化层依据 repoId 一次性完成 :
-        其全部 version 的元信息 , 其全部 chunk 引用关系 , 其全部自动备份设置 ,
-        以及其自身的记录 .
+        其全部 version 的元信息 , 其全部 chunk 的行 ( 引用与**字节** ) ,
+        其全部自动备份设置 , 以及其自身的记录 .
         原话 : "repo.removeSelf()不需要调用任何version" .
-        **chunk 文件的物理删除不在其中** :
-        chunk 仓库路径归本对象持有 , 文件的删除由静态工具执行 ,
-        且必须在引用关系清除之后 , 才不会留下悬挂引用 .
-        故本接口分两步 : 先请持久化层级联清除 , 再删本 Repo 的 chunk 文件 .
+        **改存数据库之后 , 本接口只剩一步** :
+        chunk 字节也是库里的行 , 故不存在"先清引用 , 再删文件"的第二步 ;
+        一次级联清除就把引用与字节一并带走 ,
+        中间不会出现任何悬挂态 .
+        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
     */
-    public void removeSelf() throws java.sql.SQLException, java.io.IOException {
+    public void removeSelf() throws java.sql.SQLException {
         /* 一 , 打标记 . 本对象自此进入待删除状态 . */
         this.isRemoved = true;
 
         /* 二 , 触发一次持久化写回 . 持久化层扫描到标记 , 便真正清除本 repo 的全部数据 :
-           其名下全部 version 的元信息 , 其全部 chunk 引用关系 , 其全部自动备份设置 ,
-           以及其自身的记录 .
+           其名下全部 version 的元信息 , 其全部 chunk 的行 ( 引用与字节 ) ,
+           其全部自动备份设置 , 以及其自身的记录 .
            **本对象不替持久化层删那些行** , 它只置标记与请求写回 . */
         mapper.saveRepo(this);
-
-        /* 三 , 引用已清 , 此时才删磁盘上的 chunk 文件 .
-           顺序反了会产生悬挂引用 —— 表里还指着某个 chunk , 文件却已被删 . */
-        ChunkFiles.deleteWholeRepo(chunkRepoPath);
     }
 
     /* 职责实现 :
@@ -561,7 +533,7 @@ public class Repo {
     }
 
     /* 职责实现 :
-        扫描本 Repo 的 chunk 引用表 , 清除已成为无头的 chunk .
+        扫描本 Repo 的 chunk 行 , 清除已成为无头的 chunk .
     */
     /* 接口释意 :
         无输入 , 输出本次清除了多少个 chunk .
@@ -571,56 +543,55 @@ public class Repo {
         一次无头 chunk 扫描 , 要同时触及三样东西 :
         一 , 表1 ( chunkHash-versionId ) —— chunk 存活与否的**唯一权威** ;
         二 , 表2 ( chunkHash-intnlFileId ) —— 身份标记 ;
-        三 , chunk 文件仓库 —— 物理文件 .
+        三 , chunk 字节行 —— chunk 的内容本身 .
         这三者的原子性 , 必须在**一个**地方被守住 ;
         而那个地方必须是本 Repo , 因为只有它同时看得见这三条 .
         原话 : "这个 职责应该交给 涉及了 对于 chunkVersion引用表 ,
                 历史身份标记表 , 以及chunk仓库的 数据原子性 ,
                 所以交给repo 去实现这个接口比较好" .
 
-        **本接口当前无人把守 , 这是拆掉备份窗口之后留下的空缺** :
-        备份期间 , 本次备份刚写下的 chunk 在表1 中还查不到 ,
+        **改存数据库之后 , 原先那道最危险的闸门自行坦平** :
+        原先 chunk 在文件系统上 , 备份刚写下的文件在表1 中查不到 ,
         此刻扫过去就会被误判成无头 , 连同刚写下的文件一并删掉 ;
-        那将产生"引用将建 , 文件却没了"的悬挂引用 .
-        原话 : "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证 ,
-                不需要chunkBackUpWindow来保证 一致性" .
-        **这一道闸门必须由将来的门锁机制补上** ,
-        至少要保证"扫描无头 chunk"与"一次备份"互斥 ;
-        这一处不能靠乐观锁 , 因为两者改的不是同一行 .
+        那将产生"引用将建 , 字节却没了"的悬挂 .
+        **现在 chunk 字节与引用行在同一个写事务里 ,
+        而 SQLite 的写者是串行的** :
+        清理事务要么在备份提交之前跑 ( 那时字节行尚未存在 ) ,
+        要么在之后跑 ( 那时引用行已存在 ) ,
+        中间那个 "有字节无引用" 的状态对外不可见 .
+        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
+        **仍需要门锁的地方** :
+        门锁仍要保证"清理"与"备份"不交错 ,
+        但目的已从"防悬挂引用"降为"防无谓的重复扫描" ;
+        即使二者交错 , 也不会拷坏数据 .
 
-        **本接口的实现待补** . 实现时须依下列次序 , 且**不可颠倒** :
+        **本接口的实现待补** . 实现时须依下列次序 :
         一 , 取存活基准 : 表1 ( chunk_ref_version ) 去重 .
             它是 chunk 存活的**唯一权威** ;
-        二 , 取磁盘事实 : 本 chunk 仓库中实际存在的全部 chunk .
-            **不可用内存镜像** : 镜像只记着"成功备份过的 chunk" ,
-            失败备份留下的文件它看不见 ;
+        二 , 取库里事实 : listChunkHashes ( 本 repo 实际存在的 chunk 行 ) .
+            **不可用内存镜像** : 镜像只记着"成功备份过的 chunk" ;
         三 , 逐个清无主 chunk :
-            **先清表2 的行** ( removeFileRefs ) , **再删磁盘上的文件** ( deleteOne ) .
-            反了就是"文件没了 , 表里还指着"的悬挂引用 .
+            **一次删除它的字节行与身份行** ( removeFileRefs ) ,
+            两者同属一个库 , 故不再有"先引用后文件"的次序问题 ;
+        四 , 整批删除包进一个事务 :
+            否则中途失败会留下删了一半的状态 .
 
         **本接口当前只做编排 , 不定策略** :
         一 , **是否扫** —— 由门锁机制来判 ;
-        二 , **扫到什么程度** —— 目前是一次全量扫描 ;
-        三 , **中途失败怎么办** —— 目前没有整批原子性的保证 ,
-            可能留下删了一半的状态 ;
-            要彻底解决 , 需与持久化层协调 , 用一个事务把这批删除包起来 ,
-            那属后续待定之项 .
+        二 , **扫到什么程度** —— 目前是一次全量扫描 .
     */
     /* 一致性 :
-        竞写 : **存在 , 且当前无人把守** :
-               备份期间 , 本次备份刚写下的 chunk 在表1 中还查不到 ,
-               此刻扫过去就会被误判成无头 , 连同刚写下的文件一并删掉 ;
-               那将产生"引用将建 , 文件却没了"的悬挂引用 .
-               原话 : "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证 ,
-                       不需要chunkBackUpWindow来保证 一致性" .
-               **这一道闸门必须由将来的门锁机制补上** ,
-               至少要保证"扫描无头 chunk"与"一次备份"互斥 ;
-               这一处不能靠乐观锁 , 因为两者改的不是同一行 .
-        原子性 : **不保证整批原子** :
-                 逐个删除 , 中途失败会留下删了一半的状态 .
-                 但因为次序是"先清引用 , 后删文件" ,
-                 失败时最多留下几个无人引用的 chunk 文件 ,
-                 绝不会留下"引用已登记 , 文件却不存在"的悬挂引用 .
+        竞写 : **原先最危险的那一条已坦平** :
+               备份写下的 chunk 与引用在同一次写入里 ,
+               而写者是串行的 , 故不存在"有字节无引用"的可观测窗口 .
+               原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
+                       我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
+        原子性 : **本接口应在一个事务内完成** :
+                 取存活基准 , 取库里事实 , 逐个删除 , 三步同生共死 .
+                 这比原设计强一档 —— 原设计只能做到"先清引用 , 后删文件" ,
+                 失败时留下几个无人引用的文件 ;
+                 现在失败即回滚 , 一行也不会删 .
     */
     public synchronized int cleanHeadlessChunk() {
         throw new UnsupportedOperationException("无头 chunk 清理实现待补");

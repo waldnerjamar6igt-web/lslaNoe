@@ -9,7 +9,7 @@ package com.lsla.lslanoe.Domain.repository.metainfo;
     原话 : "one repo's all version use one same chunkRepo , it's a design i made , is solve the chunk repetitive issue" .
     本接口只描述"如何找切点" , 不规定使用哪一种滚动哈希算法 , 具体算法由实现方另行决定 .
     它与 File 的切分机制同属一套 , 故同在 metainfo 包 .
-    它与 ChunkNaming 一样是**对外共享的契约** : 实现方由外部提供 , 故为 public .
+    它是**对外共享的契约** : 实现方由外部提供 , 故为 public .
 */
 /* 影射的数据 :
     无 . 本接口不规定实现方持有何种数据 .
@@ -36,7 +36,7 @@ package com.lsla.lslanoe.Domain.repository.metainfo;
         实现须自行跨多次调用维护滚动窗口 , 使窗口内容在缓冲区切换后不丢失 ;
         这是实现方的责任 , 本接口不提供保障 .
     四 , **它不触及任何共享数据** :
-        它是纯计算 , 不写 chunk 仓库 , 不碰数据库 ,
+        它是纯计算 , 不写 chunk 行 , 不碰数据库 ,
         故它的失败不会留下半成品 .
 */
 
