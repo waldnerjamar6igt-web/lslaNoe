@@ -369,6 +369,13 @@ public interface Mapper {
         二 , 全部文件的基本信息 ( 相对路径 , 大小 , 修改时间 , 权限 , 属主属组 ) ;
         三 , 每个文件的历史身份 ( fileId 与 intnlFileId ) ;
         四 , 每个文件的 chunk 哈希顺序表 .
+        **并据各 File 身上已暂存的引用 , 写入两张引用表** :
+        一 , 表1 ( chunkHash-versionId ) : 由各文件 chunkHashList 的并集去重得到 ;
+        二 , 表2 ( chunkHash-intnlFileId ) : 由各文件的 chunkHashList 与其 intnlFileId 逐对得到 .
+        两份数据都不在 Version 上另存副本 —— 它们就留在各 File 里 ,
+        故本方法只读 getFolderStructure() 与 getFiles() 即可写全 .
+        **重复交给数据库** : 同一对 ( chunkHash , 身份 ) 重复写入无副作用 ,
+        故上游不做内存去重 .
         **并终结该实例的内存生命** : 此后它不再被任何人持有 , 随即可以被回收 .
         原话 : "操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
         **本方法同时是"销毁 version"的落笔处** :

@@ -2,6 +2,7 @@ package com.lsla.lslanoe.Domain.repository.metainfo;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 
 /* 组件释意 :
@@ -111,7 +112,118 @@ public final class TargetTreeScanner {
     */
     public static ScanResult scan(Path targetRootPath, Long versionId, Long repoId)
             throws IOException {
-        throw new UnsupportedOperationException("目标树扫描实现待补");
+        if (targetRootPath == null) {
+            throw new IllegalArgumentException("targetRootPath 不能为 null");
+        }
+        if (!java.nio.file.Files.exists(targetRootPath)) {
+            throw new IOException("备份目标不存在: " + targetRootPath);
+        }
+
+        /* 单文件型 : 目标树退化成只有根 , 而根就是那个文件 —— 相对路径为空 . */
+        if (java.nio.file.Files.isRegularFile(targetRootPath)) {
+            File only = fileOf(targetRootPath, Path.of(""), versionId, repoId);
+            return new ScanResult(null, List.of(only));
+        }
+
+        /* 目录型 : 根节点的相对路径为空 ( 它代表目标根本身 ) , 其下逐层展开 . */
+        if (!java.nio.file.Files.isDirectory(targetRootPath)) {
+            throw new IOException("备份目标既不是文件也不是目录: " + targetRootPath);
+        }
+        java.util.List<File> files = new java.util.ArrayList<>();
+        FolderStructure root = folderOf(targetRootPath, Path.of(""), versionId, repoId, files);
+        return new ScanResult(root, List.copyOf(files));
+    }
+
+    /* 职责实现 :
+        装配一个目录节点 , 并递归展开它的子目录与直属文件 .
+    */
+    /* 接口释意 :
+        输入该目录的实际路径 , 它相对于备份目标根的相对路径 ,
+        本版本与所属 repo 的 id , 以及收集文件的出口 .
+    */
+    /* 接口职责 :
+        子项按名字排序后装入 , 使"同一个目标树扫两次得到相同的顺序" ——
+        顺序可复现 , 才谈得上把还原做得可比对 .
+        **符号链接跳过** : 不跟随 , 也不入清单 .
+    */
+    private static FolderStructure folderOf(Path dir, Path relativePath,
+            Long versionId, Long repoId, java.util.List<File> files) throws IOException {
+        java.util.List<FolderStructure> children = new java.util.ArrayList<>();
+        for (Path entry : sortedEntries(dir)) {
+            Path childRelative = relativePath.resolve(entry.getFileName().toString());
+            if (java.nio.file.Files.isDirectory(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                children.add(folderOf(entry, childRelative, versionId, repoId, files));
+            } else if (java.nio.file.Files.isRegularFile(entry, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                files.add(fileOf(entry, childRelative, versionId, repoId));
+            }
+            /* 其余类型 ( 符号链接 , 设备 , 管道 ) 一律跳过 . */
+        }
+        return new FolderStructure(relativePath, lastModifiedOf(dir), permissionsOf(dir),
+                ownerOf(dir), groupOf(dir), children);
+    }
+
+    /* 职责实现 :
+        装配一个文件节点 .
+    */
+    /* 接口释意 :
+        输入该文件的实际路径 , 它相对于备份目标根的相对路径 ,
+        本版本与所属 repo 的 id .
+    */
+    /* 接口职责 :
+        文件此时只持有原文件属性与身份 , 尚未切分 :
+        chunk 顺序表为空 , 内部身份为 null .
+        文件身份由 FileIdGenerator 依"当前时刻 + 相对路径"生成 , 无需向库取号 .
+    */
+    private static File fileOf(Path file, Path relativePath, Long versionId, Long repoId)
+            throws IOException {
+        long size = java.nio.file.Files.size(file);
+        return new File(relativePath, size, lastModifiedOf(file), permissionsOf(file),
+                ownerOf(file), groupOf(file), List.of(),
+                FileIdGenerator.generate(relativePath), versionId, repoId);
+    }
+
+    /* 职责实现 :
+        按名字排序列出一个目录的直属子项 .
+    */
+    private static java.util.List<Path> sortedEntries(Path dir) throws IOException {
+        java.util.List<Path> entries = new java.util.ArrayList<>();
+        try (java.util.stream.Stream<Path> stream = java.nio.file.Files.list(dir)) {
+            stream.forEach(entries::add);
+        }
+        entries.sort(java.util.Comparator.comparing(p -> p.getFileName().toString()));
+        return entries;
+    }
+
+    private static Instant lastModifiedOf(Path path) throws IOException {
+        return java.nio.file.Files.getLastModifiedTime(path).toInstant();
+    }
+
+    /* 原文件属性 : 不支持 POSIX 的系统上给出空集 , 还原时即跳过 . */
+    private static java.util.Set<java.nio.file.attribute.PosixFilePermission> permissionsOf(Path path) {
+        try {
+            return java.nio.file.Files.getPosixFilePermissions(path,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException | UnsupportedOperationException e) {
+            return java.util.Set.of();
+        }
+    }
+
+    private static String ownerOf(Path path) {
+        try {
+            return java.nio.file.Files.getOwner(path).getName();
+        } catch (IOException | UnsupportedOperationException e) {
+            return null;
+        }
+    }
+
+    private static String groupOf(Path path) {
+        try {
+            return java.nio.file.Files.readAttributes(path,
+                    java.nio.file.attribute.PosixFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS).group().getName();
+        } catch (IOException | UnsupportedOperationException e) {
+            return null;
+        }
     }
 
     /* 组件释意 :

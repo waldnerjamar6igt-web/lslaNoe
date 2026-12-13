@@ -5,6 +5,7 @@ import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.MapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;
+import com.lsla.lslanoe.Domain.repository.Version;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
@@ -68,6 +69,31 @@ class OperationLayerTest {
         assertEquals(target, repo.getTargetPath(), "targetPath 应由 init 填入");
         assertEquals(Repo.RepoType.DIRECTORY, repo.getRepoType(), "形态应由目标推得");
         assertNotNull(repo.getRepoId());
+    }
+
+    /* 职责实现 :
+        验证用例二 backUpRepo 的流程 : generateVersion → backUp → save , 全在事务之内 .
+    */
+    /* 接口职责 :
+        用户给定的流程 :
+            事务开启 → mapper.generateVersion(repoId) → version.backUp(chunkManager)
+            → mapper.save(version) → 事务结束 .
+        它只收 repoId , 不收 Repo 实例 —— 备份只需要 id 去定位库里的行 .
+        本用例钉住次序与事务边界 ; 备份的内在过程由 Version 的用例覆盖 .
+    */
+    @Test
+    void 备份repo的流程在事务内按序完成() throws Exception {
+        Path root = Files.createTempDirectory("backup-repo");
+        Files.writeString(root.resolve("a.txt"), "content");
+        RecordingMapper mapper = new RecordingMapper();
+        /* 备份会真的把 chunk 字节写出去 , 故这里需要一个接受写入的桩 . */
+        OperationLayer layer = new OperationLayer(mapper, new AcceptingChunkManager(), new NullLockManager());
+
+        mapper.targetForVersion = root;
+        Long versionId = layer.backUpRepo(7L);
+
+        assertEquals(List.of("withinTransaction", "generateVersion", "saveVersion"), mapper.calls);
+        assertEquals(MapperStub.VERSION_ID, versionId, "应返回本次备份出来的 versionId");
     }
 
     /* 职责实现 :
@@ -154,7 +180,8 @@ class OperationLayerTest {
                 new RecordingMapper(), new NullChunkManager(), new NullLockManager());
         Repo repo = new RecordingMapper().newRepo(Path.of("/tmp/target"));
 
-        assertThrows(UnsupportedOperationException.class, () -> layer.backUpRepo(repo));
+        /* 用例二已落地 , 故它不再属于"未实现的入口" ;
+           这里只验剩下三个仍然显式失败 . */
         assertThrows(UnsupportedOperationException.class,
                 () -> layer.restoreVersion(repo, 1L, Path.of("/tmp/out")));
         assertThrows(UnsupportedOperationException.class, () -> layer.removeVersion(repo, 1L));
@@ -165,6 +192,7 @@ class OperationLayerTest {
     private static final class RecordingMapper extends MapperStub {
         final List<String> calls = new ArrayList<>();
         final List<Repo> saved = new ArrayList<>();
+        final List<Version> savedVersions = new ArrayList<>();
 
         @Override
         public <T> T withinTransaction(java.util.function.Supplier<T> action) {
@@ -176,6 +204,25 @@ class OperationLayerTest {
         public Repo generateRepo() {
             calls.add("generateRepo");
             return super.generateRepo();
+        }
+
+        /* 让 generateVersion 交出的版本指向本用例的真实目标 ,
+           否则备份会去扫桩件的默认路径 . */
+        Path targetForVersion = null;
+
+        @Override
+        public Version generateVersion(Long repoId) {
+            calls.add("generateVersion");
+            if (targetForVersion != null) {
+                return newVersionFor(repoId, targetForVersion, MapperStub.VERSION_ID);
+            }
+            return super.generateVersion(repoId);
+        }
+
+        @Override
+        public void save(Version version) {
+            calls.add("saveVersion");
+            savedVersions.add(version);
         }
 
         @Override
@@ -190,6 +237,22 @@ class OperationLayerTest {
 
     /* 一个什么都不做的 ChunkManager 桩 . */
     private static final class NullChunkManager extends ChunkManagerStub {
+    }
+
+    /* 接受 chunk 写入的桩 : 备份流程会真的写 , 故不能一律拒绝 ;
+       重复写入按"先到者定内容"吞掉 , 正如数据库侧的 INSERT OR IGNORE . */
+    private static final class AcceptingChunkManager extends ChunkManagerStub {
+        private final java.util.Map<String, byte[]> stored = new java.util.HashMap<>();
+
+        @Override
+        public void writeChunk(Long repoId, String chunkHash, byte[] content) {
+            stored.putIfAbsent(chunkHash, content);
+        }
+
+        @Override
+        public byte[] readChunk(Long repoId, String chunkHash) {
+            return stored.get(chunkHash);
+        }
     }
 
     /* 一个什么都不做的门锁桩 . */

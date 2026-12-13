@@ -1,8 +1,6 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
-import com.lsla.lslanoe.Domain.repository.chunk.FileRef;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
 import com.lsla.lslanoe.Domain.repository.metainfo.TargetTreeScanner;
@@ -441,140 +439,83 @@ public class Version {
     }
 
     /* 职责实现 :
-        完成本版本的备份 , 并产出本次备份的汇总结果 .
+        完成本版本的备份 : 扫描目标 , 逐文件切分与入库 , 把本次备份的产出暂存在内存 .
     */
     /* 接口释意 :
-        输入本次备份所需的 chunkManager , 与身份识别缓存快照 ;
-        输出本次备份的汇总结果 .
+        输入 chunkManager —— 只此一个参数 .
+        **不再收身份快照** : 本阶段不做内存去重 ,
+        chunk 的字节由各 File 直接新增进库 , 去重交给数据库 ;
+        跨版本的文件身份识别 ( 原按快照投票 ) 本阶段也不做 ,
+        每个文件先以自身 fileId 作为内部身份 .
     */
     /* 接口职责 :
-        本接口完成"一个版本从无到有"的全过程 , 它是备份的关键动作 .
-        它把此前分散在 Version 之上的编排收纳进来 , 使"备份"这一动作
-        在调用者看来是**一个 Version 完成它自己的备份** , 而非调用者代它编排若干步骤 ;
-        扫描与填充都收在这一个动作之内 , 外部无须知道中间有哪几步 .
-
-        **本接口不写元信息 , 但会写 chunk 行** :
-        它扫描目标树 , 令各 File 完成切分与投票 ,
-        并经由 chunkManager 把新 chunk 的**字节与引用**落库 .
-        本版本备份产生的元信息 ( 文件夹结构 , 全部文件的基本信息 ,
-        文件的历史身份 , chunk 哈希顺序表 ) 的**持久化 ,
-        由 Mapper.save(version) 完成** .
-        原话 : ".initBackUp()不做数据库的写入 , 将Version备份产生的数据
-                (folderStruction , 所有files的基本信息 , 历史身份 , chunkHashOrderList)
-                的持久化到数据库 由 unLoadVersion 实现" .
-        **chunk 字节与引用不经本类直接落库** :
-        它经参数传入的 chunkManager 交出去 , 其实现落在持久化层 ;
-        本类因此不必认识数据库 , 只需认识端口 .
-
-        其内部包含三部分 :
-        一 , **扫描** : 经由静态工具 TargetTreeScanner 遍历目标树 ,
-            产出本版本的文件夹结构与全部 File ,
-            再由本类的 fill 把它们收进本版本 .
-            此时的 File 均未完成切分 : 它们已持有相对路径与文件身份 ,
-            但没有 chunk 哈希顺序表 , 也没有内部身份 .
-            **两种目标形态在这里就已分开 , 无需额外参数** :
-            目标为目录时 , 文件夹结构非 null ;
-            目标为单个文件时 , 目标树退化成只有根 , 文件夹结构为 null ,
-            且文件列表恰好一个、其相对路径为空 .
-            **各文件的源路径一律是 备份目标根.resolve(相对路径)** :
-            目录型得到 目标根/x/y.txt ;
-            单文件型得到 目标根本身 ( 因为空路径 resolve 回它自己 ) .
-            故本接口不需要为形态之分另设参数 , 也不需要从外部得知 RepoType .
-        二 , **向各 File 转交备份所需的资源** :
-            本接口收到的 chunkManager , 与身份识别缓存快照 ,
-            原封不动地向下传给各 File 的 initBackUp() ;
-            另由本类在本次备份之内建立一个去重集合 , 一并传下 .
-            它们供各 File 写入新 chunk , 原子去重 , 与身份识别投票 ,
-            并在各自完成前登记引用 .
-            原话 : "version的 initBackUp接口, 直接需要 chunkFileSys作为 参数 ,
-                    直接把 chunkFileSys这个子组件的引用传进去 , 让version可以对其进行调用" ;
-                   "在 file.initBackUp() 的实现中 提供多线程新增写入安全的 chunk新增去重机制" .
-            **身份快照必须是在备份开始前定格的** :
-            它反映的是本次备份开始之前的身份分布 ,
-            若在备份中途才定格 , 刚登记的身份会影响后续文件的投票 ,
-            投票结果将随线程调度而变 .
-            原话 : "在整个Version初始化备份过程中,缓存必须是基于上一次Version的 ,
-                    直到本次备份结束后才统一由Version层更新缓存" .
-        三 , **逐文件备份** : 多线程地调用各 File 的 initBackUp() , 使每个文件各自完成
-                切分 , 投票 , chunk 落库与身份识别 .
-                文件之间可以并行 , 因为单个文件内部的切分必然是串行的 ;
-                而并行之所以安全 , 是因为各 File 在此期间**只读**那份身份快照 , 不改写它 ,
-                且各 File 就"谁写这块 chunk"的争夺被去重集合原子地裁决 ,
-                不依赖线程调度 .
-                投票所依据的始终是上一次备份留下的身份分布 , 结果不受线程调度影响 .
-        **扫描与填充都不对外界暴露** :
-        外部只需调用本接口这一个动作 , 便完成从扫描到入库的全过程 ,
-        无须知道中间有哪几步 .
-        原话 : "version的fill 和 scan 接口都不需要对外界暴露 ,
-                其本质上就是工具静态函数 ,
-                甚至需要fill 这个函数 , 我认为 直接 version.backUp() 即可" .
-        **本接口不改写 identity 缓存** :
-        它只读取调用方递进来的那份不可变快照 ;
-        备份期间身份分布必须定格 , 而那份定格由编排方在开始前取一次快照来保证 .
-        本对象既不持有缓存 , 也不提供取快照或刷新的接口 ——
-        那是一致性与竞写问题 , 不是业务对象的职责 .
-        **本接口会写 chunk 行** : 备份过程中新出现的 chunk ,
-        由各 File 经 chunkManager 写入本 Repo 的 chunk 行 .
-        **字节与引用落在同一个事务里** :
-        事务由调用方划定 ( Mapper.withinTransaction ) ,
-        故不存在"字节已落而引用未落"的可观测中间态 ;
-        原先文件系统时代那条"先落文件 , 后落引用"的次序 ,
-        现在只是同一事务内的书写顺序 , 失败即整体回滚 .
-        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
-                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
-        **chunk 行由各 File 经 chunkManager 交出去** ;
-        本接口不直接触碰数据库 , 那是持久化层的事 .
-        汇总结果含三部分 :
-        一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 ;
-        二 , 本版本全部文件的 chunk 哈希顺序表**去重**后的集合 ;
-        三 , 本版本的 versionId .
-        去重后的集合供登记"这些 chunk 属于本版本"时使用 ;
-        若不先去重 , 同一个 chunk 被本版本的多个文件共用时会重复登记 .
-        **本接口除这两个组件外不再收任何参数** :
-        备份目标根路径 ( targetPath ) 由本版本自己持有 ,
-        它在版本创建时即随其一同落库 ,
-        因为一个版本备份的是哪棵树 , 自其诞生起就是确定的事实 .
-        依据 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
-                同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分 ,
-                所以 version.initBackUp() 这个接口 不需要传入参数" .
-        **它不需要任何状态检查** :
-        备份的对象永远是一个刚刚建出来的新版本 ,
-        不存在"对某个已完成的历史版本再备份一次"这种路径 ,
-        故无须一个"是否允许写入"的状态位去挡它 .
-        原话 : "Version也不需要 isWritable这个状态了" .
-        **备份失败 , 这个版本便不存在** :
-        建记录 , 写引用 , 写元信息 , 全在一个事务之内 ;
-        失败则整体回滚 , 库里不会留下半个版本 .
-        原话 : "只要Version存在于数据库中 , 那么其一定是完整的 ,
-                不可能出现幽灵Version , 到时候 会让 事务来实现这个 ,
-                只要备份失败那么直接回滚 , 不需要留下幽灵Version" .
-        **目标路径不可达时 , 本接口抛出 BackupPathUnreachableException** ,
-        以中断本次备份 , 交由上层统一处置 .
+        本接口完成"一个版本从无到有"的全过程 , 分三件 , 且只做这三件 :
+            一 , **扫描** : 经 TargetTreeScanner 遍历 targetPath ,
+                产出本版本的 FolderStructure 与全部 File
+                ( 目录型 : 结构非 null ; 单文件型 : 结构为 null , 文件恰好一个 ) ;
+            二 , **逐文件备份** : 对每个 File 调 initBackUp(source , chunkManager) ,
+                源路径一律是 备份目标根.resolve(该文件的相对路径) ;
+                各 File 在此过程中**直接把 chunk 字节新增进库**
+                ( 不去重 , 由数据库的"先到者定内容"裁决 ) ,
+                并把自己的 chunkHashList 与内部身份填进自身 ;
+            三 , **内存暂存本次备份的引用** :
+                本阶段暂存的, 就是各 File 身上已经定下的两样东西 ——
+                    chunkHash-versionId      ( 该版本用到了哪些 chunk = 各文件 chunkHashList 的并集 )
+                    chunkHash-intnlFileId    ( 每个 chunk 归属哪个内部文件身份 = 各文件的 intnlFileId )
+                它们留在 File 里 , 不在本类另设一份平行副本 ;
+                真正的落库由 Mapper.save(version) 依 getFiles() 读出后写入 .
+        **本接口不写元信息** : 它只造出内存里那份全貌 ;
+        版本的元信息 , 以及上面那两张引用表的落库 , 归 Mapper.save(version) .
+        **本接口写 chunk 字节** , 但那是经 chunkManager 交出去的 ——
+        本类不碰数据库 , 也不碰 chunk 的存放形态 .
+        **两种目标形态在这里不分叉** :
+        targetPath.resolve("") 就是 targetPath 自己 ,
+        故目录型与单文件型共用同一条取源路径的算法 .
+        **失败即整体作废** : 本接口在事务之内被调用 ,
+        抛错由调用方的事务回滚 , 库里不会留下半个版本 ;
+        目标路径不可达时由扫描抛出 IOException / BackupPathUnreachableException .
     */
-    public BackUpSummary backUp(ChunkCacheSnapshot snapshot,
-            ChunkManager chunkManager) throws java.io.IOException {
-        throw new UnsupportedOperationException("版本备份实现待补");
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+               chunk 字节由各 File 直接新增 , 同一块可能被多个文件同时写 ;
+               这不成问题 —— 同一 chunkHash 对应的内容必然相同 ,
+               数据库侧"先到者定内容"即可 .
+        原子性 : 本接口自身不保证原子 ; 它运行在调用方划定的事务之内 ,
+                 由事务给出"全成或全不成" .
+    */
+    public void backUp(ChunkManager chunkManager) throws java.io.IOException {
+        Objects.requireNonNull(chunkManager, "chunkManager");
+        java.nio.file.Path targetRoot = requireInitializedTarget();
+
+        /* 一 , 扫描 : 产出本版本的全貌 . */
+        TargetTreeScanner.ScanResult scanned = scanTargetTree(targetRoot, versionId, repoId);
+        fill(scanned.folderStructure(), scanned.files());
+
+        /* 二 , 逐文件备份 : 切分 , 把 chunk 字节新增进库 , 定下内部身份 .
+           本阶段单线程顺序执行 —— 并发不在本阶段的要求之内 . */
+        for (File file : files) {
+            java.nio.file.Path source = targetRoot.resolve(file.getRelativePath());
+            file.initBackUp(source, chunkManager);
+        }
     }
 
-    /* 组件释意 :
-        一次备份的汇总结果 .
+    /* 职责实现 :
+        取得备份目标根 , 未初始化即报错 .
     */
-    /* 影射的数据 :
-        一 , 本版本全部文件各自用到的 chunk 哈希顺序表 , 与其内部身份 .
-        二 , 本版本全部文件的 chunk 哈希顺序表去重后的集合 .
-        三 , 本版本的 versionId .
+    /* 接口释意 :
+        无输入 , 输出本版本的备份目标根路径 .
     */
-    /* 拥有的状态 :
-        无 . 不可变值对象 .
+    /* 接口职责 :
+        targetPath 由 Mapper.generateVersion 在造出本实例时写入 ,
+        故它一定存在 ; 这里只是把"不存在"这一种坏状态明确报出来 ,
+        免得拿一个 null 去 resolve 而抛 NPE .
     */
-    /* 职责和边界 :
-        1. 只承载一次备份的产出 , 供调用方转交持久化层统一落库 .
-        2. 边界 : 不触碰数据库与内存缓存 . 它只是数据的搬运 ,
-           真正改写缓存的动作由 Repo 完成 .
-    */
-    public record BackUpSummary(List<FileRef> fileRefs, List<String> chunkHashList, Long versionId) {
+    private java.nio.file.Path requireInitializedTarget() {
+        if (targetPath == null) {
+            throw new IllegalStateException("version 缺少备份目标根: version " + versionId);
+        }
+        return targetPath;
     }
-
 
     /* 职责实现 :
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)

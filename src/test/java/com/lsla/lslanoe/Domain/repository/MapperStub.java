@@ -21,10 +21,10 @@ import java.util.List;
 public abstract class MapperStub implements Mapper {
 
     /* 桩件使用的 repoId . */
-    static final Long REPO_ID = 1L;
+    public static final Long REPO_ID = 1L;
 
     /* 桩件使用的版本 id . */
-    static final Long VERSION_ID = 100L;
+    public static final Long VERSION_ID = 100L;
 
     /* 桩件使用的目标路径 . */
     static final Path TARGET_PATH = Path.of("/tmp/target");
@@ -95,6 +95,12 @@ public abstract class MapperStub implements Mapper {
     public Repo newRepo(Path targetPath) {
         return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
                 List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
+    }
+
+    /* 经由 Mapper 装配出一个指向真实目标的空壳 Version ,
+       供 backup 用例跑真实的扫描与切分 . */
+    public Version newVersionFor(Long repoId, Path targetPath, Long versionId) {
+        return Mapper.newVersion(repoId, versionId, Instant.now(), targetPath);
     }
 
     /* 经由 Mapper 装配出一个空壳 Version . */

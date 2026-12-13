@@ -2,6 +2,7 @@ package com.lsla.lslanoe.Domain.OperationLayer;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
+import com.lsla.lslanoe.Domain.repository.Version;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
 import java.nio.file.Path;
@@ -158,50 +159,54 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
-        为一个 repo 备份出一个新版本 .
+        **用例二 : 为一个 repo 备份出一个新版本** .
     */
     /* 接口释意 :
-        输入该 repo 的引用 ; 输出本次备份出来的 versionId .
-        **输入的是 Repo 的引用而非 repoId** : Repo 的实例表归 RepoManageEngine 管 ,
-        本层不建自己的登记表 , 也不缓存实例 .
+        输入 repoId ; 输出本次备份出来的 versionId .
     */
     /* 接口职责 :
-        这是"新建一份备份"这条流程的**唯一**入口 .
-        它要按下面的次序 , 把四件本来分散的事串起来
-        ( 下列次序只是契约 , 本轮不实现 ) :
-            一 , **取锁** : 独占该 repo , 直到还锁 ;
-            二 , **取身份快照** : 经 ChunkManager.listAllFileRefs(repoId) 取一次 ,
-                包成 ChunkCacheSnapshot ——
-                **必须在备份开始前定格** , 否则刚登记的身份会影响后续文件的投票 ;
-            三 , **建版本** : 经 Mapper.generateVersion(repoId) 得到 Version 实例 ;
-            四 , **开事务** : Mapper.withinTransaction 之内 ,
-                调 version.backUp(snapshot, chunkManager) ,
-                把本次备份的 chunk 字节与引用落库 ,
-                再 mapper.save(version) 把元信息落库 ;
-            五 , **提交后还锁** .
-        **本流程必须把两个"出口"合到一处** :
-        Version 只认识 ChunkManager 与身份快照 , 不认识 Mapper ;
-        故 ChunkManager 的引用由本层递进去 ——
-        它本身就是 ChunkRefWriter ,
-        这是"业务对象不认识持久化"与"引用终归要落库"之间那道缝的补法 .
-        **路径不可达时** : version.backUp 抛 BackupPathUnreachableException ,
-        事务回滚 , 锁照还 ; 随后是否立即做一次状态维护 ,
-        归上层异常处理器决定 , 不归本层 .
-        原话 : "repo承诺的还原和备份version的 接口实现 应该是 调用 versionEngine加载version ,
-                versionEngine的 loadVersion(Long versionId) 会返回 Version实例 ,
-                然后 repo调用Version提供的 备份.initBackUp() 和 还原 restoreTo() 实现的" .
+        这是一个**已落地**的用例 , 流程是定死的三步 , 且全在一个事务之内 :
+            一 , 开事务 ;
+            二 , **mapper.generateVersion(repoId)** —— 建一条版本记录 , 得到 Version 实例 ;
+            三 , **version.backUp(chunkManager)** ——
+                版本扫描自己的 targetPath , 产出 folderStructure 与全部 file ;
+                各 file 在 initBackUp 内经 chunkManager **直接新增 chunk 字节**
+                ( 不做内存去重 , 去重交给数据库 ) ;
+                同时把本次备份产生的 chunkHash-versionId 与 chunkHash-intnlFileId
+                暂存在内存里 ( 就留在各 File 身上 ) ;
+            四 , **mapper.save(version)** —— 把版本产生的新数据新增写入数据库 ,
+                含版本的元信息 , 以及上面那两张引用表 ;
+            五 , 事务结束 .
+        **次序不可颠倒** :
+        backUp 必须在 save 之前 —— 否则会先落一个没有内容的版本 ;
+        save 必须在事务之内 —— 它把"已经在库里"的 chunk 字节与版本的元信息收束成一份完整版本 .
+        **它只收 repoId , 不收 Repo 实例** :
+        备份不需要 repo 的内存投影 , 只需要它的 id 去定位库里的行 ;
+        targetPath 由 generateVersion 从库里查出并写进 Version .
+        本阶段不处理竞写与锁 .
     */
     /* 一致性 :
-        竞写 : **存在 , 且由本层裁决** :
-               用户触发与自动备份可能同时进来 , 二者抢同一把门锁 .
-               取锁走排队还是让路 , 由调用方选定的入口决定 .
-        原子性 : **一次备份是一整个事务** :
-                 建版本 , 写 chunk 字节与引用 , 写元信息 , 全在 withinTransaction 之内 .
-                 提交 , 库里便是一个完整的版本 ; 回滚 , 库里便不曾有过它 .
-                 锁与事务的次序见类注释 ( 先锁 , 后事务 , 提交后才还锁 ) .
+        竞写 : 本阶段不处理 .
+        原子性 : **三步同处一个事务** ;
+                 中途失败即整体回滚 , 库里不会留下半个版本 ,
+                 也不会留下一个只有字节没有引用的 chunk 集合 .
     */
-    public Long backUpRepo(Repo repo) {
-        throw new UnsupportedOperationException("备份流程编排待补");
+    public Long backUpRepo(Long repoId) throws SQLException, java.io.IOException {
+        try {
+            return mapper.withinTransaction(() -> {
+                Version version = mapper.generateVersion(repoId);
+                try {
+                    version.backUp(chunkManager);
+                } catch (java.io.IOException e) {
+                    /* 事务体不得抛受检异常 ; 包一层带出去 , 由外层还原 . */
+                    throw new java.io.UncheckedIOException(e);
+                }
+                mapper.save(version);
+                return version.getVersionId();
+            });
+        } catch (java.io.UncheckedIOException wrapped) {
+            throw wrapped.getCause();
+        }
     }
 
     /* 职责实现 :

@@ -1,7 +1,6 @@
 package com.lsla.lslanoe.Domain.repository.metainfo;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
+import com.lsla.lslanoe.Domain.repository.chunk.ChunkHashes;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
 import java.io.IOException;
@@ -337,7 +336,10 @@ public class File {
     public static List<String> cutIntoChunks(Path filePath,
             ChunkBoundaryDetector boundaryDetector, ChunkConsumer consumer)
             throws java.io.IOException {
-        throw new UnsupportedOperationException("切分实现待补");
+        /* 简化形态 : 用默认块长区间走主干 . */
+        return forEachChunk(filePath, boundaryDetector,
+                DEFAULT_MIN_CHUNK_SIZE, DEFAULT_MAX_CHUNK_SIZE, DEFAULT_TARGET_CHUNK_SIZE,
+                consumer);
     }
 
     /* 职责实现 :
@@ -361,7 +363,60 @@ public class File {
     public static List<String> forEachChunk(Path filePath,
             ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
             int targetChunkSize, ChunkConsumer consumer) throws java.io.IOException {
-        throw new UnsupportedOperationException("流式切分实现待补");
+        Objects.requireNonNull(filePath, "filePath");
+        Objects.requireNonNull(boundaryDetector, "boundaryDetector");
+        Objects.requireNonNull(consumer, "consumer");
+        if (minChunkSize <= 0 || maxChunkSize < minChunkSize) {
+            throw new IllegalArgumentException(
+                    "非法块长区间: min=" + minChunkSize + " max=" + maxChunkSize);
+        }
+
+        List<String> hashList = new ArrayList<>();
+        /* 一块的字节不跨出窗口 : 窗口容量就是最大块长 . */
+        byte[] window = new byte[maxChunkSize];
+        int held = 0;
+        boolean eof = false;
+
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(filePath)) {
+            while (true) {
+                /* 尽量把窗口填满 ( 或填到文件结束 ) . */
+                while (!eof && held < window.length) {
+                    int read = in.read(window, held, window.length - held);
+                    if (read < 0) {
+                        eof = true;
+                    } else {
+                        held += read;
+                    }
+                }
+                if (held == 0) {
+                    break;
+                }
+
+                /* 本块的起点已定 , 故检测器从这里重新起算 ——
+                   切点只依赖本块内的内容 , 不受上一块影响 . */
+                boundaryDetector.reset();
+                int cut = boundaryDetector.nextBoundary(window, Math.min(minChunkSize, held), held);
+
+                int end;
+                if (cut > 0 && cut <= held) {
+                    end = cut;                 /* 内容给出的切点 */
+                } else if (eof) {
+                    end = held;                /* 文件末尾 : 剩下的全算一块 */
+                } else {
+                    end = held;                /* 窗口已满 ( == maxChunkSize ) : 强切 */
+                }
+
+                byte[] content = java.util.Arrays.copyOfRange(window, 0, end);
+                String chunkHash = ChunkHashes.sha256(content);
+                hashList.add(chunkHash);
+                consumer.accept(chunkHash, content);
+
+                /* 把剩下的字节左移 , 成为下一块的起点前的内容 . */
+                System.arraycopy(window, end, window, 0, held - end);
+                held -= end;
+            }
+        }
+        return hashList;
     }
 
     /* 职责实现 :
@@ -426,7 +481,7 @@ public class File {
            接收方自行决定这批字节如何处置 .
     */
     @FunctionalInterface
-    interface ChunkConsumer {
+    public interface ChunkConsumer {
         /* 职责实现 :
             接收一个切好的块 .
         */
@@ -530,12 +585,33 @@ public class File {
         **它们只是本次备份期间的临时借用** :
         本类不持有其中任何部件 , 备份一结束 , 它们便不再与本文件有关 .
     */
-    public void initBackUp(Path sourceFilePath,
-            ChunkManager chunkManager,
-            ChunkCacheSnapshot snapshot,
-            java.util.Set<String> claimedHashes)
+    public void initBackUp(Path sourceFilePath, ChunkManager chunkManager)
             throws java.io.IOException {
-        throw new UnsupportedOperationException("文件备份初始化实现待补");
+        Objects.requireNonNull(sourceFilePath, "sourceFilePath");
+        Objects.requireNonNull(chunkManager, "chunkManager");
+
+        /* 一 , 切分 , 并把每一块的字节**直接新增进库** .
+           本阶段不做内存去重 : 同一块被多个文件或多次切出时 ,
+           照样交给数据库 , 由它"先到者定内容"裁决 . */
+        List<String> hashes = forEachChunk(sourceFilePath,
+                new RollingHashBoundaryDetector(DEFAULT_TARGET_CHUNK_SIZE),
+                DEFAULT_MIN_CHUNK_SIZE, DEFAULT_MAX_CHUNK_SIZE, DEFAULT_TARGET_CHUNK_SIZE,
+                (chunkHash, content) -> {
+                    try {
+                        chunkManager.writeChunk(repoId, chunkHash, content);
+                    } catch (java.sql.SQLException e) {
+                        throw new java.io.IOException("chunk 写入失败: " + chunkHash, e);
+                    }
+                });
+
+        /* 二 , 把本次切分的 chunk 顺序表填进本文件 —— 这是本版本要暂存的引用的一半 . */
+        this.chunkHashList.clear();
+        this.chunkHashList.addAll(hashes);
+
+        /* 三 , 定下内部身份 . 本阶段不做跨版本的身份识别 ( 原按快照投票 ) ,
+           故本文件以自身 fileId 作为内部身份 ; 重复的 chunkHash-intnlFileId 
+           交由数据库去重 —— 这正是"先到者定身份" . */
+        asFileIntnlFile();
     }
 
     /* 职责实现 :
