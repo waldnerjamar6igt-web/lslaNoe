@@ -54,8 +54,10 @@ import java.util.Set;
     **它同时是 chunk 的储存与引用表的操作入口** :
     chunk 的字节 ( chunkHash 及其内容 ) 与两张引用表
     ( 表1 chunkHash-versionId , 表2 chunkHash-intnlFileId ) 都以 repoId 分区 ,
-    本组件以 repoId 为参数对它们读写 ;
-    内存中的身份镜像则归 Repo 自身持有 .
+    本组件以 repoId 为参数对它们读写 .
+    **chunk 身份缓存不归任何业务对象** :
+    需要它时由编排方取一份不可变快照 , 交给 Version ;
+    Repo 与 Version 都不持有它 , 也不提供取快照或刷新的接口 .
     **本组件实现 ChunkStore** :
     故它本身就是一个 chunk 的储存与登记出口 ,
     备份期间可直接把它交给 Version.backUp , 无须另作转接 ;
@@ -167,7 +169,7 @@ public interface Mapper extends ChunkStore {
     */
     /* 接口释意 :
         输入 Repo 装配所需的全部数据 : 身份 , 目标 ,
-        创建时刻 , 名下版本 id 列表 , 路径可达状态 , chunk 身份镜像 , 以及持久化通道 .
+        创建时刻 , 名下版本 id 列表 , 路径可达状态 , 以及持久化通道 .
     */
     /* 接口职责 :
         **这是 Repo 的唯一实例化入口** .
@@ -176,6 +178,9 @@ public interface Mapper extends ChunkStore {
         造它的人必须先持有一个 Mapper , 这便把"谁有权创建 Repo"这件事收敛到一处 .
         本方法不读库 , 不写库 , 只做装配 ;
         真正的读写由本组件的实例方法完成 .
+        **它不接收 chunk 身份镜像** :
+        那份镜像不是 Repo 的影射数据 , 而是备份的输入 ;
+        备份开始前由编排方取一份快照即可 .
         原话 : "repo和version都必须通过mapper组件来实例化" .
     */
     /* 一致性 :
@@ -185,10 +190,8 @@ public interface Mapper extends ChunkStore {
         原子性 : 不涉及 .
     */
     static Repo newRepo(Long repoId, Path targetPath, Instant generateTime,
-            List<Long> versionIds, RepoStatusState status,
-            Map<String, Set<Long>> chunkMirror, Mapper mapper) {
-        return new Repo(repoId, targetPath, generateTime, versionIds, status,
-                chunkMirror, mapper);
+            List<Long> versionIds, RepoStatusState status, Mapper mapper) {
+        return new Repo(repoId, targetPath, generateTime, versionIds, status, mapper);
     }
 
     /* 职责实现 :
@@ -239,7 +242,7 @@ public interface Mapper extends ChunkStore {
     /* 接口职责 :
         这是 Repo 实例的**唯一产出入口** ;
         Repo 的构造器是包级私有的 , 故外部无从绕过本方法自行造出一个 Repo .
-        实例一经造出 , 其全部协作对象 ( 状态 , 版本 id 列表 , chunk 身份镜像 ) 已然定下 ,
+        实例一经造出 , 其全部协作对象 ( 状态 , 版本 id 列表 ) 已然定下 ,
         此后不再变动 .
         原话 : "在repo和version创建时候 , 先提供接口在数据库中创建对象(实际上就是分配Id和相应的存储结构)" .
     */
@@ -544,13 +547,14 @@ public interface Mapper extends ChunkStore {
         输入 repoId .
     */
     /* 接口职责 :
-        供 Repo 装载其 chunk 身份镜像时使用 ;
-        返回值即表2 的全量内容 , 内存镜像以它为准 .
+        供编排方在备份开始前取一份快照 :
+        那份快照是身份识别投票的稳定输入 , 而本方法给出它的全量内容 .
+        **它不服务于 Repo** : Repo 不持有 chunk 缓存 , 也不提供取快照或刷新的接口 .
     */
     /* 一致性 :
-        竞写 : 存在 . 装载之后 , 内存镜像与表2 之间存在一个短暂的不一致窗口 ;
-               该窗口靠"备份前必须先装载一次"来收窄 .
-        原子性 : 单次查询是原子的 , 但它与随后的内存装载不是 ;
+        竞写 : 存在 . 取回之后 , 那份内容与表2 之间便已有偏差 ;
+               要收窄它 , 只能靠"备份开始前取一次 , 之后不再读表"这条路 .
+        原子性 : 单次查询是原子的 , 但它与随后的使用不是 ;
                要严格一致 , 需把二者放进同一个事务 .
     */
     Map<String, Set<Long>> listAllFileRefs(Long repoId) throws SQLException;

@@ -130,8 +130,7 @@ abstract class MapperStub implements Mapper {
        测试也须走同一条路 . */
     Repo newRepo(Path targetPath) {
         return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
-                List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()),
-                Map.of(), this);
+                List.of(), new RepoStatusState(REPO_ID, false, 0L, Instant.now()), this);
     }
 
     /* 经由 Mapper 装配出一个空壳 Version . */

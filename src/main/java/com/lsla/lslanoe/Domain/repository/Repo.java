@@ -1,26 +1,21 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkCacheSnapshot;
-
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /* 组件释意 :
     Repo 是"一个被备份的目标"在内存中的**完整投影** .
     它把自己名下的一切都映射在内存里 : 身份 , 目标 , 名下的版本 ,
-    chunk 身份镜像 , 以及目标路径当前是否可达 .
+    以及目标路径当前是否可达 .
     它是核心业务对象 : 业务语义落在它身上 , 而不是落在它依赖的组件身上 .
 
     **它的实例只由 Mapper 产出** :
     Mapper 是本包的装配点 —— id 的分配 , 存储结构的建立 ,
-    chunk 身份镜像的读取 , 状态行的读取 , 全在 Mapper 内部完成 ,
+    状态行的读取 , 全在 Mapper 内部完成 ,
     然后连同已装配好的协作对象一起 , 交给本类的构造器 .
     本类的构造器是包级私有的 , 故包外无从绕过 Mapper 造出一个 Repo .
     原话 : "repo不可在内部管理其他对象的生命周期 ,
@@ -53,20 +48,16 @@ import java.util.concurrent.locks.ReentrantLock;
         原话 : "其真实影射的数据几乎是空壳 , 影射的数据 是 各个版本的引用 versionId ,
                 和 repoId , targetPath , generateTime" .
 
-    三 , **chunk 身份的内存镜像**
-        即 : chunk 哈希 -> 命中它的内部文件身份集合 .
-        它是表2 的内存投影 , 随备份与清理不断增减 ,
-        也是各 File 投票时命中与否的依据 .
-        **表1 不作镜像** : 表1 的权威查询走 listLiveChunkHashes , 足矣 .
-        **库里实际存在的 chunk 哈希集合亦不作镜像** :
-        它只记着"成功备份过的 chunk" , 失败备份留下的行它看不见 ;
-        故清无头 chunk 的判据改为直接列出库中的 chunk 行 .
-        原话 : "file历史身份快速识别缓存 ( chunkHash - intnlFileId ) ;
-                版本chunk引用表 ( versionId-chunkHash )" .
-
-    五 , **路径可达状态**
+    三 , **路径可达状态**
         即目标路径当前是通是断 . 它由本对象自己持有 ,
         但那把守它的锁同样在本对象手里 .
+
+    **本对象不影射 chunk 身份缓存** :
+    chunk 哈希与内部文件身份的对应关系 ( 表2 ) 属于 chunk 侧 ,
+    是备份动作的输入 , 而非本对象的影射数据 .
+    备份开始前由编排方取一份不可变快照 , 交给 Version , 与本对象无关 ;
+    本对象不提供"取快照" 或 "刷新缓存" 的接口 ——
+    那是一致性与竞写问题 , 不是业务对象的职责 .
 */
 /* 拥有的状态 :
     一 , **路径可达性** . 即目标路径当前是否已失效 .
@@ -128,13 +119,13 @@ import java.util.concurrent.locks.ReentrantLock;
         落库失败 , 内存里的状态原封不动 , 二者仍同源 ;
         若反过来 , 落库失败时内存已经被改了 ,
         就会出现"内存说路径异常 , 库里说路径正常"的分裂 , 那才是真正的脏 .
-    三 , **chunk 镜像与引用表的一致性** :
-        本对象持有表2 的内存镜像 ,
-        任何一次对表的写入 , 都必须**同时更新镜像** ;
-        二者若分属两处 , 就会出现"库已改而镜像未改"的窗口 .
-        这正是原设计里"把表与镜像收进同一个组件"的理由 ;
-        现改为 : **由本对象在同一段代码里依次做完** , 同样杜绝了那个窗口 .
-        原话 : "表的改动必须与内存缓存的刷新严格同步" .
+    三 , **它不管 chunk 缓存的一致性** :
+        本对象不持有 chunk 身份镜像 , 也不提供快照或刷新接口 .
+        "备份期间身份分布必须定格" 这件事 ,
+        由编排方在备份开始前取一次不可变快照来保证 ,
+        而不是由业务对象背在身上 .
+        原话 : "在整个Version初始化备份过程中,缓存必须是基于上一次Version的 ,
+                直到本次备份结束后才统一由Version层更新缓存" .
     四 , **扫描无头 chunk 的竞写 —— 当前无人把守** :
         备份期间 , 本次备份刚写下的 chunk 在表1 中还查不到 ,
         此刻扫过去 , 它们会被误判成无头 , 连同刚写下的文件一并删掉 ;
@@ -173,11 +164,6 @@ public class Repo {
 
     /* 本 Repo 的创建时刻 . 第一域查看 repo 具体信息要显示该字段 . */
     private final Instant generateTime;
-
-    /* chunk 哈希 -> 命中它的内部文件身份集合 . 表2 的内存镜像 ,
-       也是 File 投票时的命中依据 .
-       由 Mapper 在装配时以表2 的全量内容填入 , 此后由本对象维护 . */
-    private final Map<String, Set<Long>> chunkToIntnlFileIds = new ConcurrentHashMap<>();
 
     /* 守"状态与落库一致"这条不变量的锁 .
        它只管状态这一件事 ,
@@ -226,23 +212,23 @@ public class Repo {
     */
     /* 接口释意 :
         输入 repoId , 目标本体路径 , 创建时刻 ,
-        名下各 version 的 id 列表 , 路径可达状态 ,
-        表2 的全量内容 ( 即 chunk 身份镜像的初始值 ) , 以及持久化抽象层 .
+        名下各 version 的 id 列表 , 路径可达状态 , 以及持久化抽象层 .
     */
     /* 接口职责 :
         把本 Repo 的身份与目标固定下来 . 目标形态由目标路径的实际形态推得 ,
         因为一个路径要么是目录要么是文件 , 不存在第三种情形 .
         **构造器是包级私有的** : 本类的实例只经由 Mapper 产出 ,
         故包外代码无法自行造出一个 Repo .
-        **本构造器不做任何 IO** : 状态与 chunk 镜像都由 Mapper 读好之后递进来 ,
-        本对象只在内存中安放它们 .
-        理由 : 本对象不该在构造期间自行去驱动别的组件 .
+        **本构造器不做任何 IO , 也不收任何 chunk 侧的数据** :
+        状态由 Mapper 读好之后递进来 , 本对象只在内存中安放它 .
+        **本对象不是 chunk 缓存的持有者** :
+        chunk 身份快照是备份动作的输入 , 由备份的编排方在开始前取一次 ,
+        与本对象无关 .
         原话 : "repo不可在内部管理其他对象的生命周期 ,
                 其所有需要的组件的生命周期 在 其 被 mapper创建之初就决定好了" .
     */
     Repo(Long repoId, Path targetPath, Instant generateTime,
-            List<Long> versionIds, Mapper.RepoStatusState status,
-            Map<String, Set<Long>> chunkMirror, Mapper mapper) {
+            List<Long> versionIds, Mapper.RepoStatusState status, Mapper mapper) {
         this.repoId = Objects.requireNonNull(repoId, "repoId");
         this.targetPath = Objects.requireNonNull(targetPath, "targetPath");
         this.generateTime = Objects.requireNonNull(generateTime, "generateTime");
@@ -253,54 +239,6 @@ public class Repo {
         this.statusRevision = status.revision();
         this.lastCheckedAt = status.lastCheckedAt();
         this.repoType = java.nio.file.Files.isDirectory(targetPath) ? RepoType.DIRECTORY : RepoType.FILE;
-        if (chunkMirror != null) {
-            chunkMirror.forEach((hash, ids) -> this.chunkToIntnlFileIds.put(hash, ids));
-        }
-    }
-
-    /* 职责实现 :
-        取得本 Repo 的 chunk 身份快照 .
-    */
-    /* 接口释意 :
-        无输入 , 输出一份不可变的身份快照 .
-    */
-    /* 接口职责 :
-        供备份方取一份**只读**身份快照去投票 .
-        快照在构造时深拷贝本 Repo 的内存镜像 , 与之彻底断开 ;
-        故备份期间各 File 并发只读它 , 投票结果不受线程调度影响 .
-        原话 : "在整个Version初始化备份过程中,缓存必须是基于上一次Version的 ,
-                直到本次备份结束后才统一由Version层更新缓存" .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 快照与镜像之间可能有极短的不一致窗口 ;
-               但快照本身不可变 , 读到它之后便再无变化 .
-        原子性 : 单次查询是原子的 .
-    */
-    public ChunkCacheSnapshot identitySnapshot() {
-        return new ChunkCacheSnapshot(chunkToIntnlFileIds);
-    }
-
-    /* 职责实现 :
-        以表为准重建本 Repo 的 chunk 镜像 .
-    */
-    /* 接口释意 :
-        无输入 .
-    */
-    /* 接口职责 :
-        备份提交后 , 由调用方调一次 , 使内存镜像与表2 重新对齐 .
-        **它只重建表2 的镜像** : 表1 的权威查询走 listLiveChunkHashes , 不作镜像 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 重建期间可能有并发写入 .
-        原子性 : 单次查询是原子的 , 但它与随后的内存装载不是 ;
-               要严格一致 , 需把二者放进同一个事务 .
-    */
-    public void refreshChunkMirror() throws java.sql.SQLException {
-        Map<String, Set<Long>> allFileRefs = mapper.listAllFileRefs(repoId);
-        this.chunkToIntnlFileIds.clear();
-        if (allFileRefs != null) {
-            allFileRefs.forEach((hash, ids) -> this.chunkToIntnlFileIds.put(hash, ids));
-        }
     }
 
     /* 职责实现 :
