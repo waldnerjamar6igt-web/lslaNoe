@@ -357,6 +357,10 @@ public class Version {
     */
     /* 接口职责 :
         **它只服务于持久化层** : 落库时要把文件夹结构写进数据库 , 得先拿到它 .
+        **返回 null 是一个有意义的答案 , 不是缺失** :
+        它表示本版本备份的是一个**单个文件** , 而非一棵目录树 .
+        那时版本的全部数据就是 files 里那一个文件 , 其相对路径为空 .
+        还原与落库都靠这条判断分别处置两种形态 .
         **面向使用者的只读查询 , 目前不需要** :
         版本的具体信息该由谁呈现 , 是查询侧的职责 ,
         将来由 QueryEngine 承担 , 不由本类开一个对外的查询口 .
@@ -467,6 +471,14 @@ public class Version {
             再由本类的 fill 把它们收进本版本 .
             此时的 File 均未完成切分 : 它们已持有相对路径与文件身份 ,
             但没有 chunk 哈希顺序表 , 也没有内部身份 .
+            **两种目标形态在这里就已分开 , 无需额外参数** :
+            目标为目录时 , 文件夹结构非 null ;
+            目标为单个文件时 , 目标树退化成只有根 , 文件夹结构为 null ,
+            且文件列表恰好一个、其相对路径为空 .
+            **各文件的源路径一律是 备份目标根.resolve(相对路径)** :
+            目录型得到 目标根/x/y.txt ;
+            单文件型得到 目标根本身 ( 因为空路径 resolve 回它自己 ) .
+            故本接口不需要为形态之分另设参数 , 也不需要从外部得知 RepoType .
         二 , **向各 File 转交备份所需的资源** :
             本接口收到的 chunk 储存端口 , 与身份识别缓存快照 ,
             原封不动地向下传给各 File 的 initBackUp() ;
@@ -567,12 +579,22 @@ public class Version {
         实现Version承诺的 将Version整体还原到指定路径下 .(需要Repo调用和协助)
     */
     /* 接口释意 :
-        输入还原输出目录 , 以及 chunk 的储存端口 .
+        输入还原输出根目录 , 以及 chunk 的储存端口 .
+        **这个输出根由调用方算定** : 目录型 Repo 传 <指定位置>/<原目录名> ,
+        文件型 Repo 传 <指定位置>/<原文件名> ( 见 Repo.resolveOutputRoot ) .
+        本版本不知道 RepoType , 也不需知道 —— 形态信息全在自身元信息里 .
     */
     /* 接口职责 :
-        整体还原的编排 : 第一步输出本版本的文件夹结构 ;
-        第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的文件夹结构中定位 ;
-        第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
+        **两种形态共用同一个入口 , 由文件夹结构是否为 null 区分** :
+        一 , **目录型 ( folderStructure != null )** :
+            第一步输出本版本的文件夹结构 ( 根节点相对路径为空 , 即输出根本身 ) ;
+            第二步逐个输出本版本内的文件 , 文件依其相对路径在已输出的结构中定位 ;
+            第三步在全部文件写入完毕之后 , 恢复各文件夹的属性 .
+        二 , **单文件型 ( folderStructure == null )** :
+            本版本的全部数据就是那一个文件 , 而它就是还原根本身 ,
+            故直接写到输出根上 , 不建任何目录层 .
+            这正是备份时 TargetTreeScanner 对这一形态的产出的逆运算 :
+            那时文件列表恰好一个 , 其相对路径为空 .
         **chunk 储存端口由调用方传入** , 交给各 File ,
         由它们自行依 chunk 哈希顺序表读出内容并写出 .
         本版本自身不持有该端口 , 故须由调用方把它传进来 .
@@ -588,16 +610,24 @@ public class Version {
             throws java.io.IOException {
         Objects.requireNonNull(targetPath, "targetPath");
         Objects.requireNonNull(chunkStore, "chunkStore");
-        java.nio.file.Files.createDirectories(targetPath);
-        if (folderStructure != null) {
-            folderStructure.outPutFolderStructureTo(targetPath);
+        if (folderStructure == null) {
+            /* 单文件 repo : 本版本的全部数据就是这一个文件 , 而它就是还原根本身 ,
+               故写到输出根上即可 , 不建目录层 .
+               契约上文件列表恰好一个 ; 不满足即元信息本身就不成立 , 直接报错 ,
+               不当成"随便写哪一个" 或 "写全部" . */
+            if (files.size() != 1) {
+                throw new IllegalStateException(
+                        "单文件版本应恰好有一个文件 , 实际 " + files.size() + " 个: version " + versionId);
+            }
+            files.get(0).outPutFileToPath(targetPath, chunkStore);
+            return;
         }
+        java.nio.file.Files.createDirectories(targetPath);
+        folderStructure.outPutFolderStructureTo(targetPath);
         for (File file : files) {
             file.outPutFileToFolder(targetPath, chunkStore);
         }
-        if (folderStructure != null) {
-            folderStructure.outPutFolderMetaData(targetPath);
-        }
+        folderStructure.outPutFolderMetaData(targetPath);
     }
 
     /* 职责实现 :

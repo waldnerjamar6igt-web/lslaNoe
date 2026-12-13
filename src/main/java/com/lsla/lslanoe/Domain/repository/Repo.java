@@ -248,10 +248,18 @@ public class Repo {
         输入使用者指定的还原位置 .
     */
     /* 接口职责 :
-        **目录型 Repo 输出 <指定位置>/<原目录名>/ , 内含该目录树 ;
+        **目录型 Repo 输出 <指定位置>/<原目录名> , 内含该目录树 ;
         文件型 Repo 输出 <指定位置>/<原文件名> , 即该文件本身 .**
         这是本 Repo 自身形态 ( RepoType ) 的推论 ,
         故判定归本对象 , 而还原的实际动作归 Version .
+        **两种形态得到的是同一个东西 : "还原根"** ,
+        把它原封不动交给 Version.restoreTo 即可 :
+        目录型时 Version 会在它下面建目录树 ;
+        单文件型时 Version 直接把它本身写成那个文件 .
+        故调用方只需算一次输出根 , 不必自己分形态编排 .
+        **形态知识只在本对象这里** : Version 不知道 RepoType ,
+        它只依自身元信息 ( 文件夹结构是否为 null ) 反推 ,
+        二者在"还原根"这一点上交汇 , 故不需要额外参数 .
     */
     public Path resolveOutputRoot(Path path) {
         Path fileName = targetPath.getFileName();
