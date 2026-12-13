@@ -2,7 +2,6 @@ package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
-import java.util.Set;
 
 /* 组件释意 :
     ChunkManager 的测试桩基类 .
@@ -23,16 +22,6 @@ public abstract class ChunkManagerStub implements ChunkManager {
 
     @Override
     public byte[] readChunk(Long repoId, String chunkHash) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public void removeChunk(Long repoId, String chunkHash) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Set<String> listChunkHashes(Long repoId) {
         throw new UnsupportedOperationException();
     }
 

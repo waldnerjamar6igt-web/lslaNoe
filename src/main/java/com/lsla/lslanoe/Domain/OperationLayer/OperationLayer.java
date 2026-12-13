@@ -342,34 +342,34 @@ public class OperationLayer {
         **用例六 : 清理某个 repo 的无头 chunk** .
     */
     /* 接口释意 :
-        输入 repoId ; 输出本次清掉了多少个 chunk .
+        输入 repoId ; 输出本次剔掉了多少个无头 chunk .
     */
     /* 接口职责 :
-        三步 , 与其它用例同构 —— 加载 , 交给业务对象做 , 落库 :
+        三步 , 与其它用例同构 —— 装载 , 交给业务对象判断 , 交给持久化落库 :
             一 , `mapper.getRepoForCleanChunk(repoId)`
-                 交出附带表1 、表2 的 Repo ; 名字即声明了这次要付两张大表的内存 ;
-            二 , `repo.cleanHeadlessChunk(chunkManager)`
-                 比对表1 与 chunk 文件 , 删掉无头块的**字节行** ,
-                 并把要收回的**身份行**记成账 ;
-            三 , `mapper.save(repo)`
-                 落库普通的 repo 元数据 , 并兑现那笔账 —— 删掉表2 的对应行 .
-        **判定在 Repo , 落库在 Mapper , 字节在 ChunkManager** :
-        一行只有一个主人 ( 表1 / 表2 → Mapper ; 字节行 → ChunkManager ) ,
-        故"该删什么"由本层串起来 , 谁的行谁去删 .
-        **本层不加任何自己的判断** : 差集怎么算 , 哪些算无头 , 归 Repo .
+                 交出附带表1 与 chunk 仓库清单的 Repo ; 名字即声明了这次付多少内存 ;
+            二 , `repo.cleanHeadlessChunk()`
+                 纯内存比对 , 把无头哈希记进 Repo 自己的 headlessChunkHashList ;
+                 它**不接收任何协作者** , 也不删任何东西 ;
+            三 , `mapper.saveForCleanHeadLessChunk(repo)`
+                 把清单里的哈希从表2 与 chunk 仓库里剔掉 , 并让 Repo 销账 .
+        **判断在 Repo , 删除在 Mapper** :
+        本层不加任何自己的判断 , 差集怎么算归 Repo ;
+        也不碰任何字节 , 剔行归 Mapper 的持久化接口 .
+        原话 : "mapper 不可以 被 repo 和 version 持有 , 也不可以被临时注入 ."
     */
     /* 一致性 :
         竞写 : 本阶段不处理 .
         原子性 : 三步应同生共死 ; 本阶段不划事务 ,
-                 中途失败只会留下"字节删了 , 身份行还在"或"还留几个没人要的块" ——
-                 两者都只是残留 , 不会错删 , 下一次扫描会接着收 .
+                 中途失败只会留下"扫出来了但没剔" , 台账还在 Repo 上 ,
+                 下一次扫描会重来 —— 不会错删 .
     */
     public int cleanHeadlessChunk(Long repoId) throws SQLException {
         Objects.requireNonNull(repoId, "repoId");
 
-        Repo repo = mapper.getRepoForCleanChunk(repoId);   /* 连带装载表1 、表2 */
-        int cleaned = repo.cleanHeadlessChunk(chunkManager); /* 删字节行 , 记身份行的账 */
-        mapper.save(repo);                                  /* 落元数据 , 兑现身份行删除 */
+        Repo repo = mapper.getRepoForCleanChunk(repoId);      /* 装载表1 与仓库清单 */
+        int cleaned = repo.cleanHeadlessChunk();              /* 纯内存比对 , 记账 */
+        mapper.saveForCleanHeadLessChunk(repo);               /* 剔表2 与 chunk 行 , 销账 */
         return cleaned;
     }
 

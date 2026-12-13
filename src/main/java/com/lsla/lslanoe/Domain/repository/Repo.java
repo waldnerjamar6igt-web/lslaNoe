@@ -1,7 +1,5 @@
 package com.lsla.lslanoe.Domain.repository;
 
-import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
-
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -92,10 +90,13 @@ import java.util.concurrent.locks.ReentrantLock;
        本 Repo 不提供这三个入口 , 也不替别人管理别人的生命周期 .
        原话 : "首先repo 现在的职责 就是 进行 删除特定版本 , 还原特定版本 ,
                以及新产生备份都直接 交给 Version 自己处理" .
-    3. **本 Repo 不动 chunk 文件仓库** :
-       它的字节行与两张引用表 , 以及无头 chunk 的清理 , 全部归 ChunkManager ;
-       本 Repo 既不自实现 , 也不提供任何 chunk 增删接口 .
-       原先挂在本对象上的 cleanHeadlessChunk 已移走 ——
+    3. **本 Repo 只做无头 chunk 的判定 , 不动 chunk 文件仓库** :
+       chunk 字节的读写归 ChunkManager ;
+       两张引用表与 chunk 行的**增删**归 Mapper 的持久化接口 ;
+       本 Repo 只拿表1 与仓库清单比对 , 把无头哈希记进 headlessChunkHashList ,
+       交由 Mapper.saveForCleanHeadLessChunk 去剔 —— 它自己不删任何一个字节 .
+       原话 : "repo 本身 持有 一个 headlessChunkHashList , 平时 其 为 null ,
+               其他方法都忽视这个数据" .
        "这个仓库整体现在对不对" 是 chunk 侧的职责 , 不是某个 repo 投影的职责 .
        原话 : "之前的设计是直接利用计算机文件系统储存chunk文件 ,
                我希望能改变这一方案 , 直接利用 sqlite 数据库储存和维护chunk文件" .
@@ -129,9 +130,9 @@ import java.util.concurrent.locks.ReentrantLock;
         原话 : "在整个Version初始化备份过程中,缓存必须是基于上一次Version的 ,
                 直到本次备份结束后才统一由Version层更新缓存" .
     四 , **无头 chunk 的清理竞写已不归本对象** :
-        它随 cleanHeadlessChunk 一并移交 ChunkManager ;
-        chunk 字节与引用同在库里 , 事务覆盖得住 , 故那道最危险的闸门已坦平 .
-        本对象不再对"什么时候扫 chunk"有任何发言权 .
+        本对象只负责"扫出哪些是无头"这段纯内存比对 ;
+        真正的删除落在 Mapper 的持久化接口里 , 与引用表同在库中 , 事务覆盖得住 .
+        本对象不对"什么时候扫 chunk"有任何发言权 .
 */
 public class Repo {
 
@@ -206,17 +207,28 @@ public class Repo {
        按版本分开存 , 才看得出"删掉这一版之后它是不是就没人要了" . */
     private Map<Long, Set<String>> chunkRefByVersion;
 
-    /* 表2 : chunkHash-intnlFileId 文件历史身份识别表 .
-       与表1 同时装载 , 同时为 null .
-       清理时它只用来**判定哪些身份行真的存在** ——
-       只对存在的行发删除 , 不为不存在的行白跑一趟 . */
-    private Set<String> chunkIdentityHashes;
+    /* chunk 仓库里现存哪些 chunk —— "仓库里有哪些 chunk 文件"的清单 .
+       **与表1 同时装载 , 同时为 null** :
+       清理要的是两样对立的事实 , 一边是"谁还被引用着" ( 表1 ) ,
+       另一边是"实际存着哪些" ( 本清单 ) ; 两者相减 , 才得无头 .
+       **它不是字节 , 只是哈希清单** : 清理只靠哈希比对 , 不必读一个字节 .
+    */
+    private Set<String> chunkStoreHashes;
 
-    /* 本次清理判定为无头、待随 save(Repo) 一并删掉的身份行 .
-       **它不是业务状态 , 而是一笔待落库的账** :
-       本对象不能自己写数据库 , 故把"该删哪些"记下来 ,
-       由 Mapper.save(Repo) 落实 , 落库后即清空 ( 见 markChunkDeletionsPersisted ) . */
-    private final Set<String> chunkIdentitiesToDrop = new LinkedHashSet<>();
+    /* 本组件持有的**无头 chunk 哈希清单** .
+       **平时为 null** , 其它任何方法都忽视它 ——
+       它是专门为 cleanHeadlessChunk 这一个接口准备的容器 .
+       若干时刻 :
+         null            —— 从未清理过 ( 常态 ) ;
+         非 null 且为空   —— 清理过 , 一个无头也没有 ;
+         非 null 且非空   —— 本轮扫出的无头 , 等着 Mapper 把它从库里剔掉 .
+       **它为什么是状态而不是返回值** :
+       扫出无头之后 , 真正把它们从两张表与 chunk 仓库里剔掉的是 Mapper 的持久化接口 ——
+       本组件写不了库 , 于是只能把"扫到了什么"留在身上 , 交给那一步去兑现 .
+       原话 : "repo 本身 持有 一个 headlessChunkHashList<chunkHash> , 平时 其 为 null ,
+               其他方法都忽视这个数据 , 这个数据是专门给 cleanHeadlessChunk 这个接口 做的" .
+    */
+    private Set<String> headlessChunkHashList;
 
     /* 职责实现 :
         装配一个 Repo 投影 .
@@ -531,7 +543,7 @@ public class Repo {
         装载两张 chunk 引用表 , 供"清理无头 chunk"判定使用 .
     */
     /* 接口释意 :
-        输入表1 ( 按版本分组的 chunkHash 集合 ) 与表2 ( 现存的身份行哈希集合 ) .
+        输入表1 ( 按版本分组的 chunkHash 集合 ) 与 chunk 仓库的 chunkHash 清单 .
     */
     /* 接口职责 :
         **包级私有** : 它只由 Mapper 的装配路径 ( Mapper.newRepoForCleanChunk ) 调用 ,
@@ -544,104 +556,101 @@ public class Repo {
         原子性 : 单次赋值 .
     */
     void attachChunkRefTables(Map<Long, Set<String>> chunkRefByVersion,
-            Set<String> chunkIdentityHashes) {
+            Set<String> chunkStoreHashes) {
         this.chunkRefByVersion = chunkRefByVersion == null ? null : new LinkedHashMap<>(chunkRefByVersion);
-        this.chunkIdentityHashes = chunkIdentityHashes == null ? null : new LinkedHashSet<>(chunkIdentityHashes);
+        this.chunkStoreHashes = chunkStoreHashes == null ? null : new LinkedHashSet<>(chunkStoreHashes);
     }
 
     /* 职责实现 :
-        **用例六 : 清理本 repo 的无头 chunk** .
+        **用例六 : 扫出本 repo 的无头 chunk** , 记进 headlessChunkHashList .
     */
     /* 接口释意 :
-        输入 chunk 文件所在的抽象层 ; 输出本次判定为无头的块数 .
+        无输入 ; 输出本轮扫出多少个无头块 .
     */
     /* 接口职责 :
-        **扫描比对** : 表1 里的 chunkHash ( 有人要的 ) 对 chunk 文件里的 chunkHash ( 实际存着的 ) ,
-        **对不上的那些**就是无头 —— 逐个删掉 :
-        一 , chunk 文件本身 : 经 ChunkManager 删 ( 字节行归它 ) ;
-        二 , 表2 里的对应身份行 : 本对象**只记账 , 不落库** ——
-            表2 归 Mapper , 故由后一步的 mapper.save(repo) 落实 .
-        **它不知道为什么会有无头** : 通常是删版本留下的 ( 用例四有意不动 chunk ) ;
-        本方法只负责收 .
-        **它不删表1 的行** : 表1 是"谁还引用着"的权威 , 只读不写 .
+        **它只扫 , 不删** —— 这是它与上一版最大的不同 :
+        一 , **比对** : 表1 里的 chunkHash ( 有人要的 ) 对 chunk 仓库清单里的 chunkHash
+             ( 实际存着的 ) ; 前者没有而后者有的 , 就是无头 ;
+        二 , **记账** : 把扫出的这些哈希记进 headlessChunkHashList ;
+        三 , **交差** : 真正把它们从 表2 与 chunk 仓库里剔掉的是
+            Mapper.saveForCleanHeadLessChunk(repo) —— 本组件写不了库 .
+        **它不接收任何协作者** :
+        既不要 chunkManager , 也不要 mapper . 无头判定需要的两样事实
+        ( 表1 与仓库清单 ) 在装载时就已备齐 , 故这里不必再问谁要东西 .
+        原话 : "mapper 不可以 被 repo 和 version 持有 , 也不可以被临时注入 ."
+        **为什么"扫"与"删"分在两处** :
+        删要同时动 表2 与 chunk 仓库 , 那是持久化的事 ;
+        而"哪些该删"是业务判断 , 落在本组件 .
+        判断留在业务对象 , 删除留给持久化 , 两边才各自说得清 .
     */
     /* 一致性 :
-        竞写 : 与备份并发时 , 可能把刚写下、引用尚未落库的块判成无头而删掉 .
-               本阶段不处理 , 由门锁负责 ( 清理与备份不交错 ) .
-        原子性 : 逐个删除 , 中途失败会留下删了一半的状态 ;
-                 那状态是安全的 ( 只是留着几个没人要的块 ) , 下次扫描会接着收 .
+        竞写 : 与备份并发时 , 可能把刚写下、引用尚未落库的块判成无头 .
+               本阶段不处理 , 由门锁负责 .
+        原子性 : 扫描本身是纯内存比对 , 原子的 ;
+                 但"扫出"与随后的"剔掉"不是 , 台账留在本对象身上 ,
+                 中间失败只会留下"扫出来了但没删" , 下一次扫描会重来 .
     */
-    public int cleanHeadlessChunk(ChunkManager chunkManager) throws SQLException {
-        Objects.requireNonNull(chunkManager, "chunkManager");
+    public int cleanHeadlessChunk() {
         Map<Long, Set<String>> refTable = requireChunkRefTablesLoaded("清理无头 chunk");
 
         Set<String> live = new LinkedHashSet<>();
         refTable.values().forEach(live::addAll);
 
-        Set<String> present = chunkManager.listChunkHashes(repoId);
-
-        int cleaned = 0;
-        for (String chunkHash : present) {
-            if (live.contains(chunkHash)) {
-                continue;
+        Set<String> headless = new LinkedHashSet<>();
+        for (String chunkHash : chunkStoreHashes) {
+            if (!live.contains(chunkHash)) {
+                headless.add(chunkHash);
             }
-            chunkManager.removeChunk(repoId, chunkHash);
-            if (chunkIdentityHashes.contains(chunkHash)) {
-                chunkIdentitiesToDrop.add(chunkHash);
-            }
-            cleaned++;
         }
-        return cleaned;
+
+        this.headlessChunkHashList = headless;
+        return headless.size();
     }
 
     /* 职责实现 :
-        交出"本次判定的无头块里 , 表2 确有身份行"的那些哈希 —— 供 Mapper.save(Repo) 删行 .
+        交出本次扫出的无头 chunk 哈希清单 .
+    */
+    /* 接口释意 :
+        无输入 ; 输出只读视图 . 从未清理过时为**空集合** .
     */
     /* 接口职责 :
-        **它是一笔待落库的账 , 不是查询** : 只含本次 cleanHeadlessChunk 判出的 ,
-        且只在表2 里确实存在的 . 未装载表2 的 Repo , 这里永远是空集 .
+        **必须是 public** : 本方法是 Repo 与 Mapper 的装配契约 ——
+        Mapper.saveForCleanHeadLessChunk 要拿它去剔行 ,
+        而 Mapper 的真实实现未必住在本包 .
+        把构造器藏起来是边界 , 把契约也藏起来就是残废 .
     */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-        原子性 : 与随后的删除行同处一个事务才有意义 ; 本阶段不划 .
-    */
-    /* 可见性说明 :
-        **必须是 public** . 本方法是 Mapper 与 Repo 之间的装配契约 :
-        Mapper 的真实实现未必住在本包 ( 例如一个 JDBC 实现住在持久化包 ) ,
-        若把它设成包级私有 , 包外的 Mapper 就永远兑现不了这笔账 ——
-        用例六 会变成"只有一个包内的假实现跑得通" .
-        把构造器藏起来是边界 , 把契约也藏起来是残废 .
-    */
-    public Set<String> chunkIdentitiesToDrop() {
-        return Collections.unmodifiableSet(chunkIdentitiesToDrop);
+    public Set<String> headlessChunkHashList() {
+        return headlessChunkHashList == null
+                ? Set.of()
+                : Collections.unmodifiableSet(headlessChunkHashList);
     }
 
     /* 职责实现 :
-        告知本对象 : 那笔待删的身份行已经落库 , 可以清账 .
+        告知本对象 : 那批无头块已经从库里剔掉了 , 可以销账 .
     */
     /* 接口职责 :
-        只由 Mapper.save(Repo) 在删行之后调用 ——
-        否则同一个 Repo 实例被再 save 一次 , 会重复发同一批删除 .
+        只由 Mapper.saveForCleanHeadLessChunk 在剔完之后调用 ——
+        否则同一个 Repo 被再 save 一次 , 会重复发同一批删除 .
+        销账之后回到 null ( 常态 ) .
     */
-    public void markChunkDeletionsPersisted() {
-        chunkIdentitiesToDrop.clear();
+    public void markHeadlessChunksPersisted() {
+        this.headlessChunkHashList = null;
     }
 
     /* 职责实现 :
-        校验两张 chunk 引用表确实已被装载 .
+        校验表1 与 chunk 仓库清单确实已被装载 .
     */
     /* 接口职责 :
         与 Version.requireScope 同一条思路 : 让误用**当场炸** ,
         而不是安静地拿 null 当"没有无头块" , 交出一个"清理了 0 块"的假成功 .
+        更危险的是反过来的误读 : 空表与"全部块都是无头"在代码里长得一模一样 .
     */
     private Map<Long, Set<String>> requireChunkRefTablesLoaded(String action) {
-        if (chunkRefByVersion == null || chunkIdentityHashes == null) {
-            throw new IllegalStateException(action + " 需要先装载 chunk 引用表 : "
-                    + "本 Repo 不是由 Mapper.getRepoForCleanChunk 装载的 , 它的两张表是空的 . "
+        if (chunkRefByVersion == null || chunkStoreHashes == null) {
+            throw new IllegalStateException(action + " 需要先装载表1 与 chunk 仓库清单 : "
+                    + "本 Repo 不是由 Mapper.getRepoForCleanChunk 装载的 . "
                     + "若放任它在空表上比对 , 会把全部 chunk 都判成无头 .");
         }
         return chunkRefByVersion;
     }
-
-
 }

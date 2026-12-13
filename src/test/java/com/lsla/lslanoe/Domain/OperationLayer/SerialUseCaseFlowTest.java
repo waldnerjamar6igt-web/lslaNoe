@@ -559,7 +559,8 @@ class SerialUseCaseFlowTest {
     /* 一个内存版的 Mapper . */
     private static final class InMemoryMapper implements Mapper {
 
-        private final ChunkManager chunkManager;
+        /* 这里要调假库自己的两个观察方法 , 故用具体类型而非接口 . */
+        private final InMemoryChunkManager chunkManager;
         private long nextRepoId = 1;
         private long nextVersionId = 100;
 
@@ -573,9 +574,9 @@ class SerialUseCaseFlowTest {
         final Map<Long, RepoStatusState> statusRows = new LinkedHashMap<>();
         final Map<Long, AutoBackupState> autoBackupRows = new LinkedHashMap<>();
 
-        InMemoryMapper(ChunkManager chunkManager) {
+        InMemoryMapper(InMemoryChunkManager chunkManager) {
             this.chunkManager = chunkManager;
-            ((InMemoryChunkManager) chunkManager).mapperOwner = this;
+            chunkManager.mapperOwner = this;
         }
 
         Set<String> table1OfVersion(Long versionId) {
@@ -610,14 +611,18 @@ class SerialUseCaseFlowTest {
         }
 
         @Override
-        public void save(Repo repo) {
-            /* 用例六 : 兑现那笔"要收回的身份行" —— 表2 归 Mapper , 故由它删 . */
-            for (String chunkHash : repo.chunkIdentitiesToDrop()) {
+        public void saveForCleanHeadLessChunk(Repo repo) {
+            /* 用例六 : 把清单里的哈希从表2 与 chunk 仓库里一并剔掉 . */
+            for (String chunkHash : repo.headlessChunkHashList()) {
                 table2.remove(chunkHash);
                 table2Owner.remove(chunkHash);
+                chunkManager.removeChunkForTest(repo.getRepoId(), chunkHash);
             }
-            repo.markChunkDeletionsPersisted();
+            repo.markHeadlessChunksPersisted();
+        }
 
+        @Override
+        public void save(Repo repo) {
             RepoRow row = repoRows.computeIfAbsent(repo.getRepoId(), id -> new RepoRow());
             row.repoId = repo.getRepoId();
             row.targetPath = repo.getTargetPath();
@@ -693,31 +698,23 @@ class SerialUseCaseFlowTest {
 
         /* ---- 删除 ---- */
 
-        /* 用例六 的装载 : 交出带两张表的 Repo .
-           表1 按版本分组 ( 本 repo 名下 ) ; 表2 只取本 repo 名下的身份行 . */
+        /* 用例六 的装载 : 交出 Table1 + chunk 仓库清单的 Repo ( 不装载表2 ) . */
         @Override
         public Repo getRepoForCleanChunk(Long repoId) {
             Map<Long, Set<String>> refByVersion = new LinkedHashMap<>();
-            Set<String> identities = new LinkedHashSet<>();
             for (VersionRow v : versionRows.values()) {
                 if (v.repoId.equals(repoId)) {
                     refByVersion.put(v.versionId,
                             new LinkedHashSet<>(table1.getOrDefault(v.versionId, Set.of())));
                 }
             }
-            /* **不可由表1 推导身份行** : 孤儿按定义已经被版本放弃 ,
-               它在表1 里恰好没有行 ; 若拿表1 求交集 , 待删的身份行永远是空集 .
-               故这里按 table2Owner 取本 repo 的名下 . */
-            for (Map.Entry<String, Long> e : table2Owner.entrySet()) {
-                if (e.getValue().equals(repoId)) {
-                    identities.add(e.getKey());
-                }
-            }
+            /* 第二样事实 : chunk 仓库里现存哪些哈希 . 只装载 , 不比较 . */
+            Set<String> chunkStore = new LinkedHashSet<>(chunkManager.listChunkHashesForTest(repoId));
             RepoRow row = repoRows.get(repoId);
             return Mapper.newRepoForCleanChunk(repoId, row.targetPath, row.generateTime,
                     row.versionIds,
                     new Mapper.RepoStatusState(repoId, false, 0L, Instant.now()),
-                    this, refByVersion, identities);
+                    this, refByVersion, chunkStore);
         }
 
         @Override
@@ -904,14 +901,12 @@ class SerialUseCaseFlowTest {
             return content;
         }
 
-        @Override
-        public void removeChunk(Long repoId, String chunkHash) {
-            bytesOfRepo(repoId).remove(chunkHash);
+        Set<String> listChunkHashesForTest(Long repoId) {
+            return bytesOfRepo(repoId).keySet();
         }
 
-        @Override
-        public Set<String> listChunkHashes(Long repoId) {
-            return bytesOfRepo(repoId).keySet();
+        void removeChunkForTest(Long repoId, String chunkHash) {
+            bytesOfRepo(repoId).remove(chunkHash);
         }
     }
 

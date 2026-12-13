@@ -318,18 +318,21 @@ public interface Mapper {
         装载一个 repo , **并同时装载它的两张 chunk 引用表** —— 专供清理无头 chunk .
     */
     /* 接口释意 :
-        输入 repoId ; 交出一个附带表1 、表2 的 Repo 实例 .
+        输入 repoId ; 交出一个附带表1 与 chunk 仓库清单的 Repo 实例 .
     */
     /* 接口职责 :
         **名字声明了装载多少** : "ForCleanChunk" —— 付两张大表的内存 ,
         换来"这个哈希还有人要么"这个问题能在内存里回答 .
         这是全系统**唯一**装载这两张表的入口 ;
         其它入口 ( loadRepos ) 交出的 Repo , 两张表为 null , 无从误判 .
-        **表1 ( chunkHash-versionId ) 是 chunk 存活与否的唯一权威** ,
-        **表2 ( chunkHash-intnlFileId ) 是文件历史身份** , 清理时要一并收回无头块的身份行 .
+        **只装载两样** , 不多不少 :
+        一 , **表1 ( chunkHash-versionId )** —— chunk 存活与否的唯一权威 ;
+        二 , **chunk 仓库的 chunkHash 清单** —— "仓库里有哪些 chunk 文件" .
+        两者相减即得无头 , 故清理不需要第三样东西 ;
+        **表2 不装载** : 它只在"剔行"时才被用到 , 而那一步是本组件的 saveForCleanHeadLessChunk .
         交出的实例仍是空壳式的假持有 : 它只拿去比对 , 不留副本 .
-        原话 : "repo 这里 持有 chunkHash-versionId 版本chunk引用表 ,
-                chunkHash-intnlFileId 文件历史身份识别表 , 和后续通过 chunkManager 注入的 chunk 文件" .
+        原话 : "repo 这里 需要加载 chunkHash-versionId 版本chunk引用表
+                和 chunk仓库的 chunkHashList ( 相当于看仓库里面有哪些chunk文件 )" .
     */
     /* 一致性 :
         竞写 : 两张表是**读取那一刻的快照** ; 期间若有备份写入 , 它不知道 .
@@ -350,15 +353,12 @@ public interface Mapper {
         把该 repo 的当前内存状态写回数据库 ( 新增或更新那一行 ) :
         一 , 目标路径 ;
         二 , 创建时刻 ;
-        三 , 名下各 version 的 id 列表 ;
-        四 , **若该 Repo 刚做过无头清理 , 一并删掉那批身份行 ( 表2 )** .
-        **第四条为什么落在这里** : 表2 归本组件 ,
-        而 Repo 不能自己写数据库 , 它只把"该删哪些"记成账 ( Repo.chunkIdentitiesToDrop ) ;
-        账本随着 save 一起兑现 , 且落库后即清空 ——
-        故同一个 Repo 被再 save 一次也不会重复发删除 .
-        **它不是伪删除的复活** : 这里删的是 chunk 的身份行 , 不是业务对象的行 ;
-        业务对象 ( Repo / Version ) 的删除仍归 removeRepo / removeVersion .
-        **它不删字节行** : 那是 ChunkManager 的事 , 已在 Repo.cleanHeadlessChunk 里删过 .
+        三 , 名下各 version 的 id 列表 .
+        **它只写 , 不删** : 删除归 removeRepo(repoId) ;
+        无头 chunk 的剔除归 saveForCleanHeadLessChunk(repo) .
+        三件事各占一个接口 , 是因为它们改的是三样不同的东西 :
+        本方法动的是 repo 那一行 , removeRepo 动的是整棵子树 ,
+        而 saveForCleanHeadLessChunk 动的是两张 chunk 引用表 + chunk 行 .
     */
     /* 一致性 :
         竞写 : **存在** . 自动维护者与用户手动触发 , 两个来源会同时写这一行 .
@@ -567,6 +567,37 @@ public interface Mapper {
     void removeRepo(Long repoId);
 
 
+
+    /* 职责实现 :
+        **用例六 的落库一步** : 把 Repo 扫出的无头 chunk , 从两张表与 chunk 仓库里剔掉 .
+    */
+    /* 接口释意 :
+        输入一个刚跑过 cleanHeadlessChunk 的 Repo —— 它的 headlessChunkHashList 就是待剔清单 .
+    */
+    /* 接口职责 :
+        对清单里的每个 chunkHash , 一并剔掉 :
+        一 , **表2 ( chunkHash-intnlFileId )** 的对应行 —— 文件历史身份 ;
+        二 , **chunk 仓库里的那块内容本身** .
+        **为什么由本组件做** :
+        Repo 写不了库 ; ChunkManager 只看得到 chunk 内容 , 看不到 表2 .
+        而"把某个哈希从两张表里同时剔掉"正好落在持久化的职责内 .
+        原话 : "mapper 的 实例->持久化 接口 负责 将 这部分 chunkHash列
+                从 chunkHash-intnlFileId 和 chunk文件 中 剔除掉" .
+        **它不动表1** : 表1 是"谁还引用着"的权威 , 而无头按定义就不在表1 里 ,
+        故表1 无可剔 .
+        **剔完必须销账** : 调用 Repo.markHeadlessChunksPersisted() ,
+        否则同一个 Repo 再 save 一次会重复剔 .
+        **清单为空时什么也不做** : 那正是"扫过 , 但没有无头"的正常结果 .
+    */
+    /* 一致性 :
+        竞写 : 与备份并发时 , 可能剔掉刚被新版本引用的块 .
+               本阶段不处理 , 由门锁负责 ( 清理与备份不交错 ) .
+        原子性 : **整批剔除应在一个事务内** :
+                 表2 的行与 chunk 行同生共死 , 否则会留下
+                 "身份没了但内容还在"或"内容没了但身份还指着"的半截状态 .
+                 本阶段不划 .
+    */
+    void saveForCleanHeadLessChunk(Repo repo) throws SQLException;
 
     /* 职责实现 :
         把一批写入包进一个事务 .

@@ -21,9 +21,11 @@ public final class CleanChunkMapperStub extends MapperStub {
 
     /* 表1 : versionId → 该版引用的 chunkHash . */
     public final Map<Long, Set<String>> refByVersion = new LinkedHashMap<>();
+    /* chunk 仓库里现存哪些 chunk ( 哈希清单 ) . */
+    public final Set<String> chunkStore = new LinkedHashSet<>();
     /* 表2 : 现存身份行哈希 . */
     public final Set<String> identities = new LinkedHashSet<>();
-    /* 观察 : save 时兑现掉的删除 . */
+    /* 观察 : saveForCleanHeadLessChunk 剔掉的哈希 . */
     public final List<String> droppedIdentities = new ArrayList<>();
     /* 观察 : save 被调用了几次 . */
     public int saveCount;
@@ -32,15 +34,19 @@ public final class CleanChunkMapperStub extends MapperStub {
     public Repo getRepoForCleanChunk(Long repoId) {
         return Mapper.newRepoForCleanChunk(repoId, Path.of("/tmp/x"), Instant.now(), List.of(),
                 new Mapper.RepoStatusState(repoId, false, 0L, Instant.now()),
-                this, refByVersion, identities);
+                this, refByVersion, chunkStore);
     }
 
+    /* 用例六 的落库 : 把清单里的哈希从表2 与 chunk 仓库里一并剔掉 . */
     @Override
-    public void save(Repo repo) {
+    public void saveForCleanHeadLessChunk(Repo repo) {
         saveCount++;
-        List<String> dropping = new ArrayList<>(repo.chunkIdentitiesToDrop());
+        List<String> dropping = new ArrayList<>(repo.headlessChunkHashList());
         droppedIdentities.addAll(dropping);
-        dropping.forEach(identities::remove);
-        repo.markChunkDeletionsPersisted();
+        dropping.forEach(hash -> {
+            identities.remove(hash);
+            chunkStore.remove(hash);
+        });
+        repo.markHeadlessChunksPersisted();
     }
 }

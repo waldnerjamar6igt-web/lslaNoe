@@ -77,6 +77,11 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
+    public void saveForCleanHeadLessChunk(Repo repo) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public void removeVersion(Long versionId) {
         throw new UnsupportedOperationException();
     }

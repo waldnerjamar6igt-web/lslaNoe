@@ -179,32 +179,21 @@ class OperationLayerTest {
         本用例只验转发与返回值 .
     */
     /* 职责实现 :
-        验证用例六 是三步 : 装载 ( 带两张表 ) → 交给 Repo 清理 → save 落库 .
+        验证用例六 是三步 : 装载 ( 表1 + 仓库清单 ) → Repo 扫 → 持久化剔 .
     */
     /* 接口职责 :
-        本层不加自己的判断 : 差集归 Repo , 字节归 ChunkManager , 引用表归 Mapper .
+        本层不加自己的判断 : 差集归 Repo , 剔行归 Mapper .
     */
     @Test
-    void 清理无头chunk走装载_清理_落库三步() throws Exception {
+    void 清理无头chunk走装载_扫_剔三步() throws Exception {
         RecordingMapper mapper = new RecordingMapper();
+        /* 仓库里两块 : 一块仍被引用 ( alive ) , 一块是孤儿 ( orphan ) . */
         mapper.refByVersion.put(100L, Set.of("alive"));
-        com.lsla.lslanoe.Domain.repository.chunk.ChunkManager chunkManager =
-                new ChunkManagerStub() {
-                    @Override
-                    public Set<String> listChunkHashes(Long repoId) {
-                        return new java.util.LinkedHashSet<>(List.of("alive", "orphan"));
-                    }
-
-                    @Override
-                    public void removeChunk(Long repoId, String chunkHash) {
-                        mapper.calls.add("removeChunk:" + chunkHash);
-                    }
-                };
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
 
         assertEquals(1, layer.cleanHeadlessChunk(7L));
-        assertEquals(List.of("getRepoForCleanChunk:7", "removeChunk:orphan", "save"),
-                mapper.calls, "必须依次是 装载 / 删字节 / 落库");
+        assertEquals(List.of("getRepoForCleanChunk:7", "saveForClean:7"), mapper.calls,
+                "必须依次是 装载 / 剔除 ; Repo 的扫描是纯内存动作 , 不经桩件");
     }
 
     /* 职责实现 :
@@ -293,8 +282,12 @@ class OperationLayerTest {
         final java.util.Map<Long, Set<String>> refByVersion = new java.util.LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
 
-        /* 装载带表的 Repo 是 repository 包内的事 , 故转交给那边的桩 ,
-           再把调用记到本桩的次序表里 . */
+        /* 装载由 repository 包的桩代做 ( 那是包内装配动作 ) , 这里只记次序 . */
+        @Override
+        public void saveForCleanHeadLessChunk(Repo repo) {
+            calls.add("saveForClean:" + repo.getRepoId());
+        }
+
         @Override
         public Repo getRepoForCleanChunk(Long repoId) {
             /* 装载带表的 Repo 归 repository 包 , 见下方 delegate . */
@@ -302,6 +295,7 @@ class OperationLayerTest {
             com.lsla.lslanoe.Domain.repository.CleanChunkMapperStub delegate =
                     new com.lsla.lslanoe.Domain.repository.CleanChunkMapperStub();
             delegate.refByVersion.putAll(refByVersion);
+            delegate.chunkStore.addAll(List.of("alive", "orphan"));
             return delegate.getRepoForCleanChunk(repoId);
         }
 

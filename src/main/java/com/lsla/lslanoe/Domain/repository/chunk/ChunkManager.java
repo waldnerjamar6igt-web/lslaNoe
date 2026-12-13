@@ -54,13 +54,13 @@ import java.util.Set;
 /* 职责和边界 :
     1. **存** : 把一个 chunk 的字节与其哈希落库 .
     2. **取** : 依哈希把字节读回来 , 供还原使用 .
-    3. **删一个 chunk 的字节行** : 内容本身 .
-    4. **列库有** : 库里实际存在的 chunk 字节行 .
-    **它不做无头判定 , 也看不见"谁还引用着"** :
-    表1 归 Mapper , 故"什么还活着"只有 Mapper 答得出 ;
-    "拿存活基准与库有相减 , 再逐个删"这套编排归 OperationLayer
-    ( 那里同时拿得到两个端口 ) .
-    本组件只提供它自己那两样原料与那个逐一删除的动作 .
+    **它只管内容本身 : 写入与读出** .
+    删除与清单从此**不在本组件** —— 那不是它看得见的事 :
+    一 , 无头判定要同时看表1 ( 谁还引用着 ) 与仓库清单 ,
+        两者都归 Mapper 的持久化接口 ( getRepoForCleanChunk ) ;
+    二 , 剔除要同时动表2 与 chunk 行 , 那是持久化的事
+        ( Mapper.saveForCleanHeadLessChunk ) .
+    故本组件的接口面收窄成"写一块 , 读一块" —— 正是它唯一说得清的那件事 .
     **它不写引用** :
     表1 与表2 的登记**由 Mapper.save(version) 在写回版本时一并完成** ,
     因为那两张表的行与版本本身是同一次事务的一份数据 ;
@@ -78,6 +78,8 @@ import java.util.Set;
     4. 不认识 Repo 的状态 , 也不认识自动备份设置 .
     5. **不认识"存活"** : 它不知道某个 chunk 还被哪些版本引用 —
        那是表1 的事 , 而表1 归 Mapper .
+    6. **不删 chunk** : 清理的删除动作归 Mapper 的持久化接口 ,
+       因为那里才同时看得见表2 与 chunk 行 .
 */
 /* 一致性 :
     一 , **写入是幂等的** :
@@ -114,43 +116,6 @@ public interface ChunkManager {
        一致性 : 单条读取原子 . */
     byte[] readChunk(Long repoId, String chunkHash) throws SQLException;
 
-    /* 职责实现 :
-        删除某个 chunk 的**字节行** ( 内容本身 ) .
-    */
-    /* 接口释意 :
-        输入 repoId 与 chunk 哈希 .
-    */
-    /* 接口职责 :
-        供无头 chunk 的清理使用 .
-        **它只删字节行 , 不删两张引用表** —— 一行只有一个主人 :
-        一 , **表1** ( 谁还引用着 ) 归 Mapper , 由删版本时释放 ;
-        二 , **表2** ( 身份标记 ) 也归 Mapper , 由 Mapper.removeFileRefs 释放 ;
-        本组件只管"内容本身还在不在" .
-        三者在真实现里是同一个库 , 可以一次事务删净 ;
-        但**职责上的主人只能有一个** , 否则谁删谁不删就没人说得清 .
-    */
-    /* 一致性 :
-        竞写 : 存在 . 清理期间可能有新的引用登记 .
-        原子性 : 单条删除是原子的 ;
-               跨多行的整批删除需调用方用事务包起来 .
-    */
-    void removeChunk(Long repoId, String chunkHash) throws SQLException;
 
-    /* 职责实现 :
-        列出某个 repo 名下 , 库中实际存在的全部 chunk 哈希 .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        给出"库里有什么"这一事实 , 与 listLiveChunkHashes 相减 , 即得无主的 chunk .
-        **它列的是库里的事实** , 不是任何内存镜像 ;
-        镜像只记着"成功备份过的 chunk" , 失败备份留下的行它看不见 .
-    */
-    /* 一致性 :
-        竞写 : 存在 .
-        原子性 : 单次查询原子 ; 与随后的删除不是 .
-    */
-    Set<String> listChunkHashes(Long repoId) throws SQLException;
 
 }
