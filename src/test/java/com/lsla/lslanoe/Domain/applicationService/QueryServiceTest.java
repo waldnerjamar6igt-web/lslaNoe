@@ -1,8 +1,8 @@
-package com.lsla.lslanoe.Domain.QueryLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
-import com.lsla.lslanoe.Domain.QueryLayer.FileVO;
-import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.applicationService.FileVO;
+import com.lsla.lslanoe.Domain.applicationService.VersionVO;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
@@ -28,14 +28,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /* 组件释意 :
-    验证 QueryLayer 的**编排** : 排序 , 分页 , 汇总 , 取舍 , 以及"取不到时怎么办" .
+    验证 QueryService 的**编排** : 排序 , 分页 , 汇总 , 取舍 , 以及"取不到时怎么办" .
     引擎由本文件的假件充任 —— 这里要测的不是"怎么读库" ,
     而是"拿到数据之后排成什么" .
 */
 /* 一致性 :
     单线程 ; 不快照 , 不涉及并发 .
 */
-class QueryLayerTest {
+class QueryServiceTest {
 
     /* 职责实现 :
         验证 listRepos 按 repoId 升序 , 且版本数取自 repo 自己的 id 列表 ( 不装载版本 ) .
@@ -47,10 +47,10 @@ class QueryLayerTest {
         engine.repos.add(repo(10L, 1));
         engine.repos.add(repo(20L, 0));
 
-        List<QueryLayer.RepoSummary> out = new QueryLayer(engine).listRepos();
+        List<QueryService.RepoSummary> out = new QueryService(engine).listRepos();
 
-        assertEquals(List.of(10L, 20L, 30L), out.stream().map(QueryLayer.RepoSummary::repoId).toList());
-        assertEquals(List.of(1, 0, 3), out.stream().map(QueryLayer.RepoSummary::versionCount).toList());
+        assertEquals(List.of(10L, 20L, 30L), out.stream().map(QueryService.RepoSummary::repoId).toList());
+        assertEquals(List.of(1, 0, 3), out.stream().map(QueryService.RepoSummary::versionCount).toList());
         assertTrue(engine.identityCalls.isEmpty(), "列仓库不该装载任何版本");
     }
 
@@ -64,19 +64,19 @@ class QueryLayerTest {
         for (long id = 101; id <= 105; id++) {
             engine.identities.put(id, version(id, 1L, Instant.ofEpochSecond(id)));
         }
-        QueryLayer layer = new QueryLayer(engine);
+        QueryService layer = new QueryService(engine);
 
-        QueryLayer.Page<QueryLayer.VersionSummary> first = layer.listVersions(1L, 1, 2);
-        QueryLayer.Page<QueryLayer.VersionSummary> second = layer.listVersions(1L, 2, 2);
-        QueryLayer.Page<QueryLayer.VersionSummary> third = layer.listVersions(1L, 3, 2);
+        QueryService.Page<QueryService.VersionSummary> first = layer.listVersions(1L, 1, 2);
+        QueryService.Page<QueryService.VersionSummary> second = layer.listVersions(1L, 2, 2);
+        QueryService.Page<QueryService.VersionSummary> third = layer.listVersions(1L, 3, 2);
 
-        assertEquals(List.of(105L, 104L), first.items().stream().map(QueryLayer.VersionSummary::versionId).toList(),
+        assertEquals(List.of(105L, 104L), first.items().stream().map(QueryService.VersionSummary::versionId).toList(),
                 "第一页应是最新的两个");
-        assertEquals(List.of(103L, 102L), second.items().stream().map(QueryLayer.VersionSummary::versionId).toList());
-        assertEquals(List.of(101L), third.items().stream().map(QueryLayer.VersionSummary::versionId).toList());
+        assertEquals(List.of(103L, 102L), second.items().stream().map(QueryService.VersionSummary::versionId).toList());
+        assertEquals(List.of(101L), third.items().stream().map(QueryService.VersionSummary::versionId).toList());
         assertEquals(5, first.total());
         assertEquals(3, first.totalPages());
-        assertEquals(0, new QueryLayer.Page<>(1, 10, 0, List.of()).totalPages(), "空结果算 0 页");
+        assertEquals(0, new QueryService.Page<>(1, 10, 0, List.of()).totalPages(), "空结果算 0 页");
     }
 
     /* 职责实现 :
@@ -93,7 +93,7 @@ class QueryLayerTest {
             engine.identities.put(id, version(id, 1L, Instant.ofEpochSecond(id)));
         }
 
-        new QueryLayer(engine).listVersions(1L, 2, 2);
+        new QueryService(engine).listVersions(1L, 2, 2);
 
         assertEquals(List.of(103L, 102L), engine.identityCalls, "只该取第二页那两个");
     }
@@ -112,9 +112,9 @@ class QueryLayerTest {
         engine.identities.put(102L, version(102L, 1L, Instant.EPOCH));
         /* 101 不存在 : 模拟刚被删 */
 
-        QueryLayer.Page<QueryLayer.VersionSummary> page = new QueryLayer(engine).listVersions(1L, 1, 10);
+        QueryService.Page<QueryService.VersionSummary> page = new QueryService(engine).listVersions(1L, 1, 10);
 
-        assertEquals(List.of(102L), page.items().stream().map(QueryLayer.VersionSummary::versionId).toList());
+        assertEquals(List.of(102L), page.items().stream().map(QueryService.VersionSummary::versionId).toList());
         assertEquals(2, page.total(), "总数仍按 id 列表算 —— 它确实记着两条");
     }
 
@@ -130,16 +130,16 @@ class QueryLayerTest {
         Version v = versionWithMeta(100L, root, List.of(big, small));
         engine.metaInfos.put(100L, v);
 
-        QueryLayer.VersionDetail detail = new QueryLayer(engine).getVersion(100L);
+        QueryService.VersionDetail detail = new QueryService(engine).getVersion(100L);
 
-        assertEquals(List.of("a.txt", "b.txt"), detail.files().stream().map(QueryLayer.FileSummary::relativePath).toList());
+        assertEquals(List.of("a.txt", "b.txt"), detail.files().stream().map(QueryService.FileSummary::relativePath).toList());
         assertEquals(400, detail.totalBytes());
         assertEquals("", detail.folderTree().relativePath());
-        assertEquals(List.of("src"), detail.folderTree().children().stream().map(QueryLayer.FolderNodeView::relativePath).toList());
+        assertEquals(List.of("src"), detail.folderTree().children().stream().map(QueryService.FolderNodeView::relativePath).toList());
         assertEquals("src/a", detail.folderTree().children().get(0).children().get(0).relativePath());
 
         engine.metaInfos.put(101L, versionWithMeta(101L, null, List.of(file("", 7))));
-        QueryLayer.VersionDetail single = new QueryLayer(engine).getVersion(101L);
+        QueryService.VersionDetail single = new QueryService(engine).getVersion(101L);
         assertNull(single.folderTree(), "单文件备份没有目录树");
         assertEquals(7, single.totalBytes());
     }
@@ -159,7 +159,7 @@ class QueryLayerTest {
         engine.metaInfos.put(101L, versionWithMeta(101L, null, List.of(file("x", 100))));
         /* 102 不存在 */
 
-        QueryLayer.RepoStats stats = new QueryLayer(engine).getRepoStats(1L);
+        QueryService.RepoStats stats = new QueryService(engine).getRepoStats(1L);
 
         assertEquals(2, stats.versionCount(), "102 已被删 , 不计入");
         assertEquals(3, stats.fileCount());
@@ -173,7 +173,7 @@ class QueryLayerTest {
     */
     @Test
     void 不存在的仓库与版本明确报错() {
-        QueryLayer layer = new QueryLayer(new FakeEngine());
+        QueryService layer = new QueryService(new FakeEngine());
 
         assertThrows(IllegalArgumentException.class, () -> layer.getRepo(9L));
         assertThrows(IllegalArgumentException.class, () -> layer.getVersion(9L));
@@ -186,7 +186,7 @@ class QueryLayerTest {
     */
     @Test
     void 非法分页参数被拦下() {
-        QueryLayer layer = new QueryLayer(new FakeEngine());
+        QueryService layer = new QueryService(new FakeEngine());
 
         assertThrows(IllegalArgumentException.class, () -> layer.listVersions(1L, 0, 10));
         assertThrows(IllegalArgumentException.class, () -> layer.listVersions(1L, 1, 0));
@@ -202,7 +202,7 @@ class QueryLayerTest {
         engine.identities.put(101L, version(101L, 1L, Instant.ofEpochSecond(100)));
         engine.identities.put(103L, version(103L, 1L, Instant.ofEpochSecond(300)));
 
-        QueryLayer.RepoDetail detail = new QueryLayer(engine).getRepo(1L);
+        QueryService.RepoDetail detail = new QueryService(engine).getRepo(1L);
 
         assertEquals(Instant.ofEpochSecond(300), detail.latestVersionTime());
         assertEquals(Instant.ofEpochSecond(100), detail.earliestVersionTime());
@@ -220,10 +220,10 @@ class QueryLayerTest {
         FakeEngine engine = new FakeEngine();
         engine.repos.add(repoWithVersions(1L, 101L));
         engine.identities.put(101L, version(101L, 1L, Instant.EPOCH));
-        engine.autoBackup.put(1L, new QueryEngine.AutoBackupView(1L, Duration.ofMinutes(30),
+        engine.autoBackup.put(1L, new com.lsla.lslanoe.Domain.repository.QueryMapper.AutoBackupView(1L, Duration.ofMinutes(30),
                 Instant.ofEpochSecond(10), Instant.ofEpochSecond(1810)));
 
-        QueryLayer.RepoDetail detail = new QueryLayer(engine).getRepo(1L);
+        QueryService.RepoDetail detail = new QueryService(engine).getRepo(1L);
 
         assertEquals(Duration.ofMinutes(30), detail.autoBackupInterval());
         assertEquals(Instant.ofEpochSecond(1810), detail.nextAutoBackupTime());
@@ -238,14 +238,14 @@ class QueryLayerTest {
     */
     @Test
     void 格式化只返回行且声明逻辑量() {
-        QueryLayer.RepoStats stats = new QueryLayer.RepoStats(1L, 2, 3, 250, 150, 1);
+        QueryService.RepoStats stats = new QueryService.RepoStats(1L, 2, 3, 250, 150, 1);
         List<String> lines = QueryFormatter.formatRepoStats(stats);
 
         assertFalse(lines.isEmpty());
         assertTrue(lines.stream().anyMatch(l -> l.contains("逻辑量")), "必须声明不是磁盘实占");
         assertTrue(lines.stream().anyMatch(l -> l.contains("chunk")), "必须说明实占要去 chunk 侧看");
 
-        QueryLayer.Page<QueryLayer.VersionSummary> empty = new QueryLayer.Page<>(1, 10, 0, List.of());
+        QueryService.Page<QueryService.VersionSummary> empty = new QueryService.Page<>(1, 10, 0, List.of());
         assertTrue(QueryFormatter.formatVersions(empty).stream().anyMatch(l -> l.contains("没有版本")));
     }
 
@@ -264,10 +264,10 @@ class QueryLayerTest {
         /* 只装到 IDENTITY 档 , 却出现在 metaInfo 的口子上 —— 典型的接线失误 . */
         engine.metaInfos.put(100L, version(100L, 1L, Instant.EPOCH));
 
-        QueryLayer layer = new QueryLayer(engine);
+        QueryService layer = new QueryService(engine);
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> layer.getVersion(100L));
         assertTrue(e.getMessage().contains("META_INFO"), "必须指出需要哪一档");
-        assertTrue(e.getMessage().contains("QueryEngine.getVersionMetaInfo"),
+        assertTrue(e.getMessage().contains("QueryMapper.getVersionMetaInfo"),
                 "必须指出是引擎那一侧给错了");
 
         assertThrows(IllegalStateException.class, () -> layer.getRepoStats(1L),
@@ -294,7 +294,7 @@ class QueryLayerTest {
         engine.snapshots.put(101L, after);
 
         com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiff diff =
-                new QueryLayer(engine).cmpVersionDiff(100L, 101L);
+                new QueryService(engine).cmpVersionDiff(100L, 101L);
 
         assertEquals(List.of("100:101"), engine.sameRepoChecks, "第一步必须是同仓校验");
         assertEquals(List.of(100L, 101L), engine.snapshotsRequested, "快照必须按 前 → 后 取");
@@ -312,7 +312,7 @@ class QueryLayerTest {
         engine.versionRepo.put(100L, 1L);
         engine.versionRepo.put(200L, 2L);
 
-        QueryLayer layer = new QueryLayer(engine);
+        QueryService layer = new QueryService(engine);
 
         assertThrows(IllegalArgumentException.class, () -> layer.cmpVersionDiff(100L, 200L));
         assertTrue(engine.snapshotsRequested.isEmpty(), "跨仓时不该付任何快照的内存");
@@ -329,12 +329,12 @@ class QueryLayerTest {
     /* 假件 */
     /* ------------------------------------------------------------------ */
 
-    /* 只实现 QueryLayer 用到的那几个读方法 . */
-    private static final class FakeEngine implements QueryEngine {
+    /* 只实现 QueryService 用到的那几个读方法 . */
+    private static final class FakeEngine implements com.lsla.lslanoe.Domain.repository.QueryMapper {
         final List<Repo> repos = new ArrayList<>();
         final Map<Long, Version> identities = new HashMap<>();
         final Map<Long, Version> metaInfos = new HashMap<>();
-        final Map<Long, AutoBackupView> autoBackup = new HashMap<>();
+        final Map<Long, com.lsla.lslanoe.Domain.repository.QueryMapper.AutoBackupView> autoBackup = new HashMap<>();
         final List<Long> identityCalls = new ArrayList<>();
 
         @Override
@@ -364,7 +364,7 @@ class QueryLayerTest {
         }
 
         @Override
-        public Optional<AutoBackupView> getAutoBackup(Long repoId) {
+        public Optional<com.lsla.lslanoe.Domain.repository.QueryMapper.AutoBackupView> getAutoBackup(Long repoId) {
             return Optional.ofNullable(autoBackup.get(repoId));
         }
 
@@ -381,14 +381,14 @@ class QueryLayerTest {
 
         /* 对比快照 : 交一份预先备好的 VO . */
         @Override
-        public com.lsla.lslanoe.Domain.QueryLayer.VersionVO getVersionVOForDiff(Long versionId) {
+        public com.lsla.lslanoe.Domain.applicationService.VersionVO getVersionVOForDiff(Long versionId) {
             snapshotsRequested.add(versionId);
             return snapshots.get(versionId);
         }
 
         final List<String> sameRepoChecks = new ArrayList<>();
         final List<Long> snapshotsRequested = new ArrayList<>();
-        final Map<Long, com.lsla.lslanoe.Domain.QueryLayer.VersionVO> snapshots = new HashMap<>();
+        final Map<Long, com.lsla.lslanoe.Domain.applicationService.VersionVO> snapshots = new HashMap<>();
         final Map<Long, Long> versionRepo = new HashMap<>();
 
         private Long repoOf(Long versionId) {
@@ -405,21 +405,21 @@ class QueryLayerTest {
         for (int i = 0; i < versionCount; i++) {
             ids.add(1000L + i);
         }
-        return Mapper.newRepo(repoId, Path.of("/tmp/repo" + repoId), Instant.EPOCH, ids,
+        return CommandMapper.newRepo(repoId, Path.of("/tmp/repo" + repoId), Instant.EPOCH, ids,
                 PathStatus.REACHABLE);
     }
 
     private static Repo repoWithVersions(Long repoId, Long... versionIds) {
-        return Mapper.newRepo(repoId, Path.of("/tmp/repo" + repoId), Instant.EPOCH,
+        return CommandMapper.newRepo(repoId, Path.of("/tmp/repo" + repoId), Instant.EPOCH,
                 List.of(versionIds), PathStatus.REACHABLE);
     }
 
     private static Version version(Long versionId, Long repoId, Instant generateTime) {
-        return Mapper.newVersion(repoId, versionId, generateTime, Path.of("/tmp/repo" + repoId));
+        return CommandMapper.newVersion(repoId, versionId, generateTime, Path.of("/tmp/repo" + repoId));
     }
 
     private static Version versionWithMeta(Long versionId, FolderStructure tree, List<File> files) {
-        return Mapper.newVersion(1L, versionId, Instant.EPOCH, Path.of("/tmp/repo1"),
+        return CommandMapper.newVersion(1L, versionId, Instant.EPOCH, Path.of("/tmp/repo1"),
                 tree, files, Version.LoadScope.CONTENT);
     }
 

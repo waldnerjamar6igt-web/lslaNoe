@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.QueryLayer;
+package com.lsla.lslanoe.Domain.repository;
 
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
@@ -9,16 +9,25 @@ import java.util.List;
 import java.util.Optional;
 
 /* 组件释意 :
-    查询引擎的**纯读端口** .
+    **读侧的持久化端口** .
+    改名与归位 : 原 QueryEngine / QueryService.QueryEngine →
+    QueryMapper / repository.QueryMapper .
+    它不再是一个"引擎" , 而是与 CommandMapper 对称的那一半 :
+    **一个回答"怎么写" , 一个回答"读什么"** .
+    原来的中间层 ( QueryEngine 端口 + RepoQueryEngine 实现 ) 已取消 ——
+    那两层做的事情 , 就是本接口本身 .
+    原话 : "queryEngine 不必进行保留 , 直接将其职责交给 queryMapper即可" ;
+           "当前的mapper 既便利了 command 用例 也便利了 query用例 ,
+            将 mapper 中 服务于 queryLayer 的部分拆分到 queryMapper" .
     它只回答"库里现在有什么" , 一个字节也不写 , 一份缓存也不留 .
-    与 Mapper 的区别不在于能力 , 而在于**站位** :
-        Mapper 是"数据的进出通道" , 面向写入与装载 ;
-        本端口是"查询的事实来源" , 面向呈现与统计 .
-    **两者本可以是同一个实现 , 而上层只该认识本端口** ——
-    实际也正是如此 : 实现是本包内的 RepoQueryEngine , 一个端口只有一个实现者 .
-    **它与实现同住本包** :
-    端口引用实现产出的快照类型 ( VersionVO ) , 实现又实现端口 ——
-    若分居两包 , 两包就会互指 . 合到一处 , 那条环就不存在了 .
+    与 CommandMapper 的区别不在于能力 , 而在于**站位** :
+        CommandMapper 面向"让数据变化" , 它有权写 ;
+        本端口面向"看清数据现在是什么" , **它没有任何写方法** .
+    于是查询侧即便拿到了最宽的权限 , 也写不坏任何东西 ——
+    这是把一份"什么都能做"的 Mapper 拆成两半的直接收益 .
+    **两者可以是同一个实现** ( 同一个库 、 同一条连接 ) ,
+    但被拆成两个类型之后 , 依赖方向就各自独立了 :
+    命令侧与服务侧互不需要对方的端口 .
 */
 /* 影射的数据 :
     无 . 它不持有任何业务数据 , 每次调用即取即用 .
@@ -45,10 +54,10 @@ import java.util.Optional;
        原话 : "本组件 只读 , 故它面对的竞写只有'读到稍旧的数据'这一种" .
     2. **不构造 Repo 与 Version** : 只向 Mapper 索取 .
     3. **不做呈现** : 它给的是数据 , 不是字符串 .
-       把数据排成给人看的形状 , 是 QueryLayer 的事 ;
+       把数据排成给人看的形状 , 是 QueryService 的事 ;
        把字符串印到终端 , 是更上层的事 .
     4. **不做聚合** : 它不统计 , 不排序 , 不分页 ——
-       那些是 QueryLayer 的编排 .
+       那些是 QueryService 的编排 .
 */
 /* 一致性 :
     竞写 : **只有"读到稍旧的数据"这一种** , 且它对查询而言是可以接受的 .
@@ -57,9 +66,9 @@ import java.util.Optional;
            这类陈旧读不构成错误 , 只需在呈现时说明 .
     原子性 : **单次调用是原子的 ; 多次调用之间不是** .
              故"列 repo → 再取它的版本"这两步之间 , 数据可能已经变了 ;
-             本端口不提供跨调用的快照 , QueryLayer 也不假装有 .
+             本端口不提供跨调用的快照 , QueryService 也不假装有 .
 */
-public interface QueryEngine {
+public interface QueryMapper {
 
     /* 组件释意 :
         一个 repo 的自动备份设置 , 只读形态 .
@@ -117,7 +126,7 @@ public interface QueryEngine {
        输入 : versionId .
        输出 : 该版本的全貌 ( 结构 + 每个文件的身份与 chunk 顺序表 ) .
        一致性 : 单次读取原子 ; 与另一次读取不构成快照 . */
-    com.lsla.lslanoe.Domain.QueryLayer.VersionVO getVersionVOForDiff(Long versionId)
+    com.lsla.lslanoe.Domain.applicationService.VersionVO getVersionVOForDiff(Long versionId)
             throws java.sql.SQLException;
 
     /* 职责 : 取一个 repo 的自动备份设置 .

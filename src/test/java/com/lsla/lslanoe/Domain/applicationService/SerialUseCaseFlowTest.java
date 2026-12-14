@@ -1,7 +1,7 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
-import com.lsla.lslanoe.Domain.QueryLayer.RepoQueryEngine;
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.PathStatusChange;
@@ -62,7 +62,7 @@ class SerialUseCaseFlowTest {
     void 串行跑完五个用例() throws Exception {
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         /* ---- 目标 : 一个含子目录与两个文件的目录 ---- */
         Path target = Files.createTempDirectory("flow-target");
@@ -122,7 +122,7 @@ class SerialUseCaseFlowTest {
         /* 这条最容易漏 : repo 行里存着"名下有哪些版本" ,
            删掉一个版本后那份列表也必须跟着少一项 ,
            否则 loadRepos 会把一个已删除的版本 id 又交回来 . */
-        assertFalse(mapper.loadRepos().get(0).getVersionIds().contains(v1),
+        assertFalse(mapper.listRepos().get(0).getVersionIds().contains(v1),
                 "repo 行的版本 id 列表不得仍留着已删的那个");
         assertTrue(mapper.versionRows.containsKey(v2), "另一个版本必须还在");
         assertTrue(mapper.table1OfVersion(v1).isEmpty(), "表1 中该版本的行应已清除");
@@ -159,7 +159,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(file);
         assertEquals(Repo.RepoType.FILE, repo.getRepoType(), "目标是文件 , 形态应为 FILE");
@@ -201,7 +201,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -243,7 +243,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -274,7 +274,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         try (var walk = Files.walk(target)) {
@@ -310,7 +310,7 @@ class SerialUseCaseFlowTest {
         Path target = Files.createTempDirectory("flow-status");
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         assertEquals(PathStatusChange.UNCHANGED, layer.maintainRepoPathStatus(repo.getRepoId()),
@@ -344,7 +344,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -375,7 +375,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -401,7 +401,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -432,7 +432,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repoA = layer.generateRepo(a);
         Repo repoB = layer.generateRepo(b);
@@ -467,7 +467,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v1 = layer.backUpRepo(repo.getRepoId());
@@ -498,12 +498,12 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo created = layer.generateRepo(target);
         Long v1 = layer.backUpRepo(created.getRepoId());
 
-        List<Repo> loaded = mapper.loadRepos();
+        List<Repo> loaded = mapper.listRepos();
         assertEquals(1, loaded.size());
         Repo reloaded = loaded.get(0);
         assertEquals(target, reloaded.getTargetPath());
@@ -528,7 +528,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -536,7 +536,7 @@ class SerialUseCaseFlowTest {
 
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                 () -> mapper.getVersionForRestore(v), "行已删除 , 载入必须报错");
-        assertTrue(mapper.loadRepos().isEmpty());
+        assertTrue(mapper.listRepos().isEmpty());
     }
 
     /* ======================================================================
@@ -564,7 +564,7 @@ class SerialUseCaseFlowTest {
     }
 
     /* 一个内存版的 Mapper . */
-    private static final class InMemoryMapper implements Mapper {
+    private static final class InMemoryMapper extends CommandMapperStub {
 
         /* 这里要调假库自己的两个观察方法 , 故用具体类型而非接口 . */
         private final InMemoryChunkManager chunkManager;
@@ -580,7 +580,6 @@ class SerialUseCaseFlowTest {
            真实库里它是表的一个外键列 . */
         final Map<String, Long> table2Owner = new LinkedHashMap<>();
         final Map<Long, PathStatus> pathStatusRows = new LinkedHashMap<>();
-        final Map<Long, AutoBackupState> autoBackupRows = new LinkedHashMap<>();
 
         InMemoryMapper(InMemoryChunkManager chunkManager) {
             this.chunkManager = chunkManager;
@@ -604,15 +603,15 @@ class SerialUseCaseFlowTest {
             row.generateTime = Instant.now();
             repoRows.put(row.repoId, row);
             pathStatusRows.put(row.repoId, PathStatus.REACHABLE);
-            return Mapper.newRepo(row.repoId, null, row.generateTime, List.of(),
+            return CommandMapper.newRepo(row.repoId, null, row.generateTime, List.of(),
                     pathStatusRows.get(row.repoId));
         }
 
         @Override
-        public List<Repo> loadRepos() {
+        public List<Repo> listRepos() {
             List<Repo> repos = new ArrayList<>();
             for (RepoRow row : repoRows.values()) {
-                repos.add(Mapper.newRepo(row.repoId, row.targetPath, row.generateTime,
+                repos.add(CommandMapper.newRepo(row.repoId, row.targetPath, row.generateTime,
                         row.versionIds, pathStatusRows.getOrDefault(row.repoId, PathStatus.REACHABLE)));
             }
             return repos;
@@ -659,7 +658,7 @@ class SerialUseCaseFlowTest {
             table1.put(row.versionId, new LinkedHashSet<>());
             /* 生成必须走 GENERATED 装配口 , 并把库里已有的历史身份识别表交出 ——
                这正是"声明式装载 chunk 侧数据"的那一步 . */
-            return Mapper.newVersionForGenerate(row.repoId, row.versionId, row.generateTime,
+            return CommandMapper.newVersionForGenerate(row.repoId, row.versionId, row.generateTime,
                     row.targetPath, identityByChunk(repoId));
         }
 
@@ -676,13 +675,15 @@ class SerialUseCaseFlowTest {
         }
 
         @Override
-        public Version getVersionIdentity(Long versionId) {
-            VersionRow row = require(versionId);
-            return Mapper.newVersion(row.repoId, row.versionId, row.generateTime, row.targetPath);
+        public java.util.Optional<Version> getVersionIdentity(Long versionId) {
+            VersionRow row = versionRows.get(versionId);
+            return row == null ? java.util.Optional.empty()
+                    : java.util.Optional.of(CommandMapper.newVersion(row.repoId, row.versionId,
+                            row.generateTime, row.targetPath));
         }
 
         @Override
-        public Version getVersionMetaInfo(Long versionId) {
+        public java.util.Optional<Version> getVersionMetaInfo(Long versionId) {
             VersionRow row = require(versionId);
             List<File> metaOnly = new ArrayList<>();
             for (File f : row.files) {
@@ -690,14 +691,15 @@ class SerialUseCaseFlowTest {
                         f.getPermissions(), f.getOwner(), f.getGroup(), List.of(),
                         f.getFileId(), f.getVersionId(), f.getRepoId()));
             }
-            return Mapper.newVersion(row.repoId, row.versionId, row.generateTime, row.targetPath,
-                    row.folderStructure, metaOnly, Version.LoadScope.META_INFO);
+            return java.util.Optional.of(CommandMapper.newVersion(row.repoId, row.versionId,
+                    row.generateTime, row.targetPath, row.folderStructure, metaOnly,
+                    Version.LoadScope.META_INFO));
         }
 
         @Override
         public Version getVersionForRestore(Long versionId) {
             VersionRow row = require(versionId);
-            return Mapper.newVersion(row.repoId, row.versionId, row.generateTime, row.targetPath,
+            return CommandMapper.newVersion(row.repoId, row.versionId, row.generateTime, row.targetPath,
                     row.folderStructure, row.files, Version.LoadScope.CONTENT);
         }
 
@@ -708,7 +710,7 @@ class SerialUseCaseFlowTest {
                 throw new IllegalStateException("库里没有这个 repo: " + repoId);
             }
             /* 只装基本字段 : 版本 id 的引用有意不装 ( 见 Mapper 契约 ) . */
-            return Mapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
+            return CommandMapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
                     pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE));
         }
 
@@ -745,7 +747,7 @@ class SerialUseCaseFlowTest {
             /* 第二样事实 : chunk 仓库里现存哪些哈希 . 只装载 , 不比较 . */
             Set<String> chunkStore = new LinkedHashSet<>(chunkManager.listChunkHashesForTest(repoId));
             RepoRow row = repoRows.get(repoId);
-            return Mapper.newRepoForCleanChunk(repoId, row.targetPath, row.generateTime,
+            return CommandMapper.newRepoForCleanChunk(repoId, row.targetPath, row.generateTime,
                     row.versionIds,
                     pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE),
                     refByVersion, chunkStore);
@@ -775,7 +777,6 @@ class SerialUseCaseFlowTest {
             table2.keySet().removeIf(h -> !liveHashes.contains(h));
             table2Owner.keySet().removeIf(h -> !table2.containsKey(h));
             ((InMemoryChunkManager) chunkManager).clearRepo(repoId);
-            autoBackupRows.remove(repoId);
             pathStatusRows.remove(repoId);
             repoRows.remove(repoId);
         }
@@ -786,7 +787,7 @@ class SerialUseCaseFlowTest {
            若这里只是 action.get() , 那么失败留下的幽灵版本永远不会被发现 ——
            测试本身就成了共犯 . 故先快照 , 失败即还原 . */
         @Override
-        public <T> T withinTransaction(Supplier<T> action) throws SQLException {
+        public <T> T withinTransaction(Supplier<T> action) {
             Snapshot before = snapshot();
             try {
                 return action.get();
@@ -802,7 +803,6 @@ class SerialUseCaseFlowTest {
             Map<Long, Set<String>> table1;
             Map<String, Long> table2;
             Map<Long, PathStatus> pathStatusRows;
-            Map<Long, AutoBackupState> autoBackupRows;
             Map<Long, Map<String, byte[]>> chunkBytes;
         }
 
@@ -832,7 +832,6 @@ class SerialUseCaseFlowTest {
             table1.forEach((k, v) -> snap.table1.put(k, new LinkedHashSet<>(v)));
             snap.table2 = new LinkedHashMap<>(table2);
             snap.pathStatusRows = new LinkedHashMap<>(pathStatusRows);
-            snap.autoBackupRows = new LinkedHashMap<>(autoBackupRows);
             InMemoryChunkManager cm = (InMemoryChunkManager) chunkManager;
             snap.chunkBytes = cm.snapshotBytes();
             return snap;
@@ -849,8 +848,6 @@ class SerialUseCaseFlowTest {
             table2.putAll(snap.table2);
             pathStatusRows.clear();
             pathStatusRows.putAll(snap.pathStatusRows);
-            autoBackupRows.clear();
-            autoBackupRows.putAll(snap.autoBackupRows);
             ((InMemoryChunkManager) chunkManager).restoreBytes(snap.chunkBytes);
             nextRepoId = 1 + snap.repoRows.keySet().stream().mapToLong(Long::longValue).max().orElse(0);
             nextVersionId = 100 + snap.versionRows.size();
@@ -862,7 +859,7 @@ class SerialUseCaseFlowTest {
             if (row == null) {
                 throw new IllegalStateException("库里没有这个 repo: " + repoId);
             }
-            return Mapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
+            return CommandMapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
                     pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE));
         }
 
@@ -870,16 +867,6 @@ class SerialUseCaseFlowTest {
         public void saveForMaintPthSts(Repo repo) {
             pathStatusRows.put(repo.getRepoId(), repo.getPathStatus());
             maintainCalls.add("saveForMaintPthSts:" + repo.getRepoId());
-        }
-
-        @Override
-        public AutoBackupState loadAutoBackupState(Long repoId) {
-            return autoBackupRows.get(repoId);
-        }
-
-        @Override
-        public void saveAutoBackupState(AutoBackupState state) {
-            autoBackupRows.put(state.repoId(), state);
         }
 
         @Override
@@ -969,7 +956,7 @@ class SerialUseCaseFlowTest {
         Files.writeString(target.resolve("a.txt"), "alpha-content");
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long versionId = layer.backUpRepo(repo.getRepoId());
@@ -1008,7 +995,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        CommandService layer = new CommandService(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long first = layer.backUpRepo(repo.getRepoId());

@@ -13,7 +13,7 @@
     原话 : "将 versionDiff 包 改为 versionDiffEngine 包" .
 
     **它的输入是只读快照 , 不是 Version 实例** :
-    VersionVO / FileVO / FolderNodeVO 由查询侧 ( QueryLayer 包 ) 产出 ——
+    VersionVO / FileVO / FolderNodeVO 由查询侧 ( QueryService 包 ) 产出 ——
     它们是一次装载的产物 , 装载完即与业务对象脱钩 .
     本包因此不依赖 repository 的实例 , 只依赖那几种形状 .
     这样"比对"可以脱离数据库被单独测试 ( 见 VersionDiffEngineTest ) .

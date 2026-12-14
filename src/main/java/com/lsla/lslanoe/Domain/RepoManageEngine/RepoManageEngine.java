@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.RepoManageEngine;
 
-import com.lsla.lslanoe.Domain.OperationLayer.OperationLayer;
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.applicationService.CommandService;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
 
 import java.nio.file.Path;
@@ -29,17 +29,17 @@ import java.util.List;
        使用者从本组件取得 Repo 的引用之后 ,
        备份与还原由 Version 自己完成 , 无需经由本组件 .
     3. 本组件不持有 chunk 机制的任何部件 ; 也不碰 chunk 侧的任何数据 ——
-       那要么归 Mapper 的持久化接口 , 要么归 OperationLayer 的用例 .
+       那要么归 CommandMapper 的持久化接口 , 要么归 CommandService 的用例 .
     4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
     5. **本组件不构造 Repo** :
-       Repo 的实例只经由 Mapper 产出 , 本组件只是取来并持有 ,
+       Repo 的实例只经由 CommandMapper 产出 , 本组件只是取来并持有 ,
        绝不自行造出一个 .
        原话 : "repo和version都必须通过mapper组件来实例化" .
 */
 /* 一致性 :
     **本组件管的是 Repo 实例的生死 , 它面对的竞写主要有两类** :
     一 , **两个来源同时创建同一个 repo** :
-        创建要分配 repoId , 这一步由 Mapper 内部的唯一约束保证 ;
+        创建要分配 repoId , 这一步由 CommandMapper 内部的唯一约束保证 ;
         本组件的实例表以 repoId 为键 , 重复的创建只会覆盖同一项 , 无害 .
     二 , **删除与备份 / 还原撞上** :
         removeRepo 先请操作层清库 , 再从表里摘牌 ;
@@ -54,11 +54,15 @@ import java.util.List;
 */
 public class RepoManageEngine {
 
-    /* 持久化抽象层 . 本引擎的一切持久化动作都经由它 . */
-    private final Mapper mapper;
+    /* 写侧端口 : 本引擎需要它 , 只为了删除 ( removeRepo ) . */
+    private final CommandMapper commandMapper;
+
+    /* 读侧端口 : 启动时"取出全部 repo"是纯读 , 故走它 , 而不是走写侧 ——
+       本引擎不该因为要列一份清单 , 就拿到写库的权限 . */
+    private final com.lsla.lslanoe.Domain.repository.QueryMapper queryMapper;
 
     /* 操作层 . 凡是要"按顺序做几步"的动作 , 都委托给它 , 本引擎不自行编排 . */
-    private final OperationLayer operationLayer;
+    private final CommandService operationLayer;
 
     /* 以 repoId 为索引的 Repo 实例表 . */
     private final java.util.Map<Long, Repo> repos = new java.util.concurrent.ConcurrentHashMap<>();
@@ -67,15 +71,18 @@ public class RepoManageEngine {
         构造一个 Repo 管理引擎 , 指定其依赖的持久化抽象层 .
     */
     /* 接口释意 :
-        输入 Mapper 与 OperationLayer .
+        输入 CommandMapper 与 CommandService .
     */
     /* 接口职责 :
-        把"本引擎的一切持久化动作都经由 Mapper"以及
-        "一切需要编排的流程都委托给 OperationLayer"这两条约束固定下来 .
+        把"本引擎的一切持久化动作都经由 CommandMapper"以及
+        "一切需要编排的流程都委托给 CommandService"这两条约束固定下来 .
     */
-    public RepoManageEngine(Mapper mapper, OperationLayer operationLayer) {
-        this.mapper = mapper;
-        this.operationLayer = operationLayer;
+    public RepoManageEngine(CommandMapper commandMapper,
+            com.lsla.lslanoe.Domain.repository.QueryMapper queryMapper,
+            CommandService commandService) {
+        this.commandMapper = commandMapper;
+        this.queryMapper = queryMapper;
+        this.operationLayer = commandService;
     }
 
     /* 职责实现 :
@@ -87,10 +94,10 @@ public class RepoManageEngine {
     /* 接口职责 :
         从数据库取出全部 repo , 逐个登记 ,
         使软件启动后这些 repo 即处于被管理的状态 .
-        **它不自行构造 repo** : 取到的实例由 Mapper 产出 .
+        **它不自行构造 repo** : 取到的实例由 CommandMapper 上的静态工厂产出 .
     */
     public void uploadAllRepo() {
-        for (Repo repo : mapper.loadRepos()) {
+        for (Repo repo : queryMapper.listRepos()) {
             repos.put(repo.getRepoId(), repo);
         }
     }
@@ -130,7 +137,7 @@ public class RepoManageEngine {
     */
     /* 接口职责 :
         创建这件事本身 ( 分配身份 → init → 落行 , 全在一个事务里 )
-        归 OperationLayer 的 generateRepo 用例 ;
+        归 CommandService 的 generateRepo 用例 ;
         本组件只负责把造出来的实例**登记进实例表** ——
         这是"生命周期管理"与本层职责的分界线 :
         本组件回答"这个实例由谁持有" , 不回答"它怎么被造出来" .
@@ -149,7 +156,7 @@ public class RepoManageEngine {
         输入 repoId .
     */
     /* 接口职责 :
-        删除这件事 ( 清库里的数据 ) 归 OperationLayer 的 removeRepo 用例 ;
+        删除这件事 ( 清库里的数据 ) 归 CommandService 的 removeRepo 用例 ;
         本组件只负责把实例从表里摘掉 ——
         与 createRepo 对称 : 那边是"造出来之后登记" , 这边是"清掉之后摘牌" .
         **摘牌不依赖实例存在** : 库里可能有一行 repo ,

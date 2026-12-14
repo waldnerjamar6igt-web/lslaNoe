@@ -1,10 +1,10 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
 /* 组件释意 :
     **门锁机制的端口** .
     它只回答两件事 : "这个 repo 现在归我了吗" , "用完了 , 还回去" .
     取锁与还锁的**纪律** ( 何时取 , 何时还 , 走排队还是走让路 )
-    归 OperationLayer ; 本接口只描述锁本身的能力 .
+    归 CommandService ; 本接口只描述锁本身的能力 .
     原话 : "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证 ,
             不需要chunkBackUpWindow来保证 一致性" .
 
@@ -50,7 +50,7 @@ package com.lsla.lslanoe.Domain.OperationLayer;
        取锁 → 开事务 → 编排 → 提交 → 还锁 .
        若在提交之前还锁 , 后来者可能在数据尚未落盘时抢进同一个 repo ;
        若忘了还锁 , 该 repo 上的后续操作会一直等下去 .
-       配对的责任在 OperationLayer : 它本该用 try-finally 取还 .
+       配对的责任在 CommandService : 它本该用 try-finally 取还 .
        注 : 该纪律**尚未落地** —— 目前的七个流程都还不取锁 .
     四 , **本接口自身不判重入** :
        同一线程重复取同一把锁是否成功 , 由实现决定 ;
@@ -74,6 +74,6 @@ public interface LockManager {
 
     /* 职责 : 释放某个 repo 的独占权 .
        输入 : repoId .
-       一致性 : 必须与取到的那一次配对 ; OperationLayer 以 try-finally 保证 . */
+       一致性 : 必须与取到的那一次配对 ; CommandService 以 try-finally 保证 . */
     void release(Long repoId);
 }

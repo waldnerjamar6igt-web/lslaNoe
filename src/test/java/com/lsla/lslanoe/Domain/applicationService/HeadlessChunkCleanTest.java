@@ -1,9 +1,9 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
 import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
 import com.lsla.lslanoe.Domain.repository.CleanChunkMapperStub;
-import com.lsla.lslanoe.Domain.QueryLayer.RepoQueryEngine;
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.QueryMapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import org.junit.jupiter.api.Test;
 
@@ -82,7 +82,7 @@ class HeadlessChunkCleanTest {
         mapper.chunkStore.addAll(List.of("alive", "orphan-1", "orphan-2"));
         mapper.identities.addAll(List.of("alive", "orphan-1", "orphan-2"));
 
-        OperationLayer layer = new OperationLayer(mapper, new NoChunks(), new NoLock());
+        CommandService layer = new CommandService(mapper, new NoChunks(), new NoLock());
 
         assertEquals(2, layer.cleanHeadlessChunk(7L));
         assertEquals(Set.of("alive"), mapper.chunkStore, "chunk 仓库里只剩被引用的");
@@ -98,7 +98,7 @@ class HeadlessChunkCleanTest {
     */
     @Test
     void 没装载事实的Repo不许清理() {
-        Repo bare = Mapper.newRepo(7L, Path.of("/tmp/x"), Instant.now(), List.of(),
+        Repo bare = CommandMapper.newRepo(7L, Path.of("/tmp/x"), Instant.now(), List.of(),
                 com.lsla.lslanoe.Domain.repository.PathStatus.REACHABLE);
 
         assertThrows(IllegalStateException.class, bare::cleanHeadlessChunk);

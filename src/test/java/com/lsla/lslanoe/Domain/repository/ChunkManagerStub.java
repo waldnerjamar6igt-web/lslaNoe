@@ -5,7 +5,7 @@ import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 
 /* 组件释意 :
     ChunkManager 的测试桩基类 .
-    与 MapperStub 同一套约定 : 本测试用不到的动作一律抛异常 ,
+    与 CommandMapperStub 同一套约定 : 本测试用不到的动作一律抛异常 ,
     只留下测试真正要驱动的那个方法供子类覆写 .
     如此 , 接口日后若新增方法 , 本桩会立刻编译失败 , 提醒测试补齐 ;
     这比留一排空实现更安全 .

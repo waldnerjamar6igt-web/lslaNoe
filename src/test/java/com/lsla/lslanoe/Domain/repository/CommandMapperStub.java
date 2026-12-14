@@ -9,9 +9,12 @@ import java.util.List;
 import java.util.Set;
 
 /* 组件释意 :
-    Mapper 接口的测试桩基类 .
-    它把接口上所有"本测试用不到"的方法一律设为抛异常 ,
-    只留下测试真正要驱动的那几个方法供子类覆写 .
+    **两个端口共用的测试桩基类** .
+    它同时提供 CommandMapper 与 QueryMapper 的默认实现 ( 后者继承自 QueryMapperStub ) ——
+    多数假件要同时扮演"能写"与"能读" , 若硬要分两个基类 ,
+    每个假件都得自己拼一遍 , 拼漏一个方法就是一次编译错 .
+    把两条默认实现放在一条继承链上 , 子类只覆写它真正要驱动的那些 ;
+    而"这个假件两边都要"这件事 , 由继承关系一眼可见 .
     如此 , 接口日后若新增方法 , 本桩会立刻编译失败 , 提醒测试补齐 ;
     这比留一排空实现更安全 .
 */
@@ -19,7 +22,7 @@ import java.util.Set;
     本桩不持有任何跨用例共享的状态 ;
     唯一的状态是各测试自己声明的记录字段 .
 */
-public abstract class MapperStub implements Mapper {
+public abstract class CommandMapperStub extends QueryMapperStub implements CommandMapper {
 
     /* 桩件使用的 repoId . */
     public static final Long REPO_ID = 1L;
@@ -32,13 +35,8 @@ public abstract class MapperStub implements Mapper {
 
     @Override
     public Repo generateRepo() {
-        return Mapper.newRepo(REPO_ID, null, Instant.now(),
+        return CommandMapper.newRepo(REPO_ID, null, Instant.now(),
                 List.of(), PathStatus.REACHABLE);
-    }
-
-    @Override
-    public List<Repo> loadRepos() {
-        throw new UnsupportedOperationException();
     }
 
     @Override
@@ -48,18 +46,8 @@ public abstract class MapperStub implements Mapper {
 
     @Override
     public Version generateVersion(Long repoId) {
-        return Mapper.newVersionForGenerate(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
+        return CommandMapper.newVersionForGenerate(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
                 java.util.Map.of());
-    }
-
-    @Override
-    public Version getVersionIdentity(Long versionId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public Version getVersionMetaInfo(Long versionId) {
-        throw new UnsupportedOperationException();
     }
 
     @Override
@@ -113,25 +101,10 @@ public abstract class MapperStub implements Mapper {
     }
 
 
-    @Override
-    public AutoBackupState loadAutoBackupState(Long repoId) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public void saveAutoBackupState(AutoBackupState state) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public List<Long> listVersionIds(Long repoId) {
-        throw new UnsupportedOperationException();
-    }
-
     /* 经由 Mapper 装配出一个 Repo . 这是 Repo 在生产路径上的唯一来源 ,
        测试也须走同一条路 . */
     public Repo newRepo(Path targetPath) {
-        return Mapper.newRepo(REPO_ID, targetPath, Instant.now(),
+        return CommandMapper.newRepo(REPO_ID, targetPath, Instant.now(),
                 List.of(), PathStatus.REACHABLE);
     }
 
@@ -140,7 +113,7 @@ public abstract class MapperStub implements Mapper {
        不带历史身份识别表 —— 等价于"该仓库还没有任何历史身份" . */
     public Version newVersionForGenerate(Long repoId, Path targetPath, Long versionId,
             java.util.Map<String, java.util.Set<Long>> identityVerification) {
-        return Mapper.newVersionForGenerate(repoId, versionId, Instant.now(), targetPath,
+        return CommandMapper.newVersionForGenerate(repoId, versionId, Instant.now(), targetPath,
                 identityVerification);
     }
 
@@ -152,18 +125,18 @@ public abstract class MapperStub implements Mapper {
     /* 经由 Mapper 装配出一个指向真实目标的空壳 Version ( IDENTITY 档 ) ,
        用于"已存在的历史版本"这一类用例 . */
     public Version newVersionFor(Long repoId, Path targetPath, Long versionId) {
-        return Mapper.newVersion(repoId, versionId, Instant.now(), targetPath);
+        return CommandMapper.newVersion(repoId, versionId, Instant.now(), targetPath);
     }
 
     /* 经由 Mapper 装配出一个空壳 Version . */
     Version newVersion(Long repoId) {
-        return Mapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH);
+        return CommandMapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH);
     }
 
     /* 经由 Mapper 装配出一个已持有元信息的 Version . */
     Version newVersion(Long repoId, FolderStructure folderStructure, List<File> files,
             Version.LoadScope scope) {
-        return Mapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
+        return CommandMapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
                 folderStructure, files, scope);
     }
 

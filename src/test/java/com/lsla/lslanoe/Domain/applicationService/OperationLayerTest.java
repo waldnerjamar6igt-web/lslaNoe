@@ -1,10 +1,10 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
 import com.lsla.lslanoe.Domain.repository.BackupPathUnreachableException;
 import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
-import com.lsla.lslanoe.Domain.QueryLayer.RepoQueryEngine;
-import com.lsla.lslanoe.Domain.repository.Mapper;
-import com.lsla.lslanoe.Domain.repository.MapperStub;
+import com.lsla.lslanoe.Domain.repository.QueryMapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
 import org.junit.jupiter.api.Test;
@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /* 一致性 :
     本测试不涉及并发 : 本阶段的用例不处理竞写 , 只验证次序与落点 .
 */
-class OperationLayerTest {
+class CommandServiceTest {
 
     /* 职责实现 :
         验证装配后的三个协作者就是传进来的那三个 .
@@ -40,9 +40,9 @@ class OperationLayerTest {
     */
     @Test
     void 装配四个协作者() {
-        Mapper mapper = new RecordingMapper();
+        CommandMapper mapper = new RecordingMapper();
         LockManager lockManager = new NullLockManager();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), lockManager);
+        CommandService layer = new CommandService(mapper, new NullChunkManager(), lockManager);
         assertSame(lockManager, layer.lockManager());
         assertNotNull(layer);
     }
@@ -61,11 +61,11 @@ class OperationLayerTest {
     void 创建repo的流程在事务内按序完成() throws Exception {
         Path target = Files.createTempDirectory("generate-repo");
         RecordingMapper mapper = new RecordingMapper();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        CommandService layer = new CommandService(mapper, new NullChunkManager(), new NullLockManager());
 
         Repo repo = layer.generateRepo(target);
 
-        /* init 不是 Mapper 上的调用 , 故不在 calls 里 ;
+        /* init 不是 CommandMapper 上的调用 , 故不在 calls 里 ;
            它先于 save 发生 , 由 save 时 targetPath 已非 null 来证明 ( 见 RecordingMapper ) . */
         assertEquals(List.of("withinTransaction", "generateRepo", "save"), mapper.calls);
         assertEquals(target, repo.getTargetPath(), "targetPath 应由 init 填入");
@@ -89,14 +89,14 @@ class OperationLayerTest {
         Files.writeString(root.resolve("a.txt"), "content");
         RecordingMapper mapper = new RecordingMapper();
         /* 备份会真的把 chunk 字节写出去 , 故这里需要一个接受写入的桩 . */
-        OperationLayer layer = new OperationLayer(mapper, new AcceptingChunkManager(), new NullLockManager());
+        CommandService layer = new CommandService(mapper, new AcceptingChunkManager(), new NullLockManager());
 
         mapper.targetForVersion = root;
         Long versionId = layer.backUpRepo(7L);
 
         assertEquals(List.of("getRepoForMaintainPath", "withinTransaction", "generateVersion", "saveVersion"),
                 mapper.calls);
-        assertEquals(MapperStub.VERSION_ID, versionId, "应返回本次备份出来的 versionId");
+        assertEquals(CommandMapperStub.VERSION_ID, versionId, "应返回本次备份出来的 versionId");
     }
 
     /* 职责实现 :
@@ -128,7 +128,7 @@ class OperationLayerTest {
         Path gone = Files.createTempDirectory("generate-repo-gone");
         Files.delete(gone);
         RecordingMapper mapper = new RecordingMapper();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        CommandService layer = new CommandService(mapper, new NullChunkManager(), new NullLockManager());
 
         assertThrows(BackupPathUnreachableException.class, () -> layer.generateRepo(gone));
         assertEquals(List.of("withinTransaction", "generateRepo"), mapper.calls,
@@ -184,14 +184,14 @@ class OperationLayerTest {
         验证用例六 是三步 : 装载 ( 表1 + 仓库清单 ) → Repo 扫 → 持久化剔 .
     */
     /* 接口职责 :
-        本层不加自己的判断 : 差集归 Repo , 剔行归 Mapper .
+        本层不加自己的判断 : 差集归 Repo , 剔行归 CommandMapper .
     */
     @Test
     void 清理无头chunk走装载_扫_剔三步() throws Exception {
         RecordingMapper mapper = new RecordingMapper();
         /* 仓库里两块 : 一块仍被引用 ( alive ) , 一块是孤儿 ( orphan ) . */
         mapper.refByVersion.put(100L, Set.of("alive"));
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        CommandService layer = new CommandService(mapper, new NullChunkManager(), new NullLockManager());
 
         assertEquals(1, layer.cleanHeadlessChunk(7L));
         assertEquals(List.of("getRepoForCleanChunk:7", "saveForClean:7"), mapper.calls,
@@ -220,16 +220,16 @@ class OperationLayerTest {
 
         /* 先真备份一遍 , 得到一份 CONTENT 档的版本 . */
         RecordingChunkManager store = new RecordingChunkManager();
-        Version backedUp = new MapperStub() {
-        }.newVersionForGenerate(MapperStub.REPO_ID, source, MapperStub.VERSION_ID);
+        Version backedUp = new CommandMapperStub() {
+        }.newVersionForGenerate(CommandMapperStub.REPO_ID, source, CommandMapperStub.VERSION_ID);
         backedUp.initBackUp(store);
 
         /* 模拟"从库里载回来" : 只认 versionId . */
         LoadOnlyMapper mapper = new LoadOnlyMapper(backedUp);
-        OperationLayer layer = new OperationLayer(mapper, store, new NullLockManager());
+        CommandService layer = new CommandService(mapper, store, new NullLockManager());
 
         Path out = Files.createTempDirectory("restore-out");
-        layer.restoreVersionTo(MapperStub.VERSION_ID, out);
+        layer.restoreVersionTo(CommandMapperStub.VERSION_ID, out);
 
         assertEquals("hello", Files.readString(out.resolve("a.txt")));
         assertEquals("world!", Files.readString(out.resolve("sub/b.txt")));
@@ -237,9 +237,14 @@ class OperationLayerTest {
                 "只应调用一次显式载入 , 且不得写库");
     }
 
-    /* 只实现"取还原档版本"这一条路的 Mapper 桩 ,
+    /* 只实现"取还原档版本"这一条路的 CommandMapper 桩 ,
        并记下被调用过的接口名 , 以便断言还原不改写数据库 . */
-    private static final class LoadOnlyMapper extends MapperStub {
+    private static final class LoadOnlyMapper extends CommandMapperStub {
+        @Override
+        public <T> T withinTransaction(java.util.function.Supplier<T> action) {
+            return action.get();
+        }
+
         final List<String> calls = new ArrayList<>();
         private final Version loaded;
 
@@ -281,8 +286,18 @@ class OperationLayerTest {
         }
     }
 
-    /* 记录调用次序的 Mapper 桩 . */
-    private static final class RecordingMapper extends MapperStub {
+    /* 记录调用次序的 CommandMapper 桩 . */
+    private static final class RecordingMapper extends CommandMapperStub {
+        @Override
+        public Repo getRepoForMaintainPathStatus(Long repoId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void saveForMaintPthSts(Repo repo) {
+            throw new UnsupportedOperationException();
+        }
+
         final java.util.Map<Long, Set<String>> refByVersion = new java.util.LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
 
@@ -326,7 +341,7 @@ class OperationLayerTest {
         public Repo getRepoForMaintainPath(Long repoId) {
             calls.add("getRepoForMaintainPath");
             /* 前置校验只看 targetPath 有没有 —— 备份用例里它就是待备份的那棵树 . */
-            return Mapper.newRepo(repoId, targetForVersion, Instant.now(), List.of(),
+            return CommandMapper.newRepo(repoId, targetForVersion, Instant.now(), List.of(),
                     com.lsla.lslanoe.Domain.repository.PathStatus.REACHABLE);
         }
 
@@ -335,7 +350,7 @@ class OperationLayerTest {
             calls.add("generateVersion");
             if (targetForVersion != null) {
                 /* 生成出来的实例必须是 GENERATED 档 —— 否则 initBackUp 会拒绝它 . */
-                return newVersionForGenerate(repoId, targetForVersion, MapperStub.VERSION_ID);
+                return newVersionForGenerate(repoId, targetForVersion, CommandMapperStub.VERSION_ID);
             }
             return super.generateVersion(repoId);
         }

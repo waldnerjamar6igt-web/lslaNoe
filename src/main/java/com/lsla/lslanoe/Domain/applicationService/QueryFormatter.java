@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.QueryLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -9,8 +9,8 @@ import java.util.List;
     把查询结果**排成给人看的文字** .
     它是纯静态工具 : 无状态 , 不持有任何东西 , 也不知道终端在哪里 .
 
-    **它为什么与 QueryLayer 分开** :
-    QueryLayer 的职责是"取什么、怎么排" ,
+    **它为什么与 QueryService 分开** :
+    QueryService 的职责是"取什么、怎么排" ,
     本类的职责是"怎么写得让人一眼看懂" ——
     两件事的变化原因不同 ( 换界面 , 换列宽 , 换语言 ) ,
     合在一起就会让"多显示一列"变成"改查询层" .
@@ -26,7 +26,7 @@ import java.util.List;
     1. **只做格式化** : 输入记录 , 输出字符串行 , 不查任何东西 .
     2. **不写终端** : 它返回行 , 由调用方决定印到哪里 ( 控制台 / 日志 / 测试断言 ) .
        这样同一份格式化逻辑可以在测试里被断言 , 而不必去截获标准输出 .
-    3. 边界 : 不排序 , 不汇总 , 不判断 — 顺序由 QueryLayer 决定 .
+    3. 边界 : 不排序 , 不汇总 , 不判断 — 顺序由 QueryService 决定 .
 */
 /* 一致性 :
     竞写 : 无 . 纯函数 , 不触碰任何共享状态 .
@@ -44,10 +44,10 @@ public final class QueryFormatter {
         把仓库摘要列表排成一行一条 .
     */
     /* 一致性 : 竞写无 ; 原子性不适用 . */
-    public static List<String> formatRepos(List<QueryLayer.RepoSummary> repos) {
+    public static List<String> formatRepos(List<QueryService.RepoSummary> repos) {
         List<String> lines = new ArrayList<>(repos.size() + 1);
         lines.add("repoId  版本数  路径状态       形态        备份目标");
-        for (QueryLayer.RepoSummary repo : repos) {
+        for (QueryService.RepoSummary repo : repos) {
             lines.add(String.format("%-6s  %-6d  %-12s  %-10s  %s",
                     repo.repoId(), repo.versionCount(),
                     repo.pathStatus() == null ? "-" : repo.pathStatus().name(),
@@ -64,7 +64,7 @@ public final class QueryFormatter {
         把一个仓库的详情排成若干行 .
     */
     /* 一致性 : 竞写无 ; 原子性不适用 . */
-    public static List<String> formatRepoDetail(QueryLayer.RepoDetail detail) {
+    public static List<String> formatRepoDetail(QueryService.RepoDetail detail) {
         List<String> lines = new ArrayList<>(formatRepos(List.of(detail.summary())));
         lines.add("版本数      : " + detail.versionCount());
         lines.add("最早备份    : " + time(detail.earliestVersionTime()));
@@ -79,10 +79,10 @@ public final class QueryFormatter {
         把一页版本摘要排成一行一条 , 末行给出分页信息 .
     */
     /* 一致性 : 竞写无 ; 原子性不适用 . */
-    public static List<String> formatVersions(QueryLayer.Page<QueryLayer.VersionSummary> page) {
+    public static List<String> formatVersions(QueryService.Page<QueryService.VersionSummary> page) {
         List<String> lines = new ArrayList<>(page.items().size() + 2);
         lines.add("versionId  备份时刻             备份目标");
-        for (QueryLayer.VersionSummary version : page.items()) {
+        for (QueryService.VersionSummary version : page.items()) {
             lines.add(String.format("%-10s  %-19s  %s",
                     version.versionId(), time(version.generateTime()), version.targetPath()));
         }
@@ -98,7 +98,7 @@ public final class QueryFormatter {
         把一个版本的内容详情排成"树 + 文件表" .
     */
     /* 一致性 : 竞写无 ; 原子性不适用 . */
-    public static List<String> formatVersionDetail(QueryLayer.VersionDetail detail) {
+    public static List<String> formatVersionDetail(QueryService.VersionDetail detail) {
         List<String> lines = new ArrayList<>();
         lines.add("版本 " + detail.summary().versionId()
                 + "  备份时刻 " + time(detail.summary().generateTime()));
@@ -107,7 +107,7 @@ public final class QueryFormatter {
             walk(detail.folderTree(), 1, lines);
         }
         lines.add("文件 (" + detail.files().size() + " 个 , 共 " + detail.totalBytes() + " 字节) :");
-        for (QueryLayer.FileSummary file : detail.files()) {
+        for (QueryService.FileSummary file : detail.files()) {
             lines.add(String.format("  %-12d  %s",
                     file.size(), file.relativePath().isEmpty() ? "(根 , 单文件)" : file.relativePath()));
         }
@@ -118,7 +118,7 @@ public final class QueryFormatter {
         把仓库统计排成若干行 , 并且**必须把"不是磁盘实占"写在结果里** .
     */
     /* 一致性 : 竞写无 ; 原子性不适用 . */
-    public static List<String> formatRepoStats(QueryLayer.RepoStats stats) {
+    public static List<String> formatRepoStats(QueryService.RepoStats stats) {
         List<String> lines = new ArrayList<>();
         lines.add("仓库        : " + stats.repoId());
         lines.add("版本数      : " + stats.versionCount());
@@ -131,17 +131,17 @@ public final class QueryFormatter {
         return lines;
     }
 
-    private static void walk(QueryLayer.FolderNodeView node, int depth, List<String> lines) {
+    private static void walk(QueryService.FolderNodeView node, int depth, List<String> lines) {
         String indent = "  ".repeat(depth);
         lines.add(indent + name(node) + "/");
-        for (QueryLayer.FolderNodeView child : node.children()) {
+        for (QueryService.FolderNodeView child : node.children()) {
             walk(child, depth + 1, lines);
         }
     }
 
     /* 职责 : 只取相对路径的末段 —— 缩进已经表达了层级 ,
        再写一遍全路径会让树读起来像列表 . */
-    private static String name(QueryLayer.FolderNodeView node) {
+    private static String name(QueryService.FolderNodeView node) {
         String path = node.relativePath();
         if (path == null || path.isEmpty()) {
             return "(根)";

@@ -30,7 +30,7 @@ package com.lsla.lslanoe.Domain.repository;
     那里已经先问过状态 : 路径是否可达 .
     **本异常最有价值的一面 , 是它把"路径不可达"这件事 , 变成了可被上层统一处置的事件** :
     上层收到它之后 , 会去触发一次立即的状态维护
-    ( OperationLayer.maintainRepoPathStatus ) ;
+    ( CommandService.maintainRepoPathStatus ) ;
     那一次与自动维护者之间的次序 , 本该由门锁保证 ——
     而门锁**尚未接入** , 故此刻两个来源只是各探各的 .
     若这层互斥长期缺席 , 用户看到的就会是"状态迟迟不更新" .

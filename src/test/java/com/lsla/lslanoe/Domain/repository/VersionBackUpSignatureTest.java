@@ -46,8 +46,8 @@ class VersionBackUpSignatureTest {
         Files.writeString(root.resolve("sub/b.txt"), "world!");
 
         RecordingChunkManager chunkManager = new RecordingChunkManager();
-        Version version = new MapperStub() {
-        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        Version version = new CommandMapperStub() {
+        }.newVersionForGenerate(CommandMapperStub.REPO_ID, root, CommandMapperStub.VERSION_ID);
 
         version.initBackUp(chunkManager);
 
@@ -72,7 +72,7 @@ class VersionBackUpSignatureTest {
     */
     @Test
     void 空壳版本只装到身份档() {
-        Version version = new MapperStub() {
+        Version version = new CommandMapperStub() {
         }.newVersion(1L);
         assertEquals(Version.LoadScope.IDENTITY, version.getLoadedScope());
         assertThrows(IllegalStateException.class, version::getFolderStructure);
@@ -92,8 +92,8 @@ class VersionBackUpSignatureTest {
     void 元信息档可以呈现内容但不能还原() throws Exception {
         Path root = Files.createTempDirectory("metainfo-scope");
         Files.writeString(root.resolve("a.txt"), "hello");
-        Version version = new MapperStub() {
-        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        Version version = new CommandMapperStub() {
+        }.newVersionForGenerate(CommandMapperStub.REPO_ID, root, CommandMapperStub.VERSION_ID);
         version.initBackUp(new RecordingChunkManager());
 
         /* 把同一份内容降级成"只带元信息"的实例 ( chunk 顺序表清空 ) ,
@@ -103,8 +103,8 @@ class VersionBackUpSignatureTest {
                         f.getPermissions(), f.getOwner(), f.getGroup(), List.of(),
                         f.getFileId(), f.getVersionId(), f.getRepoId()))
                 .toList();
-        Version downgraded = new MapperStub() {
-        }.newVersion(MapperStub.REPO_ID, version.getFolderStructure(), metaOnly,
+        Version downgraded = new CommandMapperStub() {
+        }.newVersion(CommandMapperStub.REPO_ID, version.getFolderStructure(), metaOnly,
                 Version.LoadScope.META_INFO);
 
         assertEquals(Version.LoadScope.META_INFO, downgraded.getLoadedScope());
@@ -131,14 +131,14 @@ class VersionBackUpSignatureTest {
     void 单文件repo的版本可还原到指定位置() throws Exception {
         ChunkManager chunkManager = new ByteChunkManager();
         Path chosen = Files.createTempDirectory("single-file-restore");
-        Repo repo = new MapperStub() {
+        Repo repo = new CommandMapperStub() {
         }.newRepo(Path.of("/a/b/notes.txt"));
         assertEquals(Repo.RepoType.FILE, repo.getRepoType());
 
         File only = new File(Path.of(""), 3L, Instant.now(), Set.of(), null, null,
-                List.of("h-notes"), 7L, MapperStub.VERSION_ID, MapperStub.REPO_ID);
-        Version version = new MapperStub() {
-        }.newVersion(MapperStub.REPO_ID, null, List.of(only));
+                List.of("h-notes"), 7L, CommandMapperStub.VERSION_ID, CommandMapperStub.REPO_ID);
+        Version version = new CommandMapperStub() {
+        }.newVersion(CommandMapperStub.REPO_ID, null, List.of(only));
         assertEquals(1, version.getFiles().size());
 
         Path outputRoot = repo.resolveOutputRoot(chosen);
@@ -184,8 +184,8 @@ class VersionBackUpSignatureTest {
 
         /* 依某个文件的 chunk 顺序表把内容拼回去 . */
         String contentOf(Path file) throws Exception {
-            Version single = new MapperStub() {
-            }.newVersionForGenerate(MapperStub.REPO_ID, file, MapperStub.VERSION_ID);
+            Version single = new CommandMapperStub() {
+            }.newVersionForGenerate(CommandMapperStub.REPO_ID, file, CommandMapperStub.VERSION_ID);
             single.initBackUp(new ChunkManagerStub() {
                 @Override
                 public void writeChunk(Long repoId, String chunkHash, byte[] content) {
@@ -194,7 +194,7 @@ class VersionBackUpSignatureTest {
             });
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             for (String hash : single.getFiles().get(0).getChunkHashList()) {
-                out.write(readChunk(MapperStub.REPO_ID, hash));
+                out.write(readChunk(CommandMapperStub.REPO_ID, hash));
             }
             return out.toString(java.nio.charset.StandardCharsets.UTF_8);
         }
