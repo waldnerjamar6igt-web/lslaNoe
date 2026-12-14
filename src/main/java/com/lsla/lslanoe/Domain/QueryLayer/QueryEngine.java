@@ -14,14 +14,11 @@ import java.util.Optional;
     与 Mapper 的区别不在于能力 , 而在于**站位** :
         Mapper 是"数据的进出通道" , 面向写入与装载 ;
         本端口是"查询的事实来源" , 面向呈现与统计 .
-    两者都可能是同一个实现 ( 见 MapperQueryEngine ) , 但上层只该认识其中一个 .
-
-    **合并策略 ( 给人看的 , 不是给编译器的 )** :
-    项目里 RepoQueryEngine 已经是查询引擎 , 且正被另一条工作线扩展 ( 要支撑版本对比 ) .
-    正确的终局是 **RepoQueryEngine 实现本端口** , 然后删掉 MapperQueryEngine ——
-    一个端口只该有一个实现者 .
-    之所以现在由 MapperQueryEngine 顶着 , 是为了不在同一条时间线上
-    与那边同时改同一个类 .
+    **两者本可以是同一个实现 , 而上层只该认识本端口** ——
+    实际也正是如此 : 实现是本包内的 RepoQueryEngine , 一个端口只有一个实现者 .
+    **它与实现同住本包** :
+    端口引用实现产出的快照类型 ( VersionVO ) , 实现又实现端口 ——
+    若分居两包 , 两包就会互指 . 合到一处 , 那条环就不存在了 .
 */
 /* 影射的数据 :
     无 . 它不持有任何业务数据 , 每次调用即取即用 .
@@ -120,7 +117,7 @@ public interface QueryEngine {
        输入 : versionId .
        输出 : 该版本的全貌 ( 结构 + 每个文件的身份与 chunk 顺序表 ) .
        一致性 : 单次读取原子 ; 与另一次读取不构成快照 . */
-    com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO getVersionVOForDiff(Long versionId)
+    com.lsla.lslanoe.Domain.QueryLayer.VersionVO getVersionVOForDiff(Long versionId)
             throws java.sql.SQLException;
 
     /* 职责 : 取一个 repo 的自动备份设置 .

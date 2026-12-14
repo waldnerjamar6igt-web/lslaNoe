@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.AutoRepoMaintainer;
+package com.lsla.lslanoe.Domain.AutoMaintenance;
 /* 组件释意 :
     Repo 的自动维护者 .
     它是"定期看一眼每个 repo 的目标路径还在不在 , 并把结果记下来"这件事的归属者 .

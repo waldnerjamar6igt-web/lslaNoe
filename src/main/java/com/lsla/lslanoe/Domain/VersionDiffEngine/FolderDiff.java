@@ -1,6 +1,6 @@
-package com.lsla.lslanoe.Domain.VersionDiff;
+package com.lsla.lslanoe.Domain.VersionDiffEngine;
 
-import com.lsla.lslanoe.Domain.RepoQueryEngine.FolderNodeVO;
+import com.lsla.lslanoe.Domain.QueryLayer.FolderNodeVO;
 
 import java.nio.file.Path;
 import java.util.Objects;

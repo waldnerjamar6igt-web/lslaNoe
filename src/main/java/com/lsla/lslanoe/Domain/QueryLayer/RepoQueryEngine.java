@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.RepoQueryEngine;
+package com.lsla.lslanoe.Domain.QueryLayer;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.Repo;

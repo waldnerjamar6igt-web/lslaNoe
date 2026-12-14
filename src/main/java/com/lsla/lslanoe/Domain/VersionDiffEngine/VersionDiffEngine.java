@@ -1,8 +1,8 @@
-package com.lsla.lslanoe.Domain.VersionDiff;
+package com.lsla.lslanoe.Domain.VersionDiffEngine;
 
-import com.lsla.lslanoe.Domain.RepoQueryEngine.FileVO;
-import com.lsla.lslanoe.Domain.RepoQueryEngine.FolderNodeVO;
-import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
+import com.lsla.lslanoe.Domain.QueryLayer.FileVO;
+import com.lsla.lslanoe.Domain.QueryLayer.FolderNodeVO;
+import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
 
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;

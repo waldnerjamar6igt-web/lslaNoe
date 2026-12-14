@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.VersionDiff;
+package com.lsla.lslanoe.Domain.VersionDiffEngine;
 
 /* 组件释意 :
     **两版之间在 chunk 层面的账** .

@@ -1,8 +1,8 @@
 package com.lsla.lslanoe.Domain.QueryLayer;
 
-import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
-import com.lsla.lslanoe.Domain.VersionDiff.VersionDiff;
-import com.lsla.lslanoe.Domain.VersionDiff.VersionDiffEngine;
+import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
+import com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiff;
+import com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiffEngine;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;

@@ -2,7 +2,7 @@ package com.lsla.lslanoe.Domain.OperationLayer;
 
 import com.lsla.lslanoe.Domain.repository.BackupPathUnreachableException;
 import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
-import com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine;
+import com.lsla.lslanoe.Domain.QueryLayer.RepoQueryEngine;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.MapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;

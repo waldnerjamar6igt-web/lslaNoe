@@ -1,7 +1,7 @@
 package com.lsla.lslanoe.Domain.QueryLayer;
 
-import com.lsla.lslanoe.Domain.RepoQueryEngine.FileVO;
-import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
+import com.lsla.lslanoe.Domain.QueryLayer.FileVO;
+import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.Repo;
@@ -293,13 +293,13 @@ class QueryLayerTest {
         engine.snapshots.put(100L, before);
         engine.snapshots.put(101L, after);
 
-        com.lsla.lslanoe.Domain.VersionDiff.VersionDiff diff =
+        com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiff diff =
                 new QueryLayer(engine).cmpVersionDiff(100L, 101L);
 
         assertEquals(List.of("100:101"), engine.sameRepoChecks, "第一步必须是同仓校验");
         assertEquals(List.of(100L, 101L), engine.snapshotsRequested, "快照必须按 前 → 后 取");
         assertTrue(diff.files().stream().anyMatch(d -> d.operation()
-                == com.lsla.lslanoe.Domain.VersionDiff.FileDiff.FileOperation.CONTENT_CHANGED),
+                == com.lsla.lslanoe.Domain.VersionDiffEngine.FileDiff.FileOperation.CONTENT_CHANGED),
                 "内容不同应判成 CONTENT_CHANGED");
     }
 
@@ -381,14 +381,14 @@ class QueryLayerTest {
 
         /* 对比快照 : 交一份预先备好的 VO . */
         @Override
-        public com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO getVersionVOForDiff(Long versionId) {
+        public com.lsla.lslanoe.Domain.QueryLayer.VersionVO getVersionVOForDiff(Long versionId) {
             snapshotsRequested.add(versionId);
             return snapshots.get(versionId);
         }
 
         final List<String> sameRepoChecks = new ArrayList<>();
         final List<Long> snapshotsRequested = new ArrayList<>();
-        final Map<Long, com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO> snapshots = new HashMap<>();
+        final Map<Long, com.lsla.lslanoe.Domain.QueryLayer.VersionVO> snapshots = new HashMap<>();
         final Map<Long, Long> versionRepo = new HashMap<>();
 
         private Long repoOf(Long versionId) {

@@ -1,4 +1,4 @@
-package com.lsla.lslanoe.Domain.VersionDiff;
+package com.lsla.lslanoe.Domain.VersionDiffEngine;
 
 /* 组件释意 :
     一次对比的**总账** : 各类文件操作各有多少 , 以及三个口径的字节量 .
