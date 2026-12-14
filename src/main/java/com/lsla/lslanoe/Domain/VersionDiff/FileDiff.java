@@ -7,36 +7,50 @@ import java.util.List;
 import java.util.Objects;
 
 /* 组件释意 :
-    **一个文件在两版之间的结论** .
-    它是 cmpDiff 的主要产出 : 一个路径上发生了什么 , 一句话说得清 ,
-    且这句话用上了 intnlFileId —— 光是"这个路径的文件变了"是不够的 ,
-    真正要说清的是"**是不是同一个文件的后来者**" .
+    **一个文件在两版之间发生的那一件事** , 一条记录一件事 .
+    原话 : "重点在显示文件的变化 , intnlFileId 相同的文件认为是同一个文件 ,
+            要能表明其 路径移动 , 重新命名 , 出现内容改变 , 和 删除 消失 , 新增等 操作" .
+
+    **配对的唯一主键是 intnlFileId** :
+    两版身份相同 → 同一个文件 , 于是"路径变了没有"与"内容变了没有"分别回答 ;
+    身份只在一侧 → 那个文件被删了 , 或新出现 .
+    **故同一个路径上换了身份 , 会得到两条记录 ( 一条删 、一条增 )** :
+    按本类的口径 , 那不是"同一个文件被改写" , 而是"一个文件消失了 , 另一个来了" .
 */
 /* 影射的数据 :
-    一 , **relativePath** : 该结论所在的路径 ( 出现在哪一版就在哪一版 ) .
-    二 , **kind** : 结论的种类 , 见 ChangeKind .
-    三 , **intnlFileId** : 参与判断的历史内部身份 ; 无法判定时为 null .
-    四 , **before / after** : 该路径在前 / 后一版的 FileVO ;
-        只有一侧存在时 , 另一侧为 null .
-    五 , **content** : 内容差异明细 ; 两侧都存在时才有 , 否则为 null .
-    六 , **metadata** : 属性差异列表 ; 两侧都存在时才有 , 否则为空 .
-    七 , **explanation** : 一句中文结论 , 直接把"这是什么变化"说出来 .
+    一 , **operation** : 发生的是哪一种操作 , 见 FileOperation .
+    二 , **path** : 结论落在的路径 —— 新增 / 内容变 : 后一版路径 ;
+        删除 : 前一版路径 ; 移动 : **后一版 ( 新 ) 路径** .
+    三 , **previousPath** : 仅移动时有值 , 是前一版 ( 旧 ) 路径 ; 其余为 null .
+    四 , **moveKind** : 仅移动时有值 , 是"改名"还是"换了目录" , 见 MoveKind .
+    五 , **contentChanged** : 内容是否也变了 .
+        对移动 : 它在回答"搬家的同时改了内容没有" ;
+        对其它操作 : 恒为 false ( 新增 / 删除无所谓"变" , 内容变本身就是一个操作 ) .
+    六 , **intnlFileId** : 判定这是同一个文件所依据的身份 ; 身份缺失时有可能是 null .
+    七 , **before / after** : 两侧的 FileVO ; 缺失的一侧为 null .
+    八 , **content** : 内容差异明细 ; 两侧都在时才有 .
+    九 , **metadata** : 属性差异 ; 两侧都在时才有 .
+    十 , **explanation** : 一句中文结论 .
 */
 /* 拥有的状态 :
     全部字段都是 final 的 record 分量 , 构造后不可变 .
 */
 /* 职责和边界 :
-    1. 只承载数据 . 判定与措辞全在 VersionDiffEngine .
-    2. **explanation 与 kind 不重复** : kind 是机器可判的枚举 ,
-       explanation 是给人看的一句话 ; 两者由同一处事实产生 , 不会互相矛盾 .
+    1. 只承载数据 ; 判定与措辞全在 VersionDiffEngine .
+    2. **一条记录只讲一件事** : 搬家同时改了内容 , 也只出一条 ( operation = MOVED ,
+       contentChanged = true ) , 不拆成两条 , 因为那还是"同一个文件的一次搬家" .
+    3. 边界 : 不谈目录 , 不谈跨版本历史 , 不格式化 .
 */
 /* 一致性 :
     竞写 : 不存在 ( 不可变 ) .
     原子性 : 构造一次即成定格 .
 */
 public record FileDiff(
-        Path relativePath,
-        ChangeKind kind,
+        FileOperation operation,
+        Path path,
+        Path previousPath,
+        MoveKind moveKind,
+        boolean contentChanged,
         Long intnlFileId,
         FileVO before,
         FileVO after,
@@ -45,51 +59,73 @@ public record FileDiff(
         String explanation) {
 
     public FileDiff {
-        Objects.requireNonNull(relativePath, "relativePath");
-        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(operation, "operation");
+        Objects.requireNonNull(path, "path");
         Objects.requireNonNull(explanation, "explanation");
         metadata = metadata == null ? List.of() : List.copyOf(metadata);
+        if (operation == FileOperation.MOVED) {
+            Objects.requireNonNull(previousPath, "previousPath ( 移动必须有旧路径 )");
+            Objects.requireNonNull(moveKind, "moveKind ( 移动必须说明是改名还是换目录 )");
+        } else if (previousPath != null || moveKind != null) {
+            throw new IllegalArgumentException(
+                    "只有 MOVED 才带旧路径与移动种类 ; 本记录是 " + operation);
+        }
     }
 
     /* 组件释意 :
-        一个路径上的变化种类 .
-        **六个种类 , 其中 REPLACED_IDENTITY 要靠入参提供的身份字段才分得出** :
-        它表示"路径没变 , 但站在这个路径上的已经不是同一个文件" .
-        身份字段缺失时 , 本种类不会被判出 ( 见 VersionDiffEngine ) .
+        一个文件在两版之间发生的那**一件事** .
+        它刻意不含"未变" —— 未变的文件不出记录 , 只进总账计数 .
     */
     /* 职责和边界 :
-        1. 每个值只回答"这是什么变化" , 不含程度与原因 .
-        2. **ADDED / REMOVED 按路径口径** :
-           若某个"新增"其实是老文件换了位置 , 它不会被记成 ADDED ,
-           而是记成 MOVED ( 见 MovedFile ) .
+        1. 五种 ; 互斥 , 一条记录只取一个 .
+        2. **没有"被顶替"这一种** : 身份不同即不是同一个文件 ,
+           于是那个路径上会得到"一条删除 + 一条新增" .
     */
     /* 一致性 :
         竞写 : 不涉及 ( 枚举常量 ) .
         原子性 : 不涉及 .
     */
-    public enum ChangeKind {
+    public enum FileOperation {
 
-        /* 只在前一版存在 —— 被删掉了 ( 且它的身份没有在后者里出现 ) . */
-        REMOVED,
-
-        /* 只在后一版存在 —— 是新出现的文件 ( 它的身份在前一版里没出现过 ) . */
+        /* 后一版有 , 前一版没有 ( 该身份此前不存在 ) . */
         ADDED,
 
-        /* 两版同一路径 , 同一历史身份 , **内容变了** :
-           这是最典型的"同一个文件被改写" . */
+        /* 前一版有 , 后一版没有 ( 该身份此后不存在 ) . */
+        REMOVED,
+
+        /* 同一个身份 , **路径变了** . 内容变没变另见 contentChanged .
+           改名与换目录的区别见 MoveKind . */
+        MOVED,
+
+        /* 同一个身份 , 路径没变 , **内容变了** . */
         CONTENT_CHANGED,
 
-        /* 两版同一路径 , 同一历史身份 , **内容一模一样 , 只有属性变了** :
-           权限 / 属主 / 属组 / 修改时刻 . */
-        METADATA_CHANGED,
+        /* 同一个身份 , 路径与内容都没变 , **只有属性变了** ( 权限 / 属主 / 属组 / 修改时刻 ) . */
+        METADATA_CHANGED
+    }
 
-        /* 两版同一路径 , 同一历史身份 , 内容与属性**都没变** . */
-        UNCHANGED,
+    /* 组件释意 :
+        移动的两种形态 , 由"路径里变的是哪一截"决定 :
+        目录不变而文件名变 → 改名 ; 文件名不变而目录变 → 换目录 .
+        **两种都变**时归入 RENAMED_AND_RELOCATED , 不硬塞进任何一个 .
+    */
+    /* 职责和边界 :
+        1. 只描述路径的哪一截变了 , 不涉及原因 .
+        2. 边界 : 不认识目录树 , 也不推断目录搬家 ( 那不在本引擎的范围内 ) .
+    */
+    /* 一致性 :
+        竞写 : 不涉及 .
+        原子性 : 不涉及 .
+    */
+    public enum MoveKind {
 
-        /* 两版同一路径 , **历史身份不同** :
-           站在这个路径上的已经是另一个文件了 ( 删一个再建一个 , 或从别处搬来顶替 ) .
-           它可能连内容都不一样 , 也可能内容完全相同 ( 复制过来的 ) ——
-           故本种类**不断言内容是否变化** , 内容差异另见 content 字段 . */
-        REPLACED_IDENTITY
+        /* 同一个父目录 , 文件名变了 : 重命名 . */
+        RENAMED,
+
+        /* 文件名没变 , 父目录变了 : 移动位置 . */
+        RELOCATED,
+
+        /* 文件名与父目录都变了 . */
+        RENAMED_AND_RELOCATED
     }
 }

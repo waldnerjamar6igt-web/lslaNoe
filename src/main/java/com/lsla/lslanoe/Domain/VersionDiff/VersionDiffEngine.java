@@ -10,10 +10,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -24,8 +21,7 @@ import java.util.TreeSet;
 /* 组件释意 :
     **版本对比的函数类** .
     它只有一个用途 : 把两份 VersionVO 变成一份 VersionDiff .
-    原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用 ,
-            不提供状态和数据存储" .
+    原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用 , 不提供状态和数据存储" .
     故 : 构造器私有 , 类 final , 全部方法 static , 一个字段也没有 .
 */
 /* 影射的数据 :
@@ -33,38 +29,39 @@ import java.util.TreeSet;
     中间状态只活在一次调用自己的栈上 .
 */
 /* 拥有的状态 :
-    无 . 连一个 static 字段都没有 .
+    无 . 连一个 static 字段都没有 ( 唯一的常量是"最多报几个差异下标" ) .
 */
 /* 职责和边界 :
     1. **只比对 , 不取数** : 它不认识 Mapper , 不知道 Version 怎么装载 ,
        拿到的就是两份已经装齐的 VO .
-    2. **只读 VO , 不碰任何业务对象** : 不调用 File 的任何方法 ,
-       也不需要 Version 的实例 , 故本类可以在任何地方随手调用 .
-    3. **判定全部在此** : 什么叫"内容变了" , 什么叫"换了位置" ,
-       什么叫"同一个文件的后来者" —— 判据都写在本类里 , 不下放给 VO .
-    4. 边界 : 不格式化 , 不打印 , 不写库 .
+    2. **只读 VO , 不碰任何业务对象** : 不调用 File 或 Version 的任何方法 ,
+       故本类可以在任何地方随手调用 .
+    3. **判定全部在此** : 什么叫"同一个文件" , 什么叫"改名" ,
+       什么叫"内容变了" —— 判据都写在本类里 , 不下放给 VO .
+    4. **不管文件夹的迁移与属性** : 文件夹只按路径判"有 / 没有" .
+    5. 边界 : 不格式化 , 不打印 , 不写库 .
 
     **它对备份与切分机制不作任何要求** :
     本类是"两份 VO 之间"的纯函数 , 两个输入是既成事实 .
     它**不假定** chunkHashList 是怎么切出来的 , 也**不假定** intnlFileId 是怎么定下来的 ;
     那些是 Version 与 File 在备份时的事 , 本类一概不参与、不评判、不要求改变 .
-    输入若没带齐 ( 身份为 null , 或块清单为空而大小非零 ) ,
-    本类就**降级并写明** , 而不是为了得出结论去假设机制的某种性质 .
 
     **判定口径 ( 本类的全部知识 , 全部只针对入参数据 )** :
-    一 , **内容是否相同** : 比两块清单 ( chunkHashList ) 是否逐项一致 .
-        清单是"内容指纹" : 同一份内容切两次得到同一张清单 ( 切分对内容确定 ) ,
-        故清单一致即视为内容一致 .
-        本类**只说"指纹相同"** , 不说"我读过字节" —— 它手里没有字节 .
-        若某一侧清单为空而大小非零 , 说明这份 VO 没装内容 ,
-        此时**不可验证** , 按"变化"处理并记进 notes 。
-    二 , **是否是同一个文件的后来者** : 比 intnlFileId .
-        它是入参提供的一个身份字段 ; 两版的值相同 , 才认作同一个文件的演进 .
-    三 , **是否换了位置** : 前一版某路径与后一版另一路径 , intnlFileId 相同 .
-        按路径比对永远得不出这条结论 —— 它只会说"删了一个 , 又加了一个" .
-    四 , **目录搬家** : 由文件身份**推断** , 见 MovedFolder 的说明 .
-    五 , 两侧身份缺失 ( null ) 时 , 身份类判定一律不生效 ,
-        并在 notes 里写明 —— 宁可少说 , 不可猜错 .
+    一 , **同一个文件** : 两版 intnlFileId 相同 , 即认定为同一个文件 .
+        这是主键 ; 路径只是它的一个属性 ( 路径变了 = 移动或改名 ) .
+        **身份不同 , 哪怕路径相同 , 也是两个文件** —— 于是得到"一条删除 + 一条新增" .
+    二 , **内容是否相同** : 比两块清单 ( chunkHashList ) 是否逐项一致 .
+        清单是内容指纹 : 同一份内容切两次得到同一张清单 , 故清单一致即视为内容一致 .
+        **指纹不可用时降级** : 若某一侧清单为空而大小非零 ( 没装内容 ) ,
+        改按 ( 大小 , 修改时刻 ) 判断 , 并在 ContentChange.basis 与 notes 里写明 .
+    三 , **移动还是改名** : 比新旧路径的两截 ——
+        父目录同而文件名变 → 改名 ; 文件名同而父目录变 → 移动 ;
+        两截都变 → 归入"改名且移动" , 不硬塞进任何一个 .
+    四 , **文件夹 : 只看路径在不在** .
+        两版都有的路径不出记录 ; 只在一侧有的 , 分别记"新增"与"删除" .
+        **不判目录的迁移** , 也不比目录的属性 .
+    五 , 身份缺失 ( null ) 的那些文件 , 才退回按路径配对 , 并写进 notes ——
+        宁可少说 , 不可猜错 .
 */
 /* 一致性 :
     竞写 : **不存在** . 本类无状态 , 不写任何共享数据 ,
@@ -77,6 +74,9 @@ public final class VersionDiffEngine {
     /* 清单比对时最多报出前几个不同位置的下标 , 免得差异列表过长 . */
     private static final int MAX_REPORTED_CHUNK_INDEXES = 20;
 
+    /* 路径排序一律用它 , 使输出次序与平台无关且稳定 . */
+    private static final Comparator<Path> PATH_ORDER = Comparator.comparing(Path::toString);
+
     private VersionDiffEngine() {
         throw new AssertionError("函数类 , 不得实例化");
     }
@@ -88,15 +88,14 @@ public final class VersionDiffEngine {
         输入前一版 ( before ) 与后一版 ( after ) 的 VersionVO ; 输出一份 VersionDiff .
     */
     /* 接口职责 :
-        按四个口径分别比对 , 互不重叠 :
-            一 , 路径口径 : 每个路径上的增删改 ;
-            二 , 身份口径 : 同一个 intnlFileId 换了位置 ;
-            三 , 目录口径 : 目录自身的增删与属性变化 ;
-            四 , 推断口径 : 整体目录搬家 .
-        再算两笔总账 : 条数与字节 ( DiffSummary ) , 块层面的空间账 ( ChunkDelta ) .
-        **次序固定为** : 先按路径配对 , 再用身份把"一删一增"归并成"搬家" ,
-        最后才落总账 —— 因为总账的口径取决于前面怎么归类 .
-        原话 : "我希望的是这个cmpDiff 函数 能 将 两个 版本的 全部差别直观的展示出来" .
+        按三条主键次序做 :
+            一 , **按身份配对** ( 有身份的 ) : 同身份即同一个文件 ,
+                 再看路径变没变 ( 移动 / 改名 ) 、内容变没变 ;
+            二 , **按路径兜底** ( 身份缺失的 ) : 只在这些文件上退回路径配对 ;
+            三 , **按路径判文件夹** : 只判有 / 没有 .
+        最后算两笔总账 : 条数与字节 ( DiffSummary ) , 块层面的空间账 ( ChunkDelta ) .
+        **次序固定** : 先身份后路径 , 否则一次搬家会被先按路径认成"删一个加一个" .
+        原话 : "重点在显示文件的变化 , intnlFileId 相同的文件认为是同一个文件" .
     */
     /* 一致性 :
         竞写 : 无 ( 本类无状态 ) .
@@ -111,229 +110,288 @@ public final class VersionDiffEngine {
                             + " ; 跨仓库的文件身份不可比 , 故拒绝比对");
         }
 
-        List<String> notes = new ArrayList<>();
+        Tally tally = new Tally();
 
-        /* ---- 一 , 索引两侧 ---- */
-        Map<Path, FileVO> beforeByPath = indexByPath(before);
-        Map<Path, FileVO> afterByPath = indexByPath(after);
+        /* 同一版内路径必须唯一 : 否则"这个路径上是哪个文件"无从回答 ,
+           配对与呈现都会失真 —— 故宁可当场失败 . */
+        requireUniquePaths(before);
+        requireUniquePaths(after);
 
-        boolean identityUsable = hasIdentityOnEveryFile(before) && hasIdentityOnEveryFile(after);
-        if (!identityUsable) {
-            notes.add("某一侧存在缺少历史内部身份的文件 : "
-                    + "搬家判定与\"身份被顶替\"判定在本轮未生效 , 退化为按路径与内容比对 .");
-        }
+        /* ---- 一 , 按身份配对 ---- */
+        Map<Long, List<FileVO>> byIdentityBefore = indexByIdentity(before);
+        Map<Long, List<FileVO>> byIdentityAfter = indexByIdentity(after);
 
-        /* ---- 二 , 路径口径 : 同路径先判 , 各自独有的先挂着 ---- */
-        Map<Path, FileDiff> samePathDiffs = new TreeMap<>(PATH_ORDER);
-        List<FileVO> onlyBeforeCandidates = new ArrayList<>();
-        List<FileVO> onlyAfterCandidates = new ArrayList<>();
+        Set<Long> identities = new TreeSet<>();
+        identities.addAll(byIdentityBefore.keySet());
+        identities.addAll(byIdentityAfter.keySet());
 
-        for (Map.Entry<Path, FileVO> e : beforeByPath.entrySet()) {
-            FileVO b = e.getValue();
-            FileVO a = afterByPath.get(e.getKey());
-            if (a == null) {
-                onlyBeforeCandidates.add(b);
-            } else {
-                samePathDiffs.put(e.getKey(), diffSamePath(e.getKey(), b, a, notes));
+        for (Long identity : identities) {
+            List<FileVO> bs = sortedByPath(byIdentityBefore.get(identity));
+            List<FileVO> as = sortedByPath(byIdentityAfter.get(identity));
+            if (bs.size() > 1 || as.size() > 1) {
+                tally.notes.add("内部身份 #" + identity + " 在某一侧被 "
+                        + Math.max(bs.size(), as.size()) + " 个路径共用 ( 内容相同所致 ) , "
+                        + "配对只是按路径就近 , 不代表哪一对才是真实的那次移动 .");
             }
-        }
-        for (Map.Entry<Path, FileVO> e : afterByPath.entrySet()) {
-            if (!beforeByPath.containsKey(e.getKey())) {
-                onlyAfterCandidates.add(e.getValue());
-            }
+            pairByIdentity(identity, bs, as, tally);
         }
 
-        /* ---- 三 , 身份口径 : 把"一删一增"归并成搬家 ---- */
-        List<MovedFile> moves = new ArrayList<>();
-        Set<Path> movedFrom = new HashSet<>();
-        Set<Path> movedTo = new HashSet<>();
-
-        if (identityUsable) {
-            matchMoves(onlyBeforeCandidates, onlyAfterCandidates, moves, movedFrom, movedTo, notes);
+        /* ---- 二 , 身份缺失的才按路径兜底 ---- */
+        List<FileVO> withoutIdentityBefore = filesWithoutIdentity(before);
+        List<FileVO> withoutIdentityAfter = filesWithoutIdentity(after);
+        if (!withoutIdentityBefore.isEmpty() || !withoutIdentityAfter.isEmpty()) {
+            tally.notes.add("有 " + (withoutIdentityBefore.size() + withoutIdentityAfter.size())
+                    + " 个文件缺少历史内部身份 , 它们退回按路径配对 ; "
+                    + "同一路径换了身份的情况在其中无法判出 .");
+            pairByPath(withoutIdentityBefore, withoutIdentityAfter, tally);
         }
 
-        /* ---- 四 , 落成人能读的 FileDiff ---- */
-        List<FileDiff> files = new ArrayList<>(samePathDiffs.values());
+        /* ---- 三 , 文件夹 : 只看路径在不在 ---- */
+        List<FolderDiff> folders = diffFolders(
+                flattenFolders(before.folderStructure()),
+                flattenFolders(after.folderStructure()));
 
-        for (FileVO b : onlyBeforeCandidates) {
-            if (movedFrom.contains(b.relativePath())) {
-                continue;   /* 它已经以"搬家"的身份进入 moves 一栏 */
-            }
-            files.add(new FileDiff(b.relativePath(), FileDiff.ChangeKind.REMOVED,
-                    b.intnlFileId(), b, null, null, List.of(),
-                    "删除 : 内部身份 #" + idText(b.intnlFileId()) + " , 原有 " + b.size() + " 字节 / "
-                            + b.chunkHashList().size() + " 块 , 这些块若无其他版本引用即可回收"));
-        }
-        for (FileVO a : onlyAfterCandidates) {
-            if (movedTo.contains(a.relativePath())) {
-                continue;   /* 同上 */
-            }
-            files.add(new FileDiff(a.relativePath(), FileDiff.ChangeKind.ADDED,
-                    a.intnlFileId(), null, a, null, List.of(),
-                    "新增 : 内部身份 #" + idText(a.intnlFileId()) + " , " + a.size() + " 字节 / "
-                            + a.chunkHashList().size() + " 块"));
-        }
+        tally.files.sort(Comparator.comparing(FileDiff::path, PATH_ORDER));
 
-        /* 搬家**不进 files 一栏** : 它一次涉及两个路径 ,
-           而 files 的每条记录只指一个路径 . 见 moves . */
-
-        files.sort(Comparator.comparing(FileDiff::relativePath, PATH_ORDER));
-
-        /* ---- 五 , 目录口径 ---- */
-        Map<Path, FolderNodeVO> beforeFolders = flattenFolders(before.folderStructure());
-        Map<Path, FolderNodeVO> afterFolders = flattenFolders(after.folderStructure());
-        List<FolderDiff> folders = diffFolders(beforeFolders, afterFolders);
-
-        /* ---- 六 , 推断口径 : 整体目录搬家 ---- */
-        List<MovedFolder> movedFolders = inferFolderMoves(
-                before, after, beforeFolders, afterFolders, notes);
-
-        /* ---- 七 , 两笔总账 ---- */
-        DiffSummary summary = summarize(files, moves);
-        ChunkDelta chunkDelta = chunkDelta(before, after);
-
-        return new VersionDiff(before.repoId(), before, after, summary, chunkDelta,
-                files, moves, folders, movedFolders, notes);
+        return new VersionDiff(before.repoId(), before, after,
+                summarize(tally), chunkDelta(before, after),
+                tally.files, folders, tally.notes);
     }
 
     /* 职责实现 :
-        比对两版中**同一路径**上的两个文件 .
+        把同一个身份在两侧的文件配成对 , 逐个产出结论 ; 配剩的是删与增 .
     */
     /* 接口职责 :
-        判据次序固定 , 先身份 , 再内容 , 最后属性 :
-        一 , 身份不同 → REPLACED_IDENTITY ( 内容变没变另见 content 字段 ) ;
-        二 , 身份相同 ( 或双方都无身份 ) 且内容不同 → CONTENT_CHANGED ;
-        三 , 内容相同但属性不同 → METADATA_CHANGED ;
-        四 , 全同 → UNCHANGED .
-        **身份优先于内容** : 一个文件被"删掉再放一个同内容的进去" ,
-        内容一模一样 , 但它已经不是原来那个文件了 —— 只有身份能说出这件事 .
+        **配对次序固定** :
+            一 , 先认"路径完全没变"的那一对 —— 那是同一个文件原地演进 , 最没有歧义 ;
+            二 , 剩下的按路径排序依次配 —— 配上的就是"移动 / 改名" ;
+            三 , 还配不上的 , 前一版侧记删除 , 后一版侧记新增 .
+        身份被多个路径共用时 , 第二条只是就近配对 , 已在 notes 里声明 .
     */
     /* 一致性 :
         竞写 : 无 . 纯函数 .
-        原子性 : 无中间态 .
+        原子性 : 无 .
     */
-    private static FileDiff diffSamePath(Path path, FileVO b, FileVO a, List<String> notes) {
+    private static void pairByIdentity(Long identity, List<FileVO> bs, List<FileVO> as,
+            Tally tally) {
+
+        List<FileVO> leftBefore = new ArrayList<>();
+        List<FileVO> leftAfter = new ArrayList<>(as);
+
+        /* 一 , 路径没变的先配 . */
+        for (FileVO b : bs) {
+            FileVO samePath = takeByPath(leftAfter, b.relativePath());
+            if (samePath != null) {
+                FileDiff diff = samePathOrNull(identity, b, samePath, tally.notes);
+                if (diff == null) {
+                    tally.unchanged++;          /* 全同 : 不出记录 , 只计数 */
+                } else {
+                    tally.files.add(diff);
+                }
+            } else {
+                leftBefore.add(b);
+            }
+        }
+
+        /* 二 , 剩下的 : 路径变了 , 配上的都算移动 ( 改名 / 换目录 ) . */
+        int paired = Math.min(leftBefore.size(), leftAfter.size());
+        for (int i = 0; i < paired; i++) {
+            tally.files.add(moved(identity, leftBefore.get(i), leftAfter.get(i), tally.notes));
+        }
+        for (int i = paired; i < leftBefore.size(); i++) {
+            tally.files.add(removed(leftBefore.get(i)));
+        }
+        for (int i = paired; i < leftAfter.size(); i++) {
+            tally.files.add(added(leftAfter.get(i)));
+        }
+    }
+
+    /* 职责实现 :
+        身份缺失时 , 退回按路径配对 —— 只在这些文件上退 .
+    */
+    /* 接口职责 :
+        同路径 → 按内容 / 属性比 ( 与身份无关的那部分结论仍然成立 ) ;
+        只在一侧 → 删 / 增 .
+        **不把身份缺失的文件与有身份的文件互相配对** :
+        那会凭空造出"搬家" .
+    */
+    /* 一致性 :
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
+    */
+    private static void pairByPath(List<FileVO> before, List<FileVO> after, Tally tally) {
+        Map<Path, FileVO> afterByPath = new LinkedHashMap<>();
+        for (FileVO a : sortedByPath(after)) {
+            afterByPath.put(a.relativePath(), a);
+        }
+        for (FileVO b : sortedByPath(before)) {
+            FileVO a = afterByPath.remove(b.relativePath());
+            if (a == null) {
+                tally.files.add(removed(b));
+            } else {
+                FileDiff diff = samePathOrNull(null, b, a, tally.notes);
+                if (diff == null) {
+                    tally.unchanged++;
+                } else {
+                    tally.files.add(diff);
+                }
+            }
+        }
+        for (FileVO a : afterByPath.values()) {
+            tally.files.add(added(a));
+        }
+    }
+
+    /* 职责实现 :
+        同一个文件、**路径没变** : 先比内容 , 再比属性 .
+    */
+    /* 接口职责 :
+        一 , 内容不同 → CONTENT_CHANGED ;
+        二 , 内容相同而属性不同 → METADATA_CHANGED ;
+        三 , 全同 → **返回 null** ( 不出记录 , 由调用方计入 unchanged ) .
+        本条与身份无关 : 身份只决定"是不是同一个文件" ,
+        一旦认定是同路径的同一个文件 , 剩下的就是内容与属性 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
+    */
+    private static FileDiff samePathOrNull(Long identity, FileVO b, FileVO a,
+            List<String> notes) {
+
         ContentChange content = contentChange(b, a, notes);
         List<MetadataChange> metadata = metadataChanges(b, a);
-        boolean sameIdentity = identitySame(b, a);
 
-        if (!sameIdentity) {
-            return new FileDiff(path, FileDiff.ChangeKind.REPLACED_IDENTITY, a.intnlFileId(),
-                    b, a, content, metadata,
-                    "路径未变 , 但内部身份由 #" + idText(b.intnlFileId()) + " 变为 #"
-                            + idText(a.intnlFileId()) + " —— 站在此路径上的已是另一个文件 ; 内容"
-                            + (content.equal() ? "完全相同 ( 很可能是复制过来的 )" : "也不同"));
-        }
         if (!content.equal()) {
-            return new FileDiff(path, FileDiff.ChangeKind.CONTENT_CHANGED, a.intnlFileId(),
-                    b, a, content, metadata,
-                    "同一内部身份 #" + idText(a.intnlFileId()) + " 的内容演进 : 新增 "
+            return new FileDiff(FileDiff.FileOperation.CONTENT_CHANGED, a.relativePath(),
+                    null, null, true, identity, b, a, content, metadata,
+                    "内容改变 ( 内部身份 #" + idText(identity) + " ) : 新增 "
                             + content.onlyInAfter() + " 块 , 消失 " + content.onlyInBefore()
                             + " 块 , 复用 " + content.sharedChunks() + " 块 ; 大小 "
                             + content.sizeBefore() + " → " + content.sizeAfter() + " 字节");
         }
         if (!metadata.isEmpty()) {
-            return new FileDiff(path, FileDiff.ChangeKind.METADATA_CHANGED, a.intnlFileId(),
-                    b, a, content, metadata,
-                    "内容逐字节未变 ; 仅属性变化 : " + metadataSummary(metadata));
+            return new FileDiff(FileDiff.FileOperation.METADATA_CHANGED, a.relativePath(),
+                    null, null, false, identity, b, a, content, metadata,
+                    "内容未变 ; 仅属性变化 : " + metadataSummary(metadata));
         }
-        return new FileDiff(path, FileDiff.ChangeKind.UNCHANGED, a.intnlFileId(),
-                b, a, content, List.of(), "完全未变");
+        return null;
     }
 
     /* 职责实现 :
-        用历史身份把"只在前一版"与"只在后一版"的路径配对成搬家 .
+        同一个文件、**路径变了** : 判是改名还是移动 , 并看内容是否同时变了 .
     */
     /* 接口职责 :
-        对每个仍挂着的前一版文件 , 在"只在后一版"的那一堆里找同一个 intnlFileId ;
-        找到即记一条 MovedFile , 双方各自从待定列表里划掉 .
-        **同一个身份被多个路径复用时** ( 硬链接式的内容重复 ) :
-        按路径排序后就近配对 , 并在 notes 里写明"只是就近配对" ,
-        不假装知道哪一对才是"真正的那一次搬家" .
+        路径两截各比一次 : 父目录同而文件名变 → 改名 ;
+        文件名同而父目录变 → 移动 ; 两截都变 → 改名且移动 .
+        内容是否变 , 与原地演进用同一套判据 .
     */
     /* 一致性 :
-        竞写 : 无 . 纯函数 , 只动本次调用自己的局部集合 .
-        原子性 : 配对要么成对完成 , 要么两边都不动 .
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
     */
-    private static void matchMoves(List<FileVO> onlyBefore, List<FileVO> onlyAfter,
-            List<MovedFile> moves, Set<Path> movedFrom, Set<Path> movedTo, List<String> notes) {
+    private static FileDiff moved(Long identity, FileVO b, FileVO a, List<String> notes) {
+        Path from = b.relativePath();
+        Path to = a.relativePath();
 
-        Map<Long, Deque<FileVO>> afterByIdentity = new HashMap<>();
-        onlyAfter.stream()
-                .filter(f -> f.intnlFileId() != null)
-                .sorted(Comparator.comparing(FileVO::relativePath, PATH_ORDER))
-                .forEach(f -> afterByIdentity
-                        .computeIfAbsent(f.intnlFileId(), k -> new ArrayDeque<>())
-                        .addLast(f));
-
-        Map<Long, Integer> reusedIdentities = new LinkedHashMap<>();
-
-        for (FileVO b : onlyBefore.stream()
-                .sorted(Comparator.comparing(FileVO::relativePath, PATH_ORDER)).toList()) {
-            if (b.intnlFileId() == null) {
-                continue;
-            }
-            Deque<FileVO> candidates = afterByIdentity.get(b.intnlFileId());
-            if (candidates == null || candidates.isEmpty()) {
-                continue;
-            }
-            FileVO a = candidates.pollFirst();
-            moves.add(new MovedFile(b.relativePath(), a.relativePath(), b.intnlFileId(),
-                    !b.chunkHashList().equals(a.chunkHashList()), b, a));
-            movedFrom.add(b.relativePath());
-            movedTo.add(a.relativePath());
-            reusedIdentities.merge(b.intnlFileId(), 1, Integer::sum);
+        FileDiff.MoveKind moveKind;
+        if (Objects.equals(from.getFileName(), to.getFileName())) {
+            moveKind = FileDiff.MoveKind.RELOCATED;
+        } else if (Objects.equals(from.getParent(), to.getParent())) {
+            moveKind = FileDiff.MoveKind.RENAMED;
+        } else {
+            moveKind = FileDiff.MoveKind.RENAMED_AND_RELOCATED;
         }
 
-        reusedIdentities.forEach((id, count) -> {
-            if (count > 1) {
-                notes.add("内部身份 #" + id + " 在两侧各出现多份 , 搬家只是按路径就近配对 , "
-                        + "不代表哪一对才是真实的那次移动 .");
-            }
-        });
+        ContentChange content = contentChange(b, a, notes);
+        String what = switch (moveKind) {
+            case RENAMED -> "重命名";
+            case RELOCATED -> "路径移动";
+            case RENAMED_AND_RELOCATED -> "重命名并移动";
+        };
+        return new FileDiff(FileDiff.FileOperation.MOVED, to, from, moveKind,
+                !content.equal(), identity, b, a, content, metadataChanges(b, a),
+                what + " ( 内部身份 #" + idText(identity) + " ) : "
+                        + pathText(from) + " → " + pathText(to)
+                        + (content.equal() ? " , 内容未变" : " , 且内容同时改变"));
     }
 
     /* 职责实现 :
-        比对两个文件的**内容** , 以 chunk 顺序表为准 .
+        造一条"新增"的记录 .
     */
     /* 接口职责 :
-        一 , equal : 两张表逐项相同 , **且这条比对本轮真的可验证**
-           ( 某一侧清单为空而大小非零时 , 视为不可验证 , equal 取 false ) ;
-        二 , 集合账 : sharedChunks / onlyInBefore / onlyInAfter ( 按哈希去重 ) ;
-        三 , 位置账 : 按下标逐位比对 , 得出改动位置与个数 ( 只报前若干个 ) .
-        **集合账与位置账都要** :
-        集合账回答"多存/可回收多少块" , 位置账回答"改在文件的哪一段" ;
-        局部改写时前者大后者小 , 整块重排时两者都大 .
+        新增的文件只有后一版那一份数据 ; 身份可能是 null ( 未完成识别 ) .
+    */
+    /* 一致性 :
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
+    */
+    private static FileDiff added(FileVO a) {
+        return new FileDiff(FileDiff.FileOperation.ADDED, a.relativePath(), null, null,
+                false, a.intnlFileId(), null, a, null, List.of(),
+                "新增 : " + a.size() + " 字节 / " + a.chunkHashList().size() + " 块"
+                        + (a.intnlFileId() == null ? "" : " , 内部身份 #" + a.intnlFileId()));
+    }
+
+    /* 职责实现 :
+        造一条"删除消失"的记录 .
+    */
+    /* 接口职责 :
+        删除的文件只有前一版那一份数据 ; 身份可能是 null .
+    */
+    /* 一致性 :
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
+    */
+    private static FileDiff removed(FileVO b) {
+        return new FileDiff(FileDiff.FileOperation.REMOVED, b.relativePath(), null, null,
+                false, b.intnlFileId(), b, null, null, List.of(),
+                "删除消失 : " + b.size() + " 字节 / " + b.chunkHashList().size() + " 块"
+                        + (b.intnlFileId() == null ? "" : " , 内部身份 #" + b.intnlFileId()));
+    }
+
+    /* 职责实现 :
+        比对两个文件的**内容** .
+    */
+    /* 接口职责 :
+        一 , 依据优先用块清单 ( 逐项比对 , 最精确 ) ;
+        二 , 清单不可用时**降级**为 大小 + 修改时刻 , 并记进 notes ;
+        三 , 无论哪种依据 , 都同时给出集合账与位置账 .
         **不可验证时不得声称"未变"** : 那等于替备份机制假设"空清单就代表空内容" .
     */
     /* 一致性 :
         竞写 : 无 . 纯函数 .
-        原子性 : 无中间态 .
+        原子性 : 无 .
     */
     private static ContentChange contentChange(FileVO b, FileVO a, List<String> notes) {
         List<String> beforeHashes = b.chunkHashList();
         List<String> afterHashes = a.chunkHashList();
 
-        boolean comparable = !(beforeHashes.isEmpty() && b.size() > 0)
+        boolean fingerprintsUsable = !(beforeHashes.isEmpty() && b.size() > 0)
                 && !(afterHashes.isEmpty() && a.size() > 0);
-        boolean equal = comparable && beforeHashes.equals(afterHashes);
-        if (!comparable) {
+
+        boolean equal;
+        ContentChange.ContentBasis basis;
+        if (fingerprintsUsable) {
+            basis = ContentChange.ContentBasis.CHUNK_HASHES;
+            equal = beforeHashes.equals(afterHashes);
+        } else {
+            basis = ContentChange.ContentBasis.SIZE_AND_MTIME;
+            equal = b.size() == a.size()
+                    && Objects.equals(b.lastModifiedTime(), a.lastModifiedTime());
             notes.add("路径 " + pathText(b.relativePath())
                     + " 有一侧没装 chunk 顺序表 ( 清单为空但大小非零 ) , "
-                    + "内容是否相同**无法验证** , 已按变化处理 .");
+                    + "内容改按 大小 + 修改时刻 判断 —— 精度低于逐块比对 .");
         }
 
-        Set<String> beforeSet = new LinkedHashSet<>(beforeHashes);
-        Set<String> afterSet = new LinkedHashSet<>(afterHashes);
-
+        Set<String> beforeSet = new TreeSet<>(beforeHashes);
+        Set<String> afterSet = new TreeSet<>(afterHashes);
         int shared = 0;
         for (String h : beforeSet) {
             if (afterSet.contains(h)) {
                 shared++;
             }
         }
-        int onlyInBefore = beforeSet.size() - shared;
-        int onlyInAfter = afterSet.size() - shared;
 
         int max = Math.max(beforeHashes.size(), afterHashes.size());
         int changed = 0;
@@ -349,10 +407,11 @@ public final class VersionDiffEngine {
             }
         }
 
-        return new ContentChange(equal,
+        return new ContentChange(equal, basis,
                 b.size() != a.size(), b.size(), a.size(),
                 beforeHashes.size(), afterHashes.size(),
-                shared, onlyInBefore, onlyInAfter, changed, firstIndexes);
+                shared, beforeSet.size() - shared, afterSet.size() - shared,
+                changed, firstIndexes);
     }
 
     /* 职责实现 :
@@ -373,9 +432,9 @@ public final class VersionDiffEngine {
             changes.add(new MetadataChange("lastModifiedTime",
                     String.valueOf(b.lastModifiedTime()), String.valueOf(a.lastModifiedTime())));
         }
-        if (!permissions(b.permissions()).equals(permissions(a.permissions()))) {
+        if (!permissionsText(b.permissions()).equals(permissionsText(a.permissions()))) {
             changes.add(new MetadataChange("permissions",
-                    permissions(b.permissions()), permissions(a.permissions())));
+                    permissionsText(b.permissions()), permissionsText(a.permissions())));
         }
         if (!Objects.equals(b.owner(), a.owner())) {
             changes.add(new MetadataChange("owner", b.owner(), a.owner()));
@@ -387,12 +446,12 @@ public final class VersionDiffEngine {
     }
 
     /* 职责实现 :
-        把两棵树摊平成"路径 → 节点" , 再按路径比对 .
+        比对两棵目录树 —— **只判路径在不在** .
     */
     /* 接口职责 :
-        摊平是为了让比对只看一层 , 不必递归比较两棵树 ;
-        目录没有身份 , 故这里唯一的判据就是路径 .
-        根的路径是空路径 , 两侧都有 , 且通常属性未变 , 故它一般不产生噪声 .
+        先各自摊平成"路径 → 节点" , 再求路径并集 :
+        只在前一版 → REMOVED ; 只在后一版 → ADDED ; 两版都有 → **不出记录** .
+        **不判迁移** ( 目录没有身份 ) , **不比属性** ( 那不属于本用例呈现的差异 ) .
     */
     /* 一致性 :
         竞写 : 无 . 纯函数 .
@@ -402,110 +461,44 @@ public final class VersionDiffEngine {
             Map<Path, FolderNodeVO> afterFolders) {
 
         List<FolderDiff> out = new ArrayList<>();
-        Map<Path, FolderNodeVO> all = new TreeMap<>(PATH_ORDER);
-        all.putAll(beforeFolders);
-        all.putAll(afterFolders);
+        Set<Path> allPaths = new TreeSet<>(PATH_ORDER);
+        allPaths.addAll(beforeFolders.keySet());
+        allPaths.addAll(afterFolders.keySet());
 
-        for (Map.Entry<Path, FolderNodeVO> e : all.entrySet()) {
-            Path path = e.getKey();
+        for (Path path : allPaths) {
             FolderNodeVO b = beforeFolders.get(path);
             FolderNodeVO a = afterFolders.get(path);
             if (b == null) {
-                out.add(new FolderDiff(path, FolderDiff.FolderChangeKind.ADDED, null, a, List.of()));
+                out.add(new FolderDiff(path, FolderDiff.FolderChangeKind.ADDED, a));
             } else if (a == null) {
-                out.add(new FolderDiff(path, FolderDiff.FolderChangeKind.REMOVED, b, null, List.of()));
-            } else {
-                List<MetadataChange> changes = folderMetadataChanges(b, a);
-                out.add(new FolderDiff(path,
-                        changes.isEmpty() ? FolderDiff.FolderChangeKind.UNCHANGED
-                                : FolderDiff.FolderChangeKind.METADATA_CHANGED,
-                        b, a, changes));
+                out.add(new FolderDiff(path, FolderDiff.FolderChangeKind.REMOVED, b));
             }
+            /* 两版都有 : 不出记录 . */
         }
         return out;
     }
 
     /* 职责实现 :
-        由文件身份推断"整棵目录搬了家" .
+        算文件的条数与字节总账 .
     */
     /* 接口职责 :
-        对每个"只在前一版"的目录 R 与每个"只在后一版"的目录 N ,
-        取各自子树下的文件身份集合 ; **两边都不为空且完全相等**时 , 判定 R 搬到 N .
-        只用文件身份 , 因为目录本身没身份 .
-        **这是推断 , 故写进 notes 与本记录自己的栏位** ,
-        并明确它与逐个 MovedFile 并存 , 不吞掉更细的结论 .
+        条数按 FileDiff.operation 分类累加 , **互不重叠** ;
+        搬家即使同时改了内容也只计入 moved .
+        字节三栏 : 新增 ( 后一版大小 ) / 可回收 ( 前一版大小 ) / 改写 ( 后一版大小 ) ;
+        **搬家不计入三栏** —— 它的内容大多本来就已在库里 , 算进来会虚报新存量 .
+        unchanged 是"两版都在且全同"的文件数 , 由配对时累计 .
     */
     /* 一致性 :
         竞写 : 无 . 纯函数 .
         原子性 : 无 .
     */
-    private static List<MovedFolder> inferFolderMoves(VersionVO before, VersionVO after,
-            Map<Path, FolderNodeVO> beforeFolders, Map<Path, FolderNodeVO> afterFolders,
-            List<String> notes) {
-        /* beforeFolders / afterFolders 只用来分辨"哪些目录是新增的、哪些消失了" . */
-
-        List<Path> removedFolders = beforeFolders.keySet().stream()
-                .filter(p -> !afterFolders.containsKey(p)).sorted(PATH_ORDER).toList();
-        List<Path> addedFolders = afterFolders.keySet().stream()
-                .filter(p -> !beforeFolders.containsKey(p)).sorted(PATH_ORDER).toList();
-
-        if (removedFolders.isEmpty() || addedFolders.isEmpty()) {
-            return List.of();
-        }
-
-        /* 身份信息不全时不做推断 : 少说 , 不可猜错 . */
-        if (!hasIdentityOnEveryFile(before) || !hasIdentityOnEveryFile(after)) {
-            notes.add("目录搬家推断未生效 : 有一侧缺少文件历史身份 .");
-            return List.of();
-        }
-
-        List<MovedFolder> moves = new ArrayList<>();
-        Set<Path> consumedAdded = new HashSet<>();
-
-        for (Path from : removedFolders) {
-            Set<Long> fromIds = identitySetUnderFiles(before, from);
-            if (fromIds.isEmpty()) {
-                continue;
-            }
-            for (Path to : addedFolders) {
-                if (consumedAdded.contains(to)) {
-                    continue;
-                }
-                Set<Long> toIds = identitySetUnderFiles(after, to);
-                if (toIds.isEmpty() || !toIds.equals(fromIds)) {
-                    continue;
-                }
-                consumedAdded.add(to);
-                moves.add(new MovedFolder(from, to, fromIds.size(),
-                        fromIds.stream().sorted().toList()));
-                break;
-            }
-        }
-
-        if (!moves.isEmpty()) {
-            notes.add("目录搬家是按\"子树内文件身份集合完全相等\"推断的 , 属推断而非事实 ; "
-                    + "若两个目录本就装着一模一样的一组文件 , 也可能被误判成搬家 .");
-        }
-        return moves;
-    }
-
-    /* 职责实现 :
-        算两笔总账 .
-    */
-    /* 接口职责 :
-        条数按 FileDiff.kind 分类累加 , **搬家单列** , 不重复计入增删 ;
-        字节按三个口径累加 ( 见 DiffSummary 的说明 ) .
-    */
-    /* 一致性 :
-        竞写 : 无 . 纯函数 .
-        原子性 : 无 .
-    */
-    private static DiffSummary summarize(List<FileDiff> files, List<MovedFile> moves) {
-        int added = 0, removed = 0, contentChanged = 0, metadataChanged = 0, unchanged = 0, replaced = 0;
+    private static DiffSummary summarize(Tally tally) {
+        int added = 0, removed = 0, moved = 0, renamed = 0, relocated = 0;
+        int contentChanged = 0, metadataChanged = 0;
         long bytesAdded = 0, bytesRemoved = 0, bytesModified = 0;
 
-        for (FileDiff f : files) {
-            switch (f.kind()) {
+        for (FileDiff f : tally.files) {
+            switch (f.operation()) {
                 case ADDED -> {
                     added++;
                     bytesAdded += f.after().size();
@@ -514,24 +507,25 @@ public final class VersionDiffEngine {
                     removed++;
                     bytesRemoved += f.before().size();
                 }
+                case MOVED -> {
+                    moved++;
+                    if (f.moveKind() == FileDiff.MoveKind.RENAMED) {
+                        renamed++;
+                    } else if (f.moveKind() == FileDiff.MoveKind.RELOCATED) {
+                        relocated++;
+                    }
+                }
                 case CONTENT_CHANGED -> {
                     contentChanged++;
                     bytesModified += f.after().size();
                 }
                 case METADATA_CHANGED -> metadataChanged++;
-                case UNCHANGED -> unchanged++;
-                case REPLACED_IDENTITY -> {
-                    /* 路径被另一个文件占据 : 后者的内容要新存 ,
-                       前者的内容随之失去这最后一个引用 , 故两边都要记 . */
-                    replaced++;
-                    bytesAdded += f.after().size();
-                    bytesRemoved += f.before().size();
-                }
-                default -> throw new IllegalStateException("未覆盖的变化种类: " + f.kind());
+                default -> throw new IllegalStateException("未覆盖的操作: " + f.operation());
             }
         }
-        return new DiffSummary(added, removed, contentChanged, metadataChanged, unchanged,
-                moves.size(), replaced, bytesAdded, bytesRemoved, bytesModified);
+        return new DiffSummary(added, removed, moved, renamed, relocated,
+                contentChanged, metadataChanged, tally.unchanged,
+                bytesAdded, bytesRemoved, bytesModified);
     }
 
     /* 职责实现 :
@@ -542,7 +536,7 @@ public final class VersionDiffEngine {
         恒等式 chunksAfter = shared + onlyInAfter 由此自然成立 .
     */
     /* 一致性 :
-        竞写 : 无 . 纯函数 。
+        竞写 : 无 . 纯函数 .
         原子性 : 无 .
     */
     private static ChunkDelta chunkDelta(VersionVO before, VersionVO after) {
@@ -561,29 +555,61 @@ public final class VersionDiffEngine {
 
     /* ---- 小工具 : 全部无状态 ---- */
 
-    private static final Comparator<Path> PATH_ORDER = Comparator.comparing(Path::toString);
-
-    private static Map<Path, FileVO> indexByPath(VersionVO vo) {
-        Map<Path, FileVO> map = new LinkedHashMap<>();
+    /* 职责实现 :
+        校验同一版内没有两个文件占同一个相对路径 .
+    */
+    /* 接口职责 :
+        **报错而非静默合并** : 路径重复意味着这份快照本身自相矛盾 ,
+        继续比对只会给出"看起来像"的结论 .
+    */
+    /* 一致性 :
+        竞写 : 无 . 纯函数 .
+        原子性 : 无 .
+    */
+    private static void requireUniquePaths(VersionVO vo) {
+        Set<Path> seen = new TreeSet<>(PATH_ORDER);
         for (FileVO f : vo.files()) {
-            FileVO previous = map.put(f.relativePath(), f);
-            if (previous != null) {
-                throw new IllegalStateException("版本 " + vo.versionId() + " 里出现重复路径: "
-                        + pathText(f.relativePath()));
+            if (!seen.add(f.relativePath())) {
+                throw new IllegalStateException("版本 " + vo.versionId()
+                        + " 里出现重复路径: " + pathText(f.relativePath()));
+            }
+        }
+    }
+
+    private static Map<Long, List<FileVO>> indexByIdentity(VersionVO vo) {
+        Map<Long, List<FileVO>> map = new LinkedHashMap<>();
+        for (FileVO f : vo.files()) {
+            if (f.intnlFileId() != null) {
+                map.computeIfAbsent(f.intnlFileId(), k -> new ArrayList<>()).add(f);
             }
         }
         return map;
     }
 
-    private static boolean hasIdentityOnEveryFile(VersionVO vo) {
-        return vo.files().stream().allMatch(f -> f.intnlFileId() != null);
+    private static List<FileVO> filesWithoutIdentity(VersionVO vo) {
+        List<FileVO> out = new ArrayList<>();
+        for (FileVO f : vo.files()) {
+            if (f.intnlFileId() == null) {
+                out.add(f);
+            }
+        }
+        return out;
     }
 
-    private static boolean identitySame(FileVO b, FileVO a) {
-        if (b.intnlFileId() == null || a.intnlFileId() == null) {
-            return true;   /* 身份缺失时不主张"换了个文件" , 免得凭空造出差异 */
+    private static List<FileVO> sortedByPath(List<FileVO> files) {
+        List<FileVO> out = new ArrayList<>(files == null ? List.of() : files);
+        out.sort(Comparator.comparing(FileVO::relativePath, PATH_ORDER));
+        return out;
+    }
+
+    /* 取走 ( 并从列表里移除 ) 路径相同的那一个 ; 没有则 null . */
+    private static FileVO takeByPath(List<FileVO> candidates, Path path) {
+        for (int i = 0; i < candidates.size(); i++) {
+            if (candidates.get(i).relativePath().equals(path)) {
+                return candidates.remove(i);
+            }
         }
-        return Objects.equals(b.intnlFileId(), a.intnlFileId());
+        return null;
     }
 
     private static Map<Path, FolderNodeVO> flattenFolders(FolderNodeVO root) {
@@ -601,53 +627,16 @@ public final class VersionDiffEngine {
         return map;
     }
 
-    private static List<MetadataChange> folderMetadataChanges(FolderNodeVO b, FolderNodeVO a) {
-        List<MetadataChange> changes = new ArrayList<>();
-        if (!Objects.equals(b.lastModifiedTime(), a.lastModifiedTime())) {
-            changes.add(new MetadataChange("lastModifiedTime",
-                    String.valueOf(b.lastModifiedTime()), String.valueOf(a.lastModifiedTime())));
-        }
-        if (!permissions(b.permissions()).equals(permissions(a.permissions()))) {
-            changes.add(new MetadataChange("permissions",
-                    permissions(b.permissions()), permissions(a.permissions())));
-        }
-        if (!Objects.equals(b.owner(), a.owner())) {
-            changes.add(new MetadataChange("owner", b.owner(), a.owner()));
-        }
-        if (!Objects.equals(b.group(), a.group())) {
-            changes.add(new MetadataChange("group", b.group(), a.group()));
-        }
-        return changes;
-    }
-
-    /* 某目录子树下 ( 含该目录自身 ) 的全部文件身份 . */
-    private static Set<Long> identitySetUnderFiles(VersionVO vo, Path folder) {
-        Set<Long> ids = new TreeSet<>();
-        for (FileVO f : vo.files()) {
-            if (f.intnlFileId() == null) {
-                continue;
-            }
-            /* 空路径即根 : 根之下的一切 , 故不必再判 startsWith . */
-            if (folder.toString().isEmpty() || f.relativePath().startsWith(folder)) {
-                ids.add(f.intnlFileId());
-            }
-        }
-        return ids;
-    }
-
     private static Set<String> allChunks(VersionVO vo) {
-        Set<String> all = new HashSet<>();
+        Set<String> all = new TreeSet<>();
         for (FileVO f : vo.files()) {
             all.addAll(f.chunkHashList());
         }
         return all;
     }
 
-    private static String permissions(Set<PosixFilePermission> p) {
-        if (p == null || p.isEmpty()) {
-            return "(无)";
-        }
-        return new TreeSet<>(p).toString();
+    private static String permissionsText(Set<PosixFilePermission> p) {
+        return p == null || p.isEmpty() ? "(无)" : new TreeSet<>(p).toString();
     }
 
     private static String metadataSummary(List<MetadataChange> changes) {
@@ -668,5 +657,28 @@ public final class VersionDiffEngine {
     private static String pathText(Path p) {
         String s = p == null ? "" : p.toString();
         return s.isEmpty() ? "(根)" : s;
+    }
+
+    /* 组件释意 :
+        一次调用自己的工作台 : 收结论 , 收说明 , 数"未变"的条数 .
+        **它不是引擎的状态** : 每次 cmpDiff 现造一个 , 调用结束即丢 .
+        之所以要有它 , 是因为"未变"不产出记录 —— 而总账又需要这个数 ,
+        故只能在一处累计 .
+    */
+    /* 拥有的状态 :
+        files : 已产出的结论 ; notes : 降级与存疑说明 ; unchanged : 未变文件计数 .
+    */
+    /* 职责和边界 :
+        1. 只在 cmpDiff 的一次调用内存在 , 不跨线程 , 不跨调用 .
+        2. 边界 : 不含任何判定逻辑 .
+    */
+    /* 一致性 :
+        竞写 : 不存在 —— 它从不离开创建它的那次调用的栈 .
+        原子性 : 不涉及 .
+    */
+    private static final class Tally {
+        final List<FileDiff> files = new ArrayList<>();
+        final List<String> notes = new ArrayList<>();
+        int unchanged;
     }
 }
