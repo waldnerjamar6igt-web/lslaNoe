@@ -964,7 +964,8 @@ class SerialUseCaseFlowTest {
         Files.writeString(target.resolve("a.txt"), "alpha-content");
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(),
+                new com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine(mapper));
 
         Repo repo = layer.generateRepo(target);
         Long versionId = layer.backUpRepo(repo.getRepoId());
@@ -1003,7 +1004,8 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(),
+                new com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine(mapper));
 
         Repo repo = layer.generateRepo(target);
         Long first = layer.backUpRepo(repo.getRepoId());
