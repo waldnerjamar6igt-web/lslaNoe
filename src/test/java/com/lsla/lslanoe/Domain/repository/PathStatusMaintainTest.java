@@ -77,7 +77,7 @@ class PathStatusMaintainTest {
     */
     @Test
     void 未init的Repo不许检查() {
-        Repo bare = Mapper.newRepo(REPO_ID, null, Instant.now(), List.of(), PathStatus.REACHABLE);
+        Repo bare = CommandMapper.newRepo(REPO_ID, null, Instant.now(), List.of(), PathStatus.REACHABLE);
 
         assertThrows(IllegalStateException.class, bare::maintPathStatus);
     }
@@ -85,6 +85,6 @@ class PathStatusMaintainTest {
     private static final Long REPO_ID = 7L;
 
     private static Repo newRepo(Path target, PathStatus recorded) {
-        return Mapper.newRepo(REPO_ID, target, Instant.now(), List.of(), recorded);
+        return CommandMapper.newRepo(REPO_ID, target, Instant.now(), List.of(), recorded);
     }
 }

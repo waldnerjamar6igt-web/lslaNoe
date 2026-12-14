@@ -1,6 +1,6 @@
 package com.lsla.lslanoe.Domain.VersionDiffEngine;
 
-import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
+import com.lsla.lslanoe.Domain.applicationService.VersionVO;
 
 import java.util.List;
 import java.util.Objects;

@@ -18,7 +18,7 @@ package com.lsla.lslanoe.Domain.AutoMaintenance;
     1. 定期检查各 repo 是否到了该备份的时刻 , 到了便触发一次备份 .
     2. 边界 : **只触发 , 不编排备份** .
        备份的内在过程由 Version 完成 ;
-       "生成版本 → 填内容 → 落库"这套序列归 OperationLayer.backUpRepo(repoId) ,
+       "生成版本 → 填内容 → 落库"这套序列归 CommandService.backUpRepo(repoId) ,
        本组件只负责"什么时候去调它" .
     3. 边界 : 不管理 repo 的生死 , 那属 RepoManageEngine .
     4. 边界 : 不维护路径状态 , 那属 AutoRepoMaintainer .

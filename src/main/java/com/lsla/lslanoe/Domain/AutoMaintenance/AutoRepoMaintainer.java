@@ -3,7 +3,7 @@ package com.lsla.lslanoe.Domain.AutoMaintenance;
     Repo 的自动维护者 .
     它是"定期看一眼每个 repo 的目标路径还在不在 , 并把结果记下来"这件事的归属者 .
     **它与用户手动触发 , 是同一件事的两个来源** ——
-    两者都走 OperationLayer.maintainRepoPathStatus(repoId) , 差异只在该走哪一路 :
+    两者都走 CommandService.maintainRepoPathStatus(repoId) , 差异只在该走哪一路 :
     定期检查走让路 , 用户下令走排队 .
     原话 : "其本身 也面临着 repoAutoMaintainer 和 用户 手动触发 自动维护repo状态的
             竞争写入下 的一致性问题" .
@@ -19,7 +19,7 @@ package com.lsla.lslanoe.Domain.AutoMaintenance;
     1. 定期巡看各个 repo 的目标路径可达性 , 经操作层的用例把结果落库 .
     2. 边界 : **只驱动 , 不判定** .
        判定"路径通不通"由 Repo.maintPathStatus() 完成 ,
-       落库由 Mapper.saveForMaintPthSts(repo) 完成 , 串起两步的是 OperationLayer ;
+       落库由 Mapper.saveForMaintPthSts(repo) 完成 , 串起两步的是 CommandService ;
        本组件只负责"什么时候去看" , 不自己探路径 , 也不自己写库 .
     3. 边界 : 不管理 repo 的生死 , 那属 RepoManageEngine .
     4. 边界 : 不做备份 , 那属 AutoRepoBackUper .

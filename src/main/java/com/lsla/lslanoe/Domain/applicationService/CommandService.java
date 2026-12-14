@@ -1,6 +1,6 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
 import com.lsla.lslanoe.Domain.repository.PathStatusChange;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
@@ -15,7 +15,7 @@ import java.util.Objects;
     它只做三件事 , 且只做这三件 :
         一 , **取锁与还锁** ;
         二 , **编排动作序列** ;
-        三 , **调用数据库抽象层** ( Mapper 与 ChunkManager ) .
+        三 , **调用数据库抽象层** ( CommandMapper 与 ChunkManager ) .
     它不判定业务 , 不读写数据 , 不决定自己何时被调用 .
 
     **它为何存在** :
@@ -24,8 +24,8 @@ import java.util.Objects;
     数据库抽象层只管数据的进出 ,
     上层引擎只管何时触发 .
     三者之间的那句序列 , 落在任何一个身上都会把它压变形 :
-        落在 Version 上 → 它就得认识 Mapper 与事务 , 破坏"version 不认识持久化"的边界 ;
-        落在 Mapper 上 → 它就得懂业务 , 破坏"数据通道不做决策"的边界 ;
+        落在 Version 上 → 它就得认识 CommandMapper 与事务 , 破坏"version 不认识持久化"的边界 ;
+        落在 CommandMapper 上 → 它就得懂业务 , 破坏"数据通道不做决策"的边界 ;
         落在引擎上 → 每个引擎都要各写一遍 , 序列立刻分叉 .
     故它单独成层 , 并成为**唯一**同时看得见锁、事务、两个抽象层与业务对象的地方 .
 
@@ -38,7 +38,7 @@ import java.util.Objects;
 */
 /* 影射的数据 :
     无 . 本层不持有任何业务数据 :
-    Repo 的引用由 RepoManageEngine 给出 , Version 的实例经 Mapper 取用且用完即交还 .
+    Repo 的引用由 RepoManageEngine 给出 , Version 的实例经 CommandMapper 取用且用完即交还 .
 */
 /* 拥有的状态 :
     无 ( 除三个协作者端口的引用外 , 本层不维护任何运行时业务状态 ) .
@@ -51,11 +51,11 @@ import java.util.Objects;
        目前的七个流程都不取锁 , 见类注释 .
     2. **编排** : 把"一次业务操作"拆成有序的几步 ,
        并决定哪几步在事务之内、哪几步在锁之内 .
-    3. **调用抽象层** : 一切落库动作经 Mapper 与 ChunkManager ,
+    3. **调用抽象层** : 一切落库动作经 CommandMapper 与 ChunkManager ,
        本层自己不写一行 SQL , 也不碰 chunk 字节 .
     4. **划定事务边界** ( 部分接入 ) : 一次操作中必须同生共死的写入 ,
        本应同处一个事务 ; 目前只有 generateRepo 与 backUpRepo 用
-       Mapper.withinTransaction 包了起来 , 其余删除类用例尚未包 .
+       CommandMapper.withinTransaction 包了起来 , 其余删除类用例尚未包 .
        不包时中途失败会留下半截状态 , 故那些接口的"一致性"里都写明了这一点 .
     边界 :
     1. **不做业务判定** : 该不该备份 / 路径通不通 / 版本是否存在 ,
@@ -95,15 +95,15 @@ import java.util.Objects;
         它不持有共享状态 , 故没有本层内部需要互斥的东西 ;
         唯一的锁是 LockManager 给出的、以 repo 为粒度的门锁 .
 */
-public class OperationLayer {
+public class CommandService {
 
     /* 持久化抽象层 : repo 行与 version 行的读写 , 以及事务边界 . */
-    private final Mapper mapper;
+    private final CommandMapper mapper;
 
     /* chunk 内容本身的读写端口 : 写一块 , 读一块 .
        它只管内容 , 不管引用表 , 也不管无头判定 ——
-       两张引用表与 chunk 行的增删归 Mapper ;
-       "哪些 chunk 成了无头"由 Repo 判定 , 由 Mapper 剔除 . */
+       两张引用表与 chunk 行的增删归 CommandMapper ;
+       "哪些 chunk 成了无头"由 Repo 判定 , 由 CommandMapper 剔除 . */
     private final ChunkManager chunkManager;
 
     /* 门锁 : 以 repo 为粒度的独占权 , 取锁与还锁归本层按纪律调用 . */
@@ -118,21 +118,23 @@ public class OperationLayer {
         输入持久化抽象层 , chunk 内容端口 , 以及门锁 .
     */
     /* 接口职责 :
-        把"本层的一切落库动作都经由 Mapper 与 ChunkManager" ,
+        把"本层的一切落库动作都经由 CommandMapper 与 ChunkManager" ,
         以及"一切互斥都经由 LockManager"这两条约束固定下来 .
         **本层不自行创建这三个协作者** , 它们的生命周期在装配时即已确定 .
         **本层不再认识任何查询引擎** : 用例八 ( 版本对比 ) 是纯读 ,
-        已迁到 QueryLayer —— 一个不写库的用例不该长在"改"的那一层上 .
+        已迁到 QueryService —— 一个不写库的用例不该长在"改"的那一层上 .
         **装配不做任何 IO** : 构造器只记下引用 .
     */
     /* 一致性 :
         竞写 : 无 . 本方法只做一次引用装配 .
         原子性 : 不涉及 .
     */
-    /* 注 : 曾有第四个参数 ( RepoQueryEngine ) , 是 2026-12 为用例八 补上的 ;
-       用例八 迁到 QueryLayer 之后它就没有用处 , 故又去掉 ——
-       留着它会是一个"本层从不使用"的依赖 . */
-    public OperationLayer(Mapper mapper, ChunkManager chunkManager, LockManager lockManager) {
+    /* 注 : 本构造器曾有四参 ( 多一个查询引擎 ) , 那是用例八 还在本层时留下的 ;
+       用例八 迁到 QueryService 之后它就没有用处 , 故又去掉 ——
+       留着它会是一个"本层从不使用"的依赖 .
+       现在本层只认识**写侧的** CommandMapper :
+       一个负责改的服务 , 不该同时握着一份只读通道 . */
+    public CommandService(CommandMapper mapper, ChunkManager chunkManager, LockManager lockManager) {
         this.mapper = mapper;
         this.chunkManager = chunkManager;
         this.lockManager = lockManager;
@@ -412,9 +414,9 @@ public class OperationLayer {
                  它**不接收任何协作者** , 也不删任何东西 ;
             三 , `mapper.saveForCleanHeadLessChunk(repo)`
                  把清单里的哈希从表2 与 chunk 仓库里剔掉 , 并让 Repo 销账 .
-        **判断在 Repo , 删除在 Mapper** :
+        **判断在 Repo , 删除在 CommandMapper** :
         本层不加任何自己的判断 , 差集怎么算归 Repo ;
-        也不碰任何字节 , 剔行归 Mapper 的持久化接口 .
+        也不碰任何字节 , 剔行归 CommandMapper 的持久化接口 .
         原话 : "mapper 不可以 被 repo 和 version 持有 , 也不可以被临时注入 ."
     */
     /* 一致性 :
@@ -447,8 +449,8 @@ public class OperationLayer {
                  写回自己的字段 , 并交出变化方向 ;
             三 , `mapper.saveForMaintPthSts(repo)`
                  把那一列写回库 .
-        **探测在 Repo , 落库在 Mapper** :
-        Repo 既不持有 Mapper 也不收临时注入的协作者 ,
+        **探测在 Repo , 落库在 CommandMapper** :
+        Repo 既不持有 CommandMapper 也不收临时注入的协作者 ,
         故"写"这一步只能由本层串起来 .
         原话 : "状态维护 不应该由于 repo 内部 调用 mapper 实现" .
         **本层不加自己的判断** : 什么叫可达 , 变化怎么算 , 归 Repo .

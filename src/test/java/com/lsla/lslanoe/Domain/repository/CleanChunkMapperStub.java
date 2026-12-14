@@ -17,7 +17,7 @@ import java.util.Set;
 /* 一致性 :
     单线程 .
 */
-public final class CleanChunkMapperStub extends MapperStub {
+public final class CleanChunkMapperStub extends CommandMapperStub {
 
     /* 表1 : versionId → 该版引用的 chunkHash . */
     public final Map<Long, Set<String>> refByVersion = new LinkedHashMap<>();
@@ -32,7 +32,7 @@ public final class CleanChunkMapperStub extends MapperStub {
 
     @Override
     public Repo getRepoForCleanChunk(Long repoId) {
-        return Mapper.newRepoForCleanChunk(repoId, Path.of("/tmp/x"), Instant.now(), List.of(),
+        return CommandMapper.newRepoForCleanChunk(repoId, Path.of("/tmp/x"), Instant.now(), List.of(),
                 PathStatus.REACHABLE, refByVersion, chunkStore);
     }
 

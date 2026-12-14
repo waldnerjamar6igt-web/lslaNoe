@@ -4,9 +4,9 @@
 
     **包内的组件** :
         一 , **AutoRepoBackUper** —— 按每个 repo 自己设定的间隔 , 定期触发一次备份 .
-             它只管"到点了" , 备份的内在过程归 OperationLayer.backUpRepo .
+             它只管"到点了" , 备份的内在过程归 CommandService.backUpRepo .
         二 , **AutoRepoMaintainer** —— 定期探一次每个 repo 的目标路径 ,
-             经 OperationLayer.maintainRepoPathStatus 把结论落库 .
+             经 CommandService.maintainRepoPathStatus 把结论落库 .
              它与用户手动触发是同一件事的两个来源 ,
              区别只在该走"让路"还是"排队" .
 
@@ -16,7 +16,7 @@
     合到一包 , 答案是 one ls .
 
     **本包的边界** :
-    1. **不判定 , 不编排** : 判据在业务对象 , 次序在 OperationLayer .
+    1. **不判定 , 不编排** : 判据在业务对象 , 次序在 CommandService .
     2. **不持有任何业务数据** : 间隔与时刻存在库里 , 由 Mapper 读写 .
     3. **不管理 repo 生死** : 那归 RepoManageEngine .
     4. **现状 : 两个类都还是空壳** , 定期逻辑尚未实现 ;

@@ -1,6 +1,6 @@
-package com.lsla.lslanoe.Domain.OperationLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
-import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.CommandMapper;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.chunk.ChunkManager;
 import org.junit.jupiter.api.Test;
@@ -162,7 +162,7 @@ class ConcurrentBackUpTest {
         };
         RecordingMapper mapper = new RecordingMapper();
         mapper.target = target;
-        OperationLayer layer = new OperationLayer(mapper, chunks, new NoLock());
+        CommandService layer = new CommandService(mapper, chunks, new NoLock());
 
         Repo repo = layer.generateRepo(target);
         layer.backUpRepo(repo.getRepoId());
@@ -184,7 +184,7 @@ class ConcurrentBackUpTest {
     private static final class Harness {
         final ConcurrentChunks chunks = new ConcurrentChunks();
         final RecordingMapper mapper = new RecordingMapper();
-        final OperationLayer layer = new OperationLayer(mapper, chunks, new NoLock());
+        final CommandService layer = new CommandService(mapper, chunks, new NoLock());
 
         Harness(Path target) {
             mapper.target = target;
@@ -211,7 +211,7 @@ class ConcurrentBackUpTest {
     }
 
     /* 只记账的 Mapper : 备份路径只需要 create/load/save 的那几个口子 . */
-    private static final class RecordingMapper extends com.lsla.lslanoe.Domain.repository.MapperStub {
+    private static final class RecordingMapper extends com.lsla.lslanoe.Domain.repository.CommandMapperStub {
         /* 本测试的目标树 : 由用例在本类构造前设好 ( 见 Harness ) . */
         Path target = TARGET;
 
@@ -230,7 +230,7 @@ class ConcurrentBackUpTest {
 
         @Override
         public Repo getRepoForMaintainPath(Long repoId) {
-            return Mapper.newRepo(repoId, target, java.time.Instant.EPOCH, List.of(),
+            return CommandMapper.newRepo(repoId, target, java.time.Instant.EPOCH, List.of(),
                     com.lsla.lslanoe.Domain.repository.PathStatus.REACHABLE);
         }
 
@@ -238,7 +238,7 @@ class ConcurrentBackUpTest {
         public com.lsla.lslanoe.Domain.repository.Version generateVersion(Long repoId) {
             long id = nextVersion++;
             versionRows.put(id, new Row());
-            return Mapper.newVersionForGenerate(repoId, id, java.time.Instant.EPOCH, target,
+            return CommandMapper.newVersionForGenerate(repoId, id, java.time.Instant.EPOCH, target,
                     Map.of());
         }
 

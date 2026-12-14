@@ -32,11 +32,11 @@ class VersionLoadScopeTest {
     */
     @Test
     void 身份档只装身份() {
-        Version version = new StubLoaders().getVersionIdentity(7L);
+        Version version = new StubLoaders().getVersionIdentity(7L).orElseThrow();
         assertEquals(Version.LoadScope.IDENTITY, version.getLoadedScope());
         assertEquals(7L, version.getVersionId());
-        assertEquals(MapperStub.REPO_ID, version.getRepoId());
-        assertEquals(MapperStub.TARGET_PATH, version.getTargetPath(),
+        assertEquals(CommandMapperStub.REPO_ID, version.getRepoId());
+        assertEquals(CommandMapperStub.TARGET_PATH, version.getTargetPath(),
                 "身份档仍带目标路径 —— 它本来就在版本行上");
     }
 
@@ -49,7 +49,7 @@ class VersionLoadScopeTest {
     */
     @Test
     void 元信息档不装chunk顺序表() {
-        Version version = new StubLoaders().getVersionMetaInfo(7L);
+        Version version = new StubLoaders().getVersionMetaInfo(7L).orElseThrow();
         assertEquals(Version.LoadScope.META_INFO, version.getLoadedScope());
         assertEquals(1, version.getFiles().size());
         File only = version.getFiles().get(0);
@@ -86,8 +86,8 @@ class VersionLoadScopeTest {
     void initBackUp把空壳填成还原档() throws Exception {
         java.nio.file.Path root = java.nio.file.Files.createTempDirectory("scope-fill");
         java.nio.file.Files.writeString(root.resolve("a.txt"), "hello");
-        Version version = new MapperStub() {
-        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        Version version = new CommandMapperStub() {
+        }.newVersionForGenerate(CommandMapperStub.REPO_ID, root, CommandMapperStub.VERSION_ID);
         assertEquals(Version.LoadScope.GENERATED, version.getLoadedScope());
 
         version.initBackUp(new AcceptingChunkManager());
@@ -98,7 +98,7 @@ class VersionLoadScopeTest {
 
     /* 按三种档位产出实例的桩 : 它模拟 Mapper 上三个载入接口的实现 ,
        数据取自同一份内容 , 差别只在装多少 . */
-    private static final class StubLoaders extends MapperStub {
+    private static final class StubLoaders extends CommandMapperStub {
         private final FolderStructure structure = new FolderStructure(
                 Path.of(""), Instant.now(), Set.of(), null, null, List.of());
 
@@ -109,19 +109,28 @@ class VersionLoadScopeTest {
                 null, null, List.of(), 11L, 7L, REPO_ID);
 
         @Override
-        public Version getVersionIdentity(Long versionId) {
-            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH);
+        public java.util.Optional<Version> getVersionIdentity(Long versionId) {
+            return java.util.Optional.of(
+                    CommandMapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH));
         }
 
         @Override
-        public Version getVersionMetaInfo(Long versionId) {
-            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH,
-                    structure, List.of(metaOnly), Version.LoadScope.META_INFO);
+        public java.util.Optional<Version> getVersionMetaInfo(Long versionId) {
+            return java.util.Optional.of(CommandMapper.newVersion(REPO_ID, versionId, Instant.now(),
+                    TARGET_PATH, structure, List.of(metaOnly), Version.LoadScope.META_INFO));
         }
+
+        /* QueryMapper 其余读口 : 本用例用不到 , 一律拒绝 ( 见 QueryMapperStub 的说明 ) . */
+        @Override public java.util.List<Repo> listRepos() { throw new UnsupportedOperationException(); }
+        @Override public java.util.Optional<Repo> getRepo(Long repoId) { throw new UnsupportedOperationException(); }
+        @Override public java.util.List<Long> listVersionIds(Long repoId) { throw new UnsupportedOperationException(); }
+        @Override public void requireFromSameRepo(Long a, Long b) { throw new UnsupportedOperationException(); }
+        @Override public com.lsla.lslanoe.Domain.applicationService.VersionVO getVersionVOForDiff(Long id) { throw new UnsupportedOperationException(); }
+        @Override public java.util.Optional<AutoBackupView> getAutoBackup(Long repoId) { throw new UnsupportedOperationException(); }
 
         @Override
         public Version getVersionForRestore(Long versionId) {
-            return Mapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH,
+            return CommandMapper.newVersion(REPO_ID, versionId, Instant.now(), TARGET_PATH,
                     structure, List.of(full), Version.LoadScope.CONTENT);
         }
     }

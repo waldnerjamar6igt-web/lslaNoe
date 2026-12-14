@@ -207,11 +207,11 @@ import java.util.Objects;
         原话 : "Version也不需要 isWritable这个状态了" .
     13. **本类不提供面向使用者的纯读查询** :
         版本的具体信息该由谁呈现 , 是查询侧的职责 ,
-        将来由 QueryEngine 承担 ;
+        由 QueryMapper + QueryService 承担 ;
         本类那些 getter 只是**为持久化层**而设 ,
         不是给外部看的窗口 .
         原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
-                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+                后面如果用户需要的话 就让 查询引擎去实现即可" .
 */
 
 public class Version {
@@ -464,9 +464,9 @@ public class Version {
     */
     /* 接口职责 :
         供持久化层落库 ;
-        面向使用者的呈现 , 归查询侧的 QueryEngine .
+        面向使用者的呈现 , 归查询侧的 QueryMapper / QueryService .
         原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
-                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+                后面如果用户需要的话 就让 查询引擎去实现即可" .
     */
     public Instant getGenerateTime() {
         return generateTime;
@@ -486,9 +486,9 @@ public class Version {
         还原与落库都靠这条判断分别处置两种形态 .
         **面向使用者的只读查询 , 目前不需要** :
         版本的具体信息该由谁呈现 , 是查询侧的职责 ,
-        将来由 QueryEngine 承担 , 不由本类开一个对外的查询口 .
+        由 QueryMapper + QueryService 承担 , 不由本类开一个对外的查询口 .
         原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
-                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+                后面如果用户需要的话 就让 查询引擎去实现即可" .
     */
     public FolderStructure getFolderStructure() {
         requireScope(LoadScope.META_INFO, "getFolderStructure");
@@ -506,9 +506,9 @@ public class Version {
         历史身份与 chunk 顺序表写进数据库 , 得先拿到它们 .
         **面向使用者的只读查询 , 目前不需要** :
         版本的具体信息该由谁呈现 , 是查询侧的职责 ,
-        将来由 QueryEngine 承担 , 不由本类开一个对外的查询口 .
+        由 QueryMapper + QueryService 承担 , 不由本类开一个对外的查询口 .
         原话 : "目前还不需要查看Version的具体信息的纯读操作 ,
-                后面如果用户需要的话 就让 QueryEngine去实现即可" .
+                后面如果用户需要的话 就让 查询引擎去实现即可" .
     */
     public List<File> getFiles() {
         requireScope(LoadScope.META_INFO, "getFiles");

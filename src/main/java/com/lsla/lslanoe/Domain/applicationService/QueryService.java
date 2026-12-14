@@ -1,6 +1,6 @@
-package com.lsla.lslanoe.Domain.QueryLayer;
+package com.lsla.lslanoe.Domain.applicationService;
 
-import com.lsla.lslanoe.Domain.QueryLayer.VersionVO;
+import com.lsla.lslanoe.Domain.applicationService.VersionVO;
 import com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiff;
 import com.lsla.lslanoe.Domain.VersionDiffEngine.VersionDiffEngine;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
@@ -19,9 +19,9 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /* 组件释意 :
-    **纯查询请求的抽象编排层** , 与 OperationLayer 相对 :
-        OperationLayer 负责"改"那一路 : 装载 → 交给业务对象 → 落库 ;
-        QueryLayer 负责"看"那一路 : 向引擎要数据 → 整理成给人看的形状 → 返回 .
+    **纯查询请求的抽象编排层** , 与 CommandService 相对 :
+        CommandService 负责"改"那一路 : 装载 → 交给业务对象 → 落库 ;
+        QueryService 负责"看"那一路 : 向引擎要数据 → 整理成给人看的形状 → 返回 .
     它服务于用户的查询请求 , 不持有任何业务数据 , 也不写任何一个字节 .
 
     **它为什么值得单独成层** :
@@ -32,10 +32,10 @@ import java.util.TreeMap;
     这三件事以前没有归属者 : 谁想显示点什么 , 谁就在 UI 里现写一遍 ,
     于是同一个"列版本"在不同入口里能有三份不同的实现 .
     收在这里 , 是为了让"软件向用户提供哪些查询"有一份唯一清单 .
-    原话 : "做一个 QueryLayer 作为 服务于用户 的 纯查询请求 抽象编排层 ,
-            利用 QueryEngine 实现 你认为 当前软件 应该 向 用户 提供的 基本 查询 请求" .
+    原话 : "做一个 QueryService 作为 服务于用户 的 纯查询请求 抽象编排层 ,
+            利用 QueryMapper 实现 你认为 当前软件 应该 向 用户 提供的 基本 查询 请求" .
 
-    **它只认识 QueryEngine , 不认识 Mapper** :
+    **它只认识 QueryMapper , 不认识 CommandMapper** :
     查询的事实来源由引擎给出 , 本层不自己读库 ; 换引擎不改本层 .
 */
 /* 影射的数据 :
@@ -69,10 +69,10 @@ import java.util.TreeMap;
              并在结果里体现出来 ( 见 VersionSummary 的缺失处理 ) ——
              不做补偿 , 也不重试 .
 */
-public class QueryLayer {
+public class QueryService {
 
     /* 查询引擎 : 本层唯一的事实来源 . */
-    private final QueryEngine engine;
+    private final com.lsla.lslanoe.Domain.repository.QueryMapper queryMapper;
 
     /* 职责实现 :
         装配一个查询层 .
@@ -87,8 +87,8 @@ public class QueryLayer {
         竞写 : 无 .
         原子性 : 不涉及 .
     */
-    public QueryLayer(QueryEngine engine) {
-        this.engine = Objects.requireNonNull(engine, "engine");
+    public QueryService(com.lsla.lslanoe.Domain.repository.QueryMapper queryMapper) {
+        this.queryMapper = Objects.requireNonNull(queryMapper, "queryMapper");
     }
 
     /* ------------------------------------------------------------------ */
@@ -112,7 +112,7 @@ public class QueryLayer {
     */
     public List<RepoSummary> listRepos() {
         List<RepoSummary> out = new ArrayList<>();
-        for (Repo repo : engine.listRepos()) {
+        for (Repo repo : queryMapper.listRepos()) {
             out.add(RepoSummary.of(repo));
         }
         out.sort(Comparator.comparing(RepoSummary::repoId));
@@ -163,7 +163,7 @@ public class QueryLayer {
     */
     public RepoDetail getRepo(Long repoId) {
         Objects.requireNonNull(repoId, "repoId");
-        Repo repo = engine.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
+        Repo repo = queryMapper.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
                 "没有这个仓库 : " + repoId + " ( 查询的是某一刻的视图 , 它可能刚被删除 )"));
 
         List<Long> versionIds = sortedVersionIdsDesc(repo);
@@ -171,13 +171,13 @@ public class QueryLayer {
         Instant latest = null;
         /* 只碰两端 : 版本 id 按分配次序递增 , 故尾是最早 , 头是最晚 . */
         if (!versionIds.isEmpty()) {
-            earliest = engine.getVersionIdentity(versionIds.get(versionIds.size() - 1))
+            earliest = queryMapper.getVersionIdentity(versionIds.get(versionIds.size() - 1))
                     .map(Version::getGenerateTime).orElse(null);
-            latest = engine.getVersionIdentity(versionIds.get(0))
+            latest = queryMapper.getVersionIdentity(versionIds.get(0))
                     .map(Version::getGenerateTime).orElse(null);
         }
 
-        QueryEngine.AutoBackupView auto = engine.getAutoBackup(repoId).orElse(null);
+        com.lsla.lslanoe.Domain.repository.QueryMapper.AutoBackupView auto = queryMapper.getAutoBackup(repoId).orElse(null);
 
         return new RepoDetail(RepoSummary.of(repo), versionIds.size(), earliest, latest,
                 auto == null ? null : auto.interval(),
@@ -234,7 +234,7 @@ public class QueryLayer {
             throw new IllegalArgumentException("每页条数必须为正 , 收到 : " + size);
         }
 
-        Repo repo = engine.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
+        Repo repo = queryMapper.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
                 "没有这个仓库 : " + repoId));
         List<Long> ids = sortedVersionIdsDesc(repo);
 
@@ -243,7 +243,7 @@ public class QueryLayer {
 
         List<VersionSummary> items = new ArrayList<>(to - from);
         for (Long versionId : ids.subList(from, to)) {
-            engine.getVersionIdentity(versionId)
+            queryMapper.getVersionIdentity(versionId)
                     .ifPresent(v -> items.add(VersionSummary.of(v)));
         }
         return new Page<>(page, size, ids.size(), items);
@@ -311,7 +311,7 @@ public class QueryLayer {
     */
     public VersionDetail getVersion(Long versionId) {
         Objects.requireNonNull(versionId, "versionId");
-        Version version = engine.getVersionMetaInfo(versionId)
+        Version version = queryMapper.getVersionMetaInfo(versionId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "没有这个版本 : " + versionId + " ( 查询的是某一刻的视图 , 它可能刚被删除 )"));
         requireMetaInfo(version, "呈现一个版本的内容");
@@ -422,7 +422,7 @@ public class QueryLayer {
     */
     public RepoStats getRepoStats(Long repoId) {
         Objects.requireNonNull(repoId, "repoId");
-        Repo repo = engine.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
+        Repo repo = queryMapper.getRepo(repoId).orElseThrow(() -> new IllegalArgumentException(
                 "没有这个仓库 : " + repoId));
 
         List<Long> ids = sortedVersionIdsDesc(repo);
@@ -433,7 +433,7 @@ public class QueryLayer {
         TreeMap<String, Integer> pathFrequency = new TreeMap<>();
 
         for (Long versionId : ids) {
-            java.util.Optional<Version> loaded = engine.getVersionMetaInfo(versionId);
+            java.util.Optional<Version> loaded = queryMapper.getVersionMetaInfo(versionId);
             if (loaded.isEmpty()) {
                 continue; /* 已被删 : 如实跳过 , 不计入 . */
             }
@@ -484,16 +484,16 @@ public class QueryLayer {
     */
     /* 接口职责 :
         三步 , 与其它查询同构 —— 先验前置 , 再取快照 , 最后交给纯函数 :
-            一 , `engine.requireFromSameRepo(a, b)`
+            一 , `queryMapper.requireFromSameRepo(a, b)`
                  先拦跨仓库 : 跨仓库的内部身份不可比 , 比出来的结论是假的 ;
-            二 , `engine.getVersionVOForDiff(a)` / `(b)`
+            二 , `queryMapper.getVersionVOForDiff(a)` / `(b)`
                  各取一份 CONTENT 档的**自足快照** , 取完即与 Version 实例脱钩 ;
             三 , `VersionDiffEngine.cmpDiff(voA, voB)`
                  纯函数比对 : 路径口径 + 身份口径 + 目录口径 + 空间账 .
         **本层不加自己的判断** : 什么叫"内容变了" , 什么叫"换了位置" ,
         全在 VersionDiffEngine ; 本层只保证"先验同仓 , 再取齐 , 后比对"这个次序 .
         原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用" .
-        **它原先长在 OperationLayer 上 , 现已迁来** :
+        **它原先长在 CommandService 上 , 现已迁来** :
         对比不写库 、 不开事务 、 不取锁 ,
         把它放在"改"的那一层 , 会让那一层多出一个不写库的用例 ,
         也会让它为此依赖一个查询引擎 —— 两处都不自然 .
@@ -516,11 +516,11 @@ public class QueryLayer {
         Objects.requireNonNull(versionIdAfter, "versionIdAfter");
 
         /* 一 , 先拦跨仓库 : 宁可在这里抛 , 也不要交出一份假的差异报告 . */
-        engine.requireFromSameRepo(versionIdBefore, versionIdAfter);
+        queryMapper.requireFromSameRepo(versionIdBefore, versionIdAfter);
 
         /* 二 , 各取一份自足快照 . 顺序即"前 → 后" , 与呈现一致 . */
-        VersionVO before = engine.getVersionVOForDiff(versionIdBefore);
-        VersionVO after = engine.getVersionVOForDiff(versionIdAfter);
+        VersionVO before = queryMapper.getVersionVOForDiff(versionIdBefore);
+        VersionVO after = queryMapper.getVersionVOForDiff(versionIdAfter);
 
         /* 三 , 纯函数比对 : 不写库 , 不留实例 , 不取锁 . */
         return VersionDiffEngine.cmpDiff(before, after);
@@ -558,7 +558,7 @@ public class QueryLayer {
             throw new IllegalStateException(action + " 需要 META_INFO 档的版本 , 但引擎交回的是 "
                     + (version.getLoadedScope() == null ? "未知档" : version.getLoadedScope())
                     + " ( versionId=" + version.getVersionId() + " ) . "
-                    + "QueryEngine.getVersionMetaInfo 的实现必须交回元信息档的实例 .");
+                    + "QueryMapper.getVersionMetaInfo 的实现必须交回元信息档的实例 .");
         }
     }
 

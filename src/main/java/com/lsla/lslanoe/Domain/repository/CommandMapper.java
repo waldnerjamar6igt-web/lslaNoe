@@ -50,8 +50,8 @@ import java.util.function.Supplier;
     外部代码想要一个 Repo 或一个 Version , 只能向本组件索取 .
     原话 : "repo和version都必须通过mapper组件来实例化" .
 
-    **它不是独立的业务部件 , 而是由 OperationLayer 统一调用的下级组件** :
-    凡"按顺序做几步"的动作都归 OperationLayer ,
+    **它不是独立的业务部件 , 而是由 CommandService 统一调用的下级组件** :
+    凡"按顺序做几步"的动作都归 CommandService ,
     本组件只提供单步的读写与事务边界 ,
     并**不替任何业务对象编排** .
     **它不进业务对象的口袋** :
@@ -183,11 +183,11 @@ import java.util.function.Supplier;
         加载侧会读出一个正在被删除的版本的半截数据 ;
         删除侧若先落库 , 随后的写回还会把已删的版本又写回来 .
         故这两件事必须互斥 ;
-        裁决的那把锁属于门锁机制 ( 以 repoId 为粒度 , 由 OperationLayer 取还 ) ,
+        裁决的那把锁属于门锁机制 ( 以 repoId 为粒度 , 由 CommandService 取还 ) ,
         **它尚未接入** .
         本组件只负责数据的进出 , 不负责决定何时该进出 .
 */
-public interface Mapper {
+public interface CommandMapper {
 
     /* 职责实现 :
         装配一个 Repo 实例 .
@@ -337,7 +337,7 @@ public interface Mapper {
                repoId 的唯一性由数据库约束保证 , 重复创建只会得到同一个 id .
         原子性 : 分配 id 是一条语句 , 它本身是原子的 ;
                但"分配 id 与落行"之间有一步 init ,
-               故这三步必须由调用方放进同一个事务 ( 见 OperationLayer.generateRepo ) .
+               故这三步必须由调用方放进同一个事务 ( 见 CommandService.generateRepo ) .
     */
     Repo generateRepo();
 
@@ -351,14 +351,7 @@ public interface Mapper {
         这是 Repo 实例的第二个产出入口 : 已存在的 repo 从库里读回 ,
         同样是**经由本组件**才拿得到 .
     */
-    /* 一致性 :
-        竞写 : 存在 . 装载期间可能有并发增删 ;
-               装载出来的是一份时刻快照 , 之后可能即已陈旧 .
-        原子性 : 单次查询是原子的 .
-    */
-    List<Repo> loadRepos();
-
-    /* 职责实现 :
+        /* 职责实现 :
         装载一个 repo , **并同时装载它的两张 chunk 引用表** —— 专供清理无头 chunk .
     */
     /* 接口释意 :
@@ -469,15 +462,7 @@ public interface Mapper {
         **它存在的全部理由是省内存** :
         与 getVersionForRestore 相比 , 它连一条 File 记录都不碰 .
     */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-               ( 与"删除同一个版本"并发时 , 可能读到正要被删的那一行 ;
-                 删除侧若先落库 , 随后的写回还会把已删的版本又写回来 . )
-        原子性 : 单次查询是原子的 .
-    */
-    Version getVersionIdentity(Long versionId);
-
-    /* 职责实现 :
+        /* 职责实现 :
         **显式载入之二 : 载元信息 , 但不载 chunk 顺序表** .
     */
     /* 接口释意 :
@@ -495,14 +480,7 @@ public interface Mapper {
         **不可拿它去还原** : 没有 chunk 顺序表就拼不回内容 ,
         restoreTo 会因档位不足当场失败 .
     */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-        原子性 : 单次查询是原子的 ; 文件夹结构与文件是两次读 ,
-               严格一致需把二者放进同一个事务 .
-    */
-    Version getVersionMetaInfo(Long versionId);
-
-    /* 职责实现 :
+        /* 职责实现 :
         **显式载入之三 : 载全部 , 供还原使用** .
     */
     /* 接口释意 :
@@ -759,13 +737,7 @@ public interface Mapper {
     /* 接口职责 :
         读出该 repo 的自动备份间隔与时刻 ; 不存在时返回 null .
     */
-    /* 一致性 :
-        竞写 : 存在 . 自动备份器与用户都可能改这一行 .
-        原子性 : 单次查询是原子的 .
-    */
-    AutoBackupState loadAutoBackupState(Long repoId);
-
-    /* 职责实现 :
+        /* 职责实现 :
         写回某个 repo 的自动备份设置 .
     */
     /* 接口释意 :
@@ -774,16 +746,7 @@ public interface Mapper {
     /* 接口职责 :
         供 autoBackUper 储存每个 repo 的自动备份间隔时间 , 并维持其刷新一致性 .
     */
-    /* 一致性 :
-        竞写 : **存在** . 自动备份器在推进"下次备份时刻" ,
-               用户也可能手动改间隔 .
-               两者写同一行 , 后者覆盖前者 ;
-               覆盖掉"下次备份时刻"最坏只是多备份一次或晚备份一次 , 无害 .
-        原子性 : 单行写入是原子的 .
-    */
-    void saveAutoBackupState(AutoBackupState state);
-
-    /* 职责实现 :
+        /* 职责实现 :
         列出某个 repo 名下的全部 versionId .
     */
     /* 接口释意 :
@@ -792,13 +755,7 @@ public interface Mapper {
     /* 接口职责 :
         供上层查知该 repo 下有哪些历史版本 .
     */
-    /* 一致性 :
-        竞写 : 存在 . 读取期间可能有并发增删 .
-        原子性 : 单次查询是原子的 .
-    */
-    List<Long> listVersionIds(Long repoId);
-
-    /* 组件释意 :
+        /* 组件释意 :
         自动备份状态 .
     */
     /* 影射的数据 :
@@ -810,11 +767,4 @@ public interface Mapper {
     /* 拥有的状态 :
         无 .
     */
-    /* 职责和边界 :
-        1. 只承载 autoBackUper 所需的自动备份相关字段 .
-        2. 边界 : 不含 autoBackUpSwitch , 那是 autoBackUper 的运行时状态 .
-    */
-    record AutoBackupState(Long repoId, Duration interval,
-                           Instant lastBackupTime, Instant nextBackupTime) {
     }
-}
