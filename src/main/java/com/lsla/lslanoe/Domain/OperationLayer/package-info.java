@@ -13,7 +13,7 @@
     原话 : "该软件的一致性问题我之后会设计 门锁机制来和数据库层面的乐观锁来保证" .
 
     **分层示意** :
-        引擎 / 组件 ( AutoRepoBackUper , AutoRepoMaintainer , RepoQueryEngine ,
+        引擎 / 组件 ( AutoMaintenance 下的 AutoRepoBackUper 与 AutoRepoMaintainer ,
                       RepoManageEngine )   —— 只管"何时做" , 不管"怎么做"
             │
             ▼
@@ -30,6 +30,8 @@
     **本包当前已实现七个用例** :
     generateRepo / backUpRepo / restoreVersionTo / removeVersion / removeRepo /
     cleanHeadlessChunk / maintainRepoPathStatus .
+    **用例八 ( 版本对比 ) 不在本包** : 它不写库 ,
+    故归 QueryLayer.cmpVersionDiff —— 一个纯读的用例不该长在"改"的这层上 .
     **门锁尚未接入** : 七个流程都不取锁 , LockManager 仍只有形状没有实现 ;
     事务只包在 generateRepo 与 backUpRepo 两处 .
 
