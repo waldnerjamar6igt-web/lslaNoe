@@ -43,9 +43,10 @@ class FileIdentityRecognitionTest {
         Path file = dir.resolve("a.bin");
         Files.writeString(file, "hello identity recognition");
 
-        /* 先切一遍 , 得到这台机器上真实的 chunkHash 清单 ( 切分是内容定义的 , 可复现 ) . */
-        List<String> chunks = File.cutIntoChunks(file,
-                new RollingHashBoundaryDetector(File.DEFAULT_TARGET_CHUNK_SIZE), (h, c) -> { });
+        /* 先以"空历史"真备份一次 , 拿到这台机器上真实的 chunkHash 清单 ——
+           切分是内容定义的 , 故同一次备份得到的清单就是本文件该用的那份 .
+           这样测试不必知道切分参数 , 也不必碰被私有化的静态函数 . */
+        List<String> chunks = chunksOf(file, "a.bin");
         Map<String, Set<Long>> table = new HashMap<>();
         for (String h : chunks) {
             table.put(h, Set.of(OLD_IDENTITY));
@@ -90,8 +91,7 @@ class FileIdentityRecognitionTest {
         Path file = dir.resolve("big.txt");
         Files.writeString(file, body.toString());
 
-        List<String> chunks = File.cutIntoChunks(file,
-                new RollingHashBoundaryDetector(File.DEFAULT_TARGET_CHUNK_SIZE), (h, c) -> { });
+        List<String> chunks = chunksOf(file, "big.txt");
         if (chunks.size() < 4) {
             return; /* 这台机器上切得太少 , 这个断言不成立 ; 多块的用例在别处已覆盖 . */
         }
@@ -103,6 +103,21 @@ class FileIdentityRecognitionTest {
         target.initBackUp(file, new RecordingChunkManager(), table);
 
         assertEquals(FILE_ID, target.getIntnlFileId(), "命中不足一半 , 不得认成演进");
+    }
+
+    /* 职责实现 :
+        以"空历史"真备份一次 , 交回该文件切出的 chunkHash 清单 .
+    */
+    /* 接口职责 :
+        测试要一条真实的块清单 , 而 `cutIntoChunks` 现在是私有的 ——
+        这不是绕路 , 而是更严的测法 :
+        它逼着测试走生产路径 ( initBackUp ) , 拿到的一定是生产上会用的那份清单 .
+    */
+    private static List<String> chunksOf(Path file, String relativePath) throws Exception {
+        File probe = new File(Path.of(relativePath), Files.size(file), java.time.Instant.EPOCH,
+                Set.of(), "o", "g", List.of(), FILE_ID, FILE_ID, VERSION_ID);
+        probe.initBackUp(file, new RecordingChunkManager(), Map.of());
+        return probe.getChunkHashList();
     }
 
     /* 接受写入的 chunk 桩 : 备份会真的写块 , 故不能一律拒绝 . */

@@ -21,9 +21,14 @@ import java.util.Set;
     "扫描自身元数据 -> 切分 -> 投票定身份 -> 维护 chunk 行与引用"这一整套动作 .
     之所以把备份下沉到 File , 是因为切分与投票在本质上只能以单个文件为单位进行 ,
     且切分过程必须逐块串行 , 无法在文件之间并行 .
-    **切分与投票是 File 自身的机制** , 故以本类的静态方法承载 :
-    二者都是"一个文件如何完成自己的备份"的组成部分 ,
-    与"缓存怎么刷新" , "chunk 怎么落库"互不相干 .
+    **切分与投票是 File 自身的机制** , 且**对外一律不暴露** :
+    二者连同计票 、 边界常量 、 块消费者接口 , 全部收为 private ——
+    它们是"一个文件如何完成自己的备份"的内部实现 ,
+    外部只该看见两件事 : 备份 ( initBackUp ) 与还原 ( outPutFileTo* ) .
+    原话 : "确保 只是保留 必要的 initBackUp 接口 和 restoreTo接口" .
+    这样做的理由不是洁癖 : 这些函数一旦公开 ,
+    "在别处自己切一刀 / 自己投一次票"就会变成顺手的做法 ,
+    于是同一条判据出现第二份实现 —— 而两份实现迟早会不一致 .
     依据 : "切分和投票的机制可以做成File的静态函数方法" ;
            "chunkRepository ... 其职责紧密依附于其影射的数据 , 而不管 chunk的切分 和 投票" ;
            "chunkCacheInRAM 持有的是 缓存 , 包括 chunk版本引用关系 chunkHash - versionId
@@ -46,7 +51,7 @@ import java.util.Set;
 
     四 , 备份所需的协作对象
         **本类不持有任何 chunk 部件** .
-        备份期间所需的四样外部资源 , 以**参数**形式临时借入 ,
+        备份与还原期间所需的资源 , 以**参数**形式临时借入 ,
         本类自身不留存 :
         一 , **chunkManager** ( ChunkManager ) —— 新 chunk **字节**的落库之处
             ( 引用不在这里登记 : 表1 / 表2 归 Mapper.save(version) ) ;
@@ -157,13 +162,13 @@ import java.util.Set;
 public class File {
 
     /* 默认最小块大小 : 64KB . 内容定义切分中 , 单块不得小于此值 . */
-    public static final int DEFAULT_MIN_CHUNK_SIZE = 64 * 1024;
+    private static final int DEFAULT_MIN_CHUNK_SIZE = 64 * 1024;
 
     /* 默认最大块大小 : 1MB . 内容定义切分中 , 单块不得大于此值 . */
-    public static final int DEFAULT_MAX_CHUNK_SIZE = 1024 * 1024;
+    private static final int DEFAULT_MAX_CHUNK_SIZE = 1024 * 1024;
 
     /* 默认目标块大小 : 256KB . 实际块长由内容决定 , 但期望落在此值附近 . */
-    public static final int DEFAULT_TARGET_CHUNK_SIZE = 256 * 1024;
+    private static final int DEFAULT_TARGET_CHUNK_SIZE = 256 * 1024;
 
     /* 阈值 : 命中数占比严格大于此值 , 才判定为已有文件的演进 . 原话 : "> 50 %" . */
     private static final double EVOLUTION_THRESHOLD = 0.5;
@@ -338,7 +343,7 @@ public class File {
         边界 : 不写 chunk 行 , 不投票 , 不触碰数据库 , 不认识版本 .
         切点算法由外部注入 , 使切点判定与切分流程解耦 , 二者可各自独立演进 .
     */
-    public static List<String> cutIntoChunks(Path filePath,
+    private static List<String> cutIntoChunks(Path filePath,
             ChunkBoundaryDetector boundaryDetector, ChunkConsumer consumer)
             throws java.io.IOException {
         /* 简化形态 : 用默认块长区间走主干 . */
@@ -365,7 +370,7 @@ public class File {
         全部切完后交出该文件的 chunk 哈希顺序表 .
         回调抛出的异常应向上传递 , 由调用方决定是否中断本次切分 .
     */
-    public static List<String> forEachChunk(Path filePath,
+    private static List<String> forEachChunk(Path filePath,
             ChunkBoundaryDetector boundaryDetector, int minChunkSize, int maxChunkSize,
             int targetChunkSize, ChunkConsumer consumer) throws java.io.IOException {
         Objects.requireNonNull(filePath, "filePath");
@@ -455,7 +460,7 @@ public class File {
         备份时那份数据整体装在版本实例里 ( 见 Version.getIdentityVerification ) ,
         故不再需要一份额外的快照对象 .
     */
-    public static Long voteOutIntnlFileId(List<String> chunkHashList, Long fileId,
+    private static Long voteOutIntnlFileId(List<String> chunkHashList, Long fileId,
             List<Long> hitIdentities) {
         Objects.requireNonNull(chunkHashList, "chunkHashList");
         Objects.requireNonNull(fileId, "fileId");
@@ -493,7 +498,7 @@ public class File {
     /* 接口职责 :
         供调用方了解判定口径 . 阈值为 0.5 , 即票数占比须严格大于它 .
     */
-    public static double evolutionThreshold() {
+    private static double evolutionThreshold() {
         return EVOLUTION_THRESHOLD;
     }
 
@@ -513,7 +518,7 @@ public class File {
            接收方自行决定这批字节如何处置 .
     */
     @FunctionalInterface
-    public interface ChunkConsumer {
+    private interface ChunkConsumer {
         /* 职责实现 :
             接收一个切好的块 .
         */
@@ -538,7 +543,7 @@ public class File {
         借此跨版本识别出"同一个文件的不同次备份" .
         初始化完成之后 , 本接口的再次调用被视作无效 , 不改变任何数据 , 也不抛异常 .
     */
-    void setIntnlFileId(Long intnlFileId) {
+    private void setIntnlFileId(Long intnlFileId) {
         if (isInitFinished) {
             return;
         }
@@ -557,7 +562,7 @@ public class File {
         适用于该文件首次进入备份 , 或为空文件(无 chunk 可供投票)的情形 .
         初始化完成之后 , 本接口的再次调用被视作无效 , 不改变任何数据 , 也不抛异常 .
     */
-    public File asFileIntnlFile() {
+    private File asFileIntnlFile() {
         if (isInitFinished) {
             return this;
         }
@@ -575,7 +580,7 @@ public class File {
     /* 接口职责 :
         供 Version 判断本文件的内部身份是否已经确定 , 从而是否可以登记 chunk 引用 .
     */
-    public boolean isInitFinished() {
+    private boolean isInitFinished() {
         return isInitFinished;
     }
 
