@@ -2,6 +2,7 @@ package com.lsla.lslanoe.Domain.OperationLayer;
 
 import com.lsla.lslanoe.Domain.repository.BackupPathUnreachableException;
 import com.lsla.lslanoe.Domain.repository.ChunkManagerStub;
+import com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.MapperStub;
 import com.lsla.lslanoe.Domain.repository.Repo;
@@ -38,10 +39,11 @@ class OperationLayerTest {
         它只是记下引用 — 故同一性是断言的全部内容 .
     */
     @Test
-    void 装配三个协作者() {
+    void 装配四个协作者() {
         Mapper mapper = new RecordingMapper();
         LockManager lockManager = new NullLockManager();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), lockManager);
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), lockManager,
+                new RepoQueryEngine(mapper));
         assertSame(lockManager, layer.lockManager());
         assertNotNull(layer);
     }
@@ -60,7 +62,7 @@ class OperationLayerTest {
     void 创建repo的流程在事务内按序完成() throws Exception {
         Path target = Files.createTempDirectory("generate-repo");
         RecordingMapper mapper = new RecordingMapper();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager(), new RepoQueryEngine(mapper));
 
         Repo repo = layer.generateRepo(target);
 
@@ -88,7 +90,7 @@ class OperationLayerTest {
         Files.writeString(root.resolve("a.txt"), "content");
         RecordingMapper mapper = new RecordingMapper();
         /* 备份会真的把 chunk 字节写出去 , 故这里需要一个接受写入的桩 . */
-        OperationLayer layer = new OperationLayer(mapper, new AcceptingChunkManager(), new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, new AcceptingChunkManager(), new NullLockManager(), new RepoQueryEngine(mapper));
 
         mapper.targetForVersion = root;
         Long versionId = layer.backUpRepo(7L);
@@ -126,7 +128,7 @@ class OperationLayerTest {
         Path gone = Files.createTempDirectory("generate-repo-gone");
         Files.delete(gone);
         RecordingMapper mapper = new RecordingMapper();
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager(), new RepoQueryEngine(mapper));
 
         assertThrows(BackupPathUnreachableException.class, () -> layer.generateRepo(gone));
         assertEquals(List.of("withinTransaction", "generateRepo"), mapper.calls,
@@ -189,7 +191,7 @@ class OperationLayerTest {
         RecordingMapper mapper = new RecordingMapper();
         /* 仓库里两块 : 一块仍被引用 ( alive ) , 一块是孤儿 ( orphan ) . */
         mapper.refByVersion.put(100L, Set.of("alive"));
-        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, new NullChunkManager(), new NullLockManager(), new RepoQueryEngine(mapper));
 
         assertEquals(1, layer.cleanHeadlessChunk(7L));
         assertEquals(List.of("getRepoForCleanChunk:7", "saveForClean:7"), mapper.calls,
@@ -224,7 +226,7 @@ class OperationLayerTest {
 
         /* 模拟"从库里载回来" : 只认 versionId . */
         LoadOnlyMapper mapper = new LoadOnlyMapper(backedUp);
-        OperationLayer layer = new OperationLayer(mapper, store, new NullLockManager());
+        OperationLayer layer = new OperationLayer(mapper, store, new NullLockManager(), new RepoQueryEngine(mapper));
 
         Path out = Files.createTempDirectory("restore-out");
         layer.restoreVersionTo(MapperStub.VERSION_ID, out);
