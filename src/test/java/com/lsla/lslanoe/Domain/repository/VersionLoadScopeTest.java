@@ -87,8 +87,8 @@ class VersionLoadScopeTest {
         java.nio.file.Path root = java.nio.file.Files.createTempDirectory("scope-fill");
         java.nio.file.Files.writeString(root.resolve("a.txt"), "hello");
         Version version = new MapperStub() {
-        }.newVersionFor(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
-        assertEquals(Version.LoadScope.IDENTITY, version.getLoadedScope());
+        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        assertEquals(Version.LoadScope.GENERATED, version.getLoadedScope());
 
         version.initBackUp(new AcceptingChunkManager());
 

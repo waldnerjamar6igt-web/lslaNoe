@@ -225,6 +225,11 @@ public class Version {
         三档由浅入深 , 故以声明顺序比较深浅 .
     */
     public enum LoadScope {
+        /* **刚被生成 , 等待备份** : 只有身份 + 备份要用的 chunk 侧装载
+           ( 本版本的 chunk 引用清单 , 仓库级历史身份识别表 ) .
+           结构 , 文件 , 一个都还没有 —— 它们由 initBackUp 产生 .
+           它是**唯一可以备份**的档 : 已存在的历史版本不该被再备份一次 . */
+        GENERATED,
         /* 只有身份 : versionId , repoId , generateTime , targetPath .
            用于列版本 , 判断存在 , 以及删除前确认目标 . */
         IDENTITY,
@@ -263,7 +268,30 @@ public class Version {
        **加载多少由取得的接口名显式声明** ( 见 Mapper 上那几个 getVersion* ) ;
        本字段只是把那份声明记下来 , 使误用当场失败 ,
        而不是拿一个只装了身份的实例去还原 , 静悄悄地写出空文件 . */
+    /* 默认是 IDENTITY : 这是"从库里载入了一个已存在的版本 , 只装了身份"的常态 .
+       **GENERATED 不是默认值** —— 它只由 Mapper.generateVersion 的装配口显式给出 ,
+       因为"刚生成、等待备份"是一次具体动作的结果 , 不是对象的初始状态 . */
     private LoadScope loadedScope = LoadScope.IDENTITY;
+
+    /* chunk 内容的读写端口 . 由 initBackUp 装入 , 备份结束即不再需要 ;
+       载入历史版本时它为 null ( 那些版本不需要再写 chunk ) .
+       原话 : "version对象应该有 List<chunkHash> 和 Map<chunkHash,Set<intnlFileId>> identityVerification
+                以及 chunkManager 的字段 ." */
+    private com.lsla.lslanoe.Domain.repository.chunk.ChunkManager chunkManager;
+
+    /* 本版本备份产生的 chunk 引用清单 ( chunkHash ) ——
+       即表1 ( chunkHash-versionId ) 里属于本版本的那些行 .
+       由 Mapper.generateVersion 装成空表 , 备份途中逐块累积 ,
+       落库时由 Mapper.finishGenerateVersion 读走 .
+       原话 : "在 List<chunkHash>中储存备份产生 chunkHash-versionId历史chunk引用" . */
+    private List<String> chunkHashList = new java.util.ArrayList<>();
+
+    /* 仓库级的**历史身份识别表** : chunkHash -> 历史上命中过它的内部文件身份集合 .
+       它是跨版本认出"同一文件的演进"的唯一依据 .
+       由 Mapper.generateVersion 装载 ( 见那里的说明 ) ;
+       载入历史版本时为 null —— 那些版本不再备份 , 也就不需要投票 .
+       原话 : "Map<chunkHash,Set<intnlFileId>> identityVerification" . */
+    private java.util.Map<String, java.util.Set<Long>> identityVerification;
 
     /* 职责实现 :
         构造一个空壳版本对象 . 用于"已分配 id , 备份尚在进行"的场合 .
@@ -311,6 +339,31 @@ public class Version {
         **chunkManager 不在其中** : 还原所需的那个组件 ,
         在还原时由调用方以参数传入 .
     */
+    /* 职责实现 :
+        构造一个**刚生成、等待备份**的版本 : 身份 + chunk 侧的两样装载 .
+    */
+    /* 接口释意 :
+        输入身份 , 以及历史身份识别表 ( 可为空表 : 该仓库还没有任何历史 ) .
+    */
+    /* 接口职责 :
+        只安放数据 ; 不扫描 , 不写库 , 也不决定装多少 ——
+        那是 Mapper.generateVersion 的声明 .
+        chunk 引用清单在这里是**空表** : 备份还没开始 , 它自然还没有块 .
+    */
+    /* 一致性 :
+        竞写 : 无 .
+        原子性 : 不涉及 .
+    */
+    Version(Long repoId, Long versionId, Instant generateTime, Path targetPath,
+            java.util.Map<String, java.util.Set<Long>> identityVerification) {
+        this(repoId, versionId, generateTime, targetPath);
+        this.identityVerification = identityVerification == null
+                ? new java.util.HashMap<>()
+                : new java.util.HashMap<>(identityVerification);
+        /* 只有走这个构造器 ( 由 generateVersion 装配 ) 才是"刚生成、等待备份" . */
+        this.loadedScope = LoadScope.GENERATED;
+    }
+
     Version(Long repoId, Long versionId, Instant generateTime,
             Path targetPath, FolderStructure folderStructure, List<File> files,
             LoadScope loadedScope) {
@@ -553,22 +606,93 @@ public class Version {
     */
     public void initBackUp(ChunkManager chunkManager) throws java.io.IOException {
         Objects.requireNonNull(chunkManager, "chunkManager");
+        requireGenerated("备份");
         java.nio.file.Path targetRoot = requireInitializedTarget();
 
-        /* 一 , 扫描 : 产出本版本的全貌 . */
+        /* 一 , 记下 chunk 端口 : 本方法内部把它转递给每个文件 ,
+           也使本实例在需要时可以再写一块 ( 本阶段只由文件用 ) . */
+        this.chunkManager = chunkManager;
+
+        /* 二 , 扫描 : 产出本版本的全貌 . */
         TargetTreeScanner.ScanResult scanned = scanTargetTree(targetRoot, versionId, repoId);
         fill(scanned.folderStructure(), scanned.files());
 
-        /* 二 , 逐文件备份 : 切分 , 把 chunk 字节新增进库 , 定下内部身份 .
+        /* 三 , 逐文件备份 : 切分 , 把 chunk 字节直接新增进库 ( 去重靠数据库 ) ,
+           并**投票定下内部身份** —— 依据是本次装载进来的历史身份识别表 .
            本阶段单线程顺序执行 —— 并发不在本阶段的要求之内 . */
+        java.util.Set<String> collected = new java.util.LinkedHashSet<>();
         for (File file : files) {
             java.nio.file.Path source = targetRoot.resolve(file.getRelativePath());
-            file.initBackUp(source, chunkManager);
+            file.initBackUp(source, chunkManager, identityVerification);
+            collected.addAll(file.getChunkHashList());
         }
 
-        /* 三 , 本实例自此装满了内容 : chunk 顺序表与内部身份都已在各 File 身上 ,
-           故它就是 CONTENT 档 —— 落库与还原都够用 . */
+        /* 四 , 把各文件切出的 chunk 汇总成本版本的 chunk 引用清单 ( 表1 的行 ) .
+           **在这里去重** : 表1 是 ( chunkHash , versionId ) 的主键 ,
+           同一块被本版本的多个文件切出时 , 表里只该有一行 ——
+           那正是"这个版本需要它"这一事实 , 重复写没有意义 . */
+        this.chunkHashList.clear();
+        this.chunkHashList.addAll(collected);
+
+        /* 五 , 本实例自此装满了内容 : chunk 顺序表与内部身份都已在各 File 身上 . */
         this.loadedScope = LoadScope.CONTENT;
+    }
+
+    /* 职责实现 :
+        交出本版本的 chunk 引用清单 ( 表1 里属于本版本的 chunkHash ) .
+    */
+    /* 接口释意 :
+        无输入 ; 输出只读视图 .
+    */
+    /* 接口职责 :
+        供 Mapper.finishGenerateVersion 写入表1 ;
+        未备份过的实例 ( 不是 GENERATED 之后的档 ) 交出空表 .
+        **它不含内部身份** : 身份在各 File 身上 , 由
+        getFiles().get(i).getIntnlFileId() 取得 —— 那是表2 的来源 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 单次读取 ; 表在 initBackUp 结束后不再变动 .
+    */
+    public java.util.List<String> getChunkHashList() {
+        return java.util.Collections.unmodifiableList(chunkHashList);
+    }
+
+    /* 职责实现 :
+        交出本次装载进来的历史身份识别表 .
+    */
+    /* 接口释意 :
+        无输入 ; 输出只读视图 ( chunkHash -> 历史上命中过它的 intnlFileId 集合 ) .
+    */
+    /* 接口职责 :
+        供 File.initBackUp 投票 ; 载入历史版本时为空表 .
+        **它是读的那一半** : 投票只读它 , 绝不改写它 ——
+        写入"这次认出了什么"是 finishGenerateVersion 的事 .
+    */
+    /* 一致性 :
+        竞写 : 本阶段不处理 .
+        原子性 : 只读视图 ; 内部表在装载后不再变动 .
+    */
+    public java.util.Map<String, java.util.Set<Long>> getIdentityVerification() {
+        return identityVerification == null
+                ? java.util.Map.of()
+                : java.util.Collections.unmodifiableMap(identityVerification);
+    }
+
+    /* 职责实现 :
+        校验本实例确实是"刚生成 , 等待备份"的那一档 .
+    */
+    /* 接口职责 :
+        **不许把一个已存在的历史版本再备份一次** :
+        它已经有结构有文件 , 再跑一遍会把它们覆盖掉 ,
+        并在表1 里留下两批不同时刻的引用 .
+        故这一条不是防手滑 , 是防数据错乱 .
+    */
+    private void requireGenerated(String act) {
+        if (loadedScope != LoadScope.GENERATED) {
+            throw new IllegalStateException(act + " 只接受刚生成的版本 ( GENERATED 档 ) , 但 version "
+                    + versionId + " 处于 " + loadedScope + " ; 载入来的历史版本不该被再备份一次 .");
+        }
     }
 
     /* 职责实现 :

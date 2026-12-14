@@ -93,7 +93,8 @@ class OperationLayerTest {
         mapper.targetForVersion = root;
         Long versionId = layer.backUpRepo(7L);
 
-        assertEquals(List.of("withinTransaction", "generateVersion", "saveVersion"), mapper.calls);
+        assertEquals(List.of("getRepoForMaintainPath", "withinTransaction", "generateVersion", "saveVersion"),
+                mapper.calls);
         assertEquals(MapperStub.VERSION_ID, versionId, "应返回本次备份出来的 versionId");
     }
 
@@ -219,7 +220,7 @@ class OperationLayerTest {
         /* 先真备份一遍 , 得到一份 CONTENT 档的版本 . */
         RecordingChunkManager store = new RecordingChunkManager();
         Version backedUp = new MapperStub() {
-        }.newVersionFor(MapperStub.REPO_ID, source, MapperStub.VERSION_ID);
+        }.newVersionForGenerate(MapperStub.REPO_ID, source, MapperStub.VERSION_ID);
         backedUp.initBackUp(store);
 
         /* 模拟"从库里载回来" : 只认 versionId . */
@@ -252,8 +253,8 @@ class OperationLayerTest {
         }
 
         @Override
-        public void save(Version version) {
-            calls.add("save");
+        public void finishGenerateVersion(Version version) {
+            calls.add("finishGenerateVersion");
             throw new AssertionError("还原是只读的 , 不应写库");
         }
     }
@@ -319,16 +320,25 @@ class OperationLayerTest {
         Path targetForVersion = null;
 
         @Override
+        public Repo getRepoForMaintainPath(Long repoId) {
+            calls.add("getRepoForMaintainPath");
+            /* 前置校验只看 targetPath 有没有 —— 备份用例里它就是待备份的那棵树 . */
+            return Mapper.newRepo(repoId, targetForVersion, Instant.now(), List.of(),
+                    com.lsla.lslanoe.Domain.repository.PathStatus.REACHABLE);
+        }
+
+        @Override
         public Version generateVersion(Long repoId) {
             calls.add("generateVersion");
             if (targetForVersion != null) {
-                return newVersionFor(repoId, targetForVersion, MapperStub.VERSION_ID);
+                /* 生成出来的实例必须是 GENERATED 档 —— 否则 initBackUp 会拒绝它 . */
+                return newVersionForGenerate(repoId, targetForVersion, MapperStub.VERSION_ID);
             }
             return super.generateVersion(repoId);
         }
 
         @Override
-        public void save(Version version) {
+        public void finishGenerateVersion(Version version) {
             calls.add("saveVersion");
             savedVersions.add(version);
         }
