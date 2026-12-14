@@ -62,7 +62,7 @@ class SerialUseCaseFlowTest {
     void 串行跑完五个用例() throws Exception {
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         /* ---- 目标 : 一个含子目录与两个文件的目录 ---- */
         Path target = Files.createTempDirectory("flow-target");
@@ -159,7 +159,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(file);
         assertEquals(Repo.RepoType.FILE, repo.getRepoType(), "目标是文件 , 形态应为 FILE");
@@ -201,7 +201,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -243,7 +243,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -274,7 +274,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         try (var walk = Files.walk(target)) {
@@ -310,7 +310,7 @@ class SerialUseCaseFlowTest {
         Path target = Files.createTempDirectory("flow-status");
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         assertEquals(PathStatusChange.UNCHANGED, layer.maintainRepoPathStatus(repo.getRepoId()),
@@ -344,7 +344,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -375,7 +375,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -401,7 +401,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -432,7 +432,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repoA = layer.generateRepo(a);
         Repo repoB = layer.generateRepo(b);
@@ -467,7 +467,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v1 = layer.backUpRepo(repo.getRepoId());
@@ -498,7 +498,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo created = layer.generateRepo(target);
         Long v1 = layer.backUpRepo(created.getRepoId());
@@ -528,7 +528,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long v = layer.backUpRepo(repo.getRepoId());
@@ -964,8 +964,7 @@ class SerialUseCaseFlowTest {
         Files.writeString(target.resolve("a.txt"), "alpha-content");
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(),
-                new com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long versionId = layer.backUpRepo(repo.getRepoId());
@@ -1004,8 +1003,7 @@ class SerialUseCaseFlowTest {
 
         InMemoryChunkManager chunkManager = new InMemoryChunkManager();
         InMemoryMapper mapper = new InMemoryMapper(chunkManager);
-        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager(),
-                new com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
 
         Repo repo = layer.generateRepo(target);
         Long first = layer.backUpRepo(repo.getRepoId());

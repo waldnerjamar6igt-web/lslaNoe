@@ -1,5 +1,7 @@
 package com.lsla.lslanoe.Domain.QueryLayer;
 
+import com.lsla.lslanoe.Domain.RepoQueryEngine.FileVO;
+import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.Repo;
@@ -272,6 +274,57 @@ class QueryLayerTest {
                 "统计同样不该把错推给下一层");
     }
 
+    /* 职责实现 :
+        验证**对比用例的次序**: 先验同仓 , 再各取快照 ( 前 → 后 ) , 最后比对 .
+    */
+    /* 接口职责 :
+        次序错了会有两种后果 :
+        先取快照再验同仓 , 跨仓时白付两份全量快照的内存 ;
+        取快照的顺序颠倒 , 呈现里"新增/删除"的方向就整个翻过来 .
+    */
+    @Test
+    void 对比先验同仓再按前后次序取快照() throws Exception {
+        FakeEngine engine = new FakeEngine();
+        engine.versionRepo.put(100L, 1L);
+        engine.versionRepo.put(101L, 1L);
+
+        VersionVO before = vo(1L, 100L, "a.txt", "old");
+        VersionVO after = vo(1L, 101L, "a.txt", "new");
+        engine.snapshots.put(100L, before);
+        engine.snapshots.put(101L, after);
+
+        com.lsla.lslanoe.Domain.VersionDiff.VersionDiff diff =
+                new QueryLayer(engine).cmpVersionDiff(100L, 101L);
+
+        assertEquals(List.of("100:101"), engine.sameRepoChecks, "第一步必须是同仓校验");
+        assertEquals(List.of(100L, 101L), engine.snapshotsRequested, "快照必须按 前 → 后 取");
+        assertTrue(diff.files().stream().anyMatch(d -> d.operation()
+                == com.lsla.lslanoe.Domain.VersionDiff.FileDiff.FileOperation.CONTENT_CHANGED),
+                "内容不同应判成 CONTENT_CHANGED");
+    }
+
+    /* 职责实现 :
+        验证跨仓时**在取快照之前**就抛出 —— 一份快照也不该取 .
+    */
+    @Test
+    void 跨仓对比在取快照之前就被拦下() {
+        FakeEngine engine = new FakeEngine();
+        engine.versionRepo.put(100L, 1L);
+        engine.versionRepo.put(200L, 2L);
+
+        QueryLayer layer = new QueryLayer(engine);
+
+        assertThrows(IllegalArgumentException.class, () -> layer.cmpVersionDiff(100L, 200L));
+        assertTrue(engine.snapshotsRequested.isEmpty(), "跨仓时不该付任何快照的内存");
+    }
+
+    private static VersionVO vo(Long repoId, Long versionId, String path, String content) {
+        return new VersionVO(repoId, versionId, Instant.EPOCH, Path.of("/tmp/repo" + repoId),
+                List.of(new FileVO(Path.of(path), content.length(), Instant.EPOCH, Set.of(),
+                        "o", "g", List.of(content), 1L, 1L)),
+                null);
+    }
+
     /* ------------------------------------------------------------------ */
     /* 假件 */
     /* ------------------------------------------------------------------ */
@@ -313,6 +366,37 @@ class QueryLayerTest {
         @Override
         public Optional<AutoBackupView> getAutoBackup(Long repoId) {
             return Optional.ofNullable(autoBackup.get(repoId));
+        }
+
+        /* 对比前置 : 同仓校验 ( 这里只看 repoId ) . */
+        @Override
+        public void requireFromSameRepo(Long versionId1, Long versionId2) {
+            sameRepoChecks.add(versionId1 + ":" + versionId2);
+            Long r1 = repoOf(versionId1);
+            Long r2 = repoOf(versionId2);
+            if (r1 == null || !r1.equals(r2)) {
+                throw new IllegalArgumentException("不同仓 : " + versionId1 + " / " + versionId2);
+            }
+        }
+
+        /* 对比快照 : 交一份预先备好的 VO . */
+        @Override
+        public com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO getVersionVOForDiff(Long versionId) {
+            snapshotsRequested.add(versionId);
+            return snapshots.get(versionId);
+        }
+
+        final List<String> sameRepoChecks = new ArrayList<>();
+        final List<Long> snapshotsRequested = new ArrayList<>();
+        final Map<Long, com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO> snapshots = new HashMap<>();
+        final Map<Long, Long> versionRepo = new HashMap<>();
+
+        private Long repoOf(Long versionId) {
+            Long byMap = versionRepo.get(versionId);
+            if (byMap != null) {
+                return byMap;
+            }
+            return identities.containsKey(versionId) ? identities.get(versionId).getRepoId() : null;
         }
     }
 

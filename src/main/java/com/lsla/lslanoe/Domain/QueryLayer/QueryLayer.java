@@ -1,5 +1,8 @@
 package com.lsla.lslanoe.Domain.QueryLayer;
 
+import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
+import com.lsla.lslanoe.Domain.VersionDiff.VersionDiff;
+import com.lsla.lslanoe.Domain.VersionDiff.VersionDiffEngine;
 import com.lsla.lslanoe.Domain.repository.PathStatus;
 import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
@@ -467,6 +470,60 @@ public class QueryLayer {
     */
     public record RepoStats(Long repoId, int versionCount, int fileCount, long logicalBytes,
             long largestVersionBytes, long multiVersionPaths) {
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 查询六 : 这两版差在哪 */
+    /* ------------------------------------------------------------------ */
+
+    /* 职责实现 :
+        **用例八 : 比对两个版本的全部差别** —— 纯读 , 故归本层 .
+    */
+    /* 接口释意 :
+        输入两个 versionId ( 前 / 后 ) ; 输出一份 VersionDiff .
+    */
+    /* 接口职责 :
+        三步 , 与其它查询同构 —— 先验前置 , 再取快照 , 最后交给纯函数 :
+            一 , `engine.requireFromSameRepo(a, b)`
+                 先拦跨仓库 : 跨仓库的内部身份不可比 , 比出来的结论是假的 ;
+            二 , `engine.getVersionVOForDiff(a)` / `(b)`
+                 各取一份 CONTENT 档的**自足快照** , 取完即与 Version 实例脱钩 ;
+            三 , `VersionDiffEngine.cmpDiff(voA, voB)`
+                 纯函数比对 : 路径口径 + 身份口径 + 目录口径 + 空间账 .
+        **本层不加自己的判断** : 什么叫"内容变了" , 什么叫"换了位置" ,
+        全在 VersionDiffEngine ; 本层只保证"先验同仓 , 再取齐 , 后比对"这个次序 .
+        原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用" .
+        **它原先长在 OperationLayer 上 , 现已迁来** :
+        对比不写库 、 不开事务 、 不取锁 ,
+        把它放在"改"的那一层 , 会让那一层多出一个不写库的用例 ,
+        也会让它为此依赖一个查询引擎 —— 两处都不自然 .
+        原话 : "将 cmpVersionDiff 这个用例 让 queryLayer 去作" .
+        **次序不可颠倒** :
+        同仓校验必须在装载内容之前 —— 否则会先付两份全量快照的内存 ,
+        再发现它们根本不该被放在一起 .
+    */
+    /* 一致性 :
+        竞写 : 无 —— 本查询不写任何东西 , 故不与写入方互斥 .
+        原子性 : **两次装载是两个独立快照** , 中间若有备份提交 ,
+                 后一份会包含那次备份 , 前一份不会 ;
+                 对比结论因此可能"多出"一个刚写下的变化 .
+                 这是读侧固有的陈旧问题 , 不是错误 , 但应当告知使用者
+                 ( VersionDiff 里带着两份快照的 generateTime ) .
+    */
+    public VersionDiff cmpVersionDiff(Long versionIdBefore, Long versionIdAfter)
+            throws java.sql.SQLException {
+        Objects.requireNonNull(versionIdBefore, "versionIdBefore");
+        Objects.requireNonNull(versionIdAfter, "versionIdAfter");
+
+        /* 一 , 先拦跨仓库 : 宁可在这里抛 , 也不要交出一份假的差异报告 . */
+        engine.requireFromSameRepo(versionIdBefore, versionIdAfter);
+
+        /* 二 , 各取一份自足快照 . 顺序即"前 → 后" , 与呈现一致 . */
+        VersionVO before = engine.getVersionVOForDiff(versionIdBefore);
+        VersionVO after = engine.getVersionVOForDiff(versionIdAfter);
+
+        /* 三 , 纯函数比对 : 不写库 , 不留实例 , 不取锁 . */
+        return VersionDiffEngine.cmpDiff(before, after);
     }
 
     /* ------------------------------------------------------------------ */

@@ -1,9 +1,5 @@
 package com.lsla.lslanoe.Domain.OperationLayer;
 
-import com.lsla.lslanoe.Domain.RepoQueryEngine.RepoQueryEngine;
-import com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO;
-import com.lsla.lslanoe.Domain.VersionDiff.VersionDiff;
-import com.lsla.lslanoe.Domain.VersionDiff.VersionDiffEngine;
 import com.lsla.lslanoe.Domain.repository.Mapper;
 import com.lsla.lslanoe.Domain.repository.PathStatusChange;
 import com.lsla.lslanoe.Domain.repository.Repo;
@@ -113,36 +109,33 @@ public class OperationLayer {
     /* 门锁 : 以 repo 为粒度的独占权 , 取锁与还锁归本层按纪律调用 . */
     private final LockManager lockManager;
 
-    /* 查询侧端口 : 只读 , 把版本装成可供对比的快照 .
-       **用例八 只经它取数** : 本层不自己去拼 FileVO / FolderNodeVO ,
-       那是"查询怎么呈现"的事 , 归 RepoQueryEngine . */
-    private final RepoQueryEngine queryEngine;
+    
 
     /* 职责实现 :
         装配一个操作层 , 指定它的三个协作者 .
     */
     /* 接口释意 :
-        输入持久化抽象层 , chunk 内容端口 , 门锁 , 以及查询侧端口 .
+        输入持久化抽象层 , chunk 内容端口 , 以及门锁 .
     */
     /* 接口职责 :
         把"本层的一切落库动作都经由 Mapper 与 ChunkManager" ,
-        "一切互斥都经由 LockManager" ,
-        以及"对比所需的版本快照一律向 RepoQueryEngine 索取"这三条约束固定下来 .
-        **本层不自行创建这四个协作者** , 它们的生命周期在装配时即已确定 .
+        以及"一切互斥都经由 LockManager"这两条约束固定下来 .
+        **本层不自行创建这三个协作者** , 它们的生命周期在装配时即已确定 .
+        **本层不再认识任何查询引擎** : 用例八 ( 版本对比 ) 是纯读 ,
+        已迁到 QueryLayer —— 一个不写库的用例不该长在"改"的那一层上 .
         **装配不做任何 IO** : 构造器只记下引用 .
     */
     /* 一致性 :
         竞写 : 无 . 本方法只做一次引用装配 .
         原子性 : 不涉及 .
     */
-    /* 注 : 第四个参数是 2026-12 为用例八补上的 ;
-       此前只有三个 , 因为"装载成 VO"这件事当时还没有归属者 . */
-    public OperationLayer(Mapper mapper, ChunkManager chunkManager, LockManager lockManager,
-            RepoQueryEngine queryEngine) {
+    /* 注 : 曾有第四个参数 ( RepoQueryEngine ) , 是 2026-12 为用例八 补上的 ;
+       用例八 迁到 QueryLayer 之后它就没有用处 , 故又去掉 ——
+       留着它会是一个"本层从不使用"的依赖 . */
+    public OperationLayer(Mapper mapper, ChunkManager chunkManager, LockManager lockManager) {
         this.mapper = mapper;
         this.chunkManager = chunkManager;
         this.lockManager = lockManager;
-        this.queryEngine = queryEngine;
     }
 
     /* 职责实现 :
@@ -477,51 +470,6 @@ public class OperationLayer {
         PathStatusChange change = repo.maintPathStatus();        /* 探测 + 比对 + 写自身 */
         mapper.saveForMaintPthSts(repo);                         /* 落那一列 */
         return change;
-    }
-
-    /* 职责实现 :
-        **用例八 : 比对两个版本的全部差别** .
-    */
-    /* 接口释意 :
-        输入两个 versionId ( 前 / 后 ) ; 输出一份 VersionDiff .
-    */
-    /* 接口职责 :
-        三步 , 与其它用例同构 , 只是第三步不是写库而是调函数 :
-            一 , `queryEngine.requireFromSameRepo(a, b)`
-                 先拦跨仓库 —— 跨仓库的文件内部身份不可比 , 比出来的结论是假的 ;
-            二 , `queryEngine.getVersionVOForDiff(a)` / `(b)`
-                 各装一份 CONTENT 档快照 ; 装完即与 Version 实例脱钩 ;
-            三 , `VersionDiffEngine.cmpDiff(voA, voB)`
-                 纯函数比对 : 路径口径 + 身份口径 + 目录口径 + 空间账 .
-        **本层不加自己的判断** : 什么叫"内容变了" , 什么叫"换了位置" ,
-        全在 VersionDiffEngine ; 本层只保证"先验同仓 , 再装齐 , 后比对"这个次序 .
-        原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用" .
-        **它是唯一一个不写库的用例** :
-        故不取锁 , 也不划事务 —— 读侧与写入方本就没有互斥关系 ,
-        代价只是两份快照未必来自同一瞬间 .
-    */
-    /* 一致性 :
-        竞写 : 本阶段不处理 .
-        原子性 : 两次装载是两个独立快照 , 中间若有备份提交 ,
-                 后一份会包含那次备份 , 前一份不会 ——
-                 对比结论因此可能"多出"一个刚写下的变化 .
-                 这是读侧固有的陈旧问题 , 不是错误 , 但应当告知使用者
-                 ( VersionDiff 里带着两份 VO 的 generateTime ) .
-    */
-    public VersionDiff cmpVersionDiff(Long versionIdBefore, Long versionIdAfter)
-            throws SQLException {
-        Objects.requireNonNull(versionIdBefore, "versionIdBefore");
-        Objects.requireNonNull(versionIdAfter, "versionIdAfter");
-
-        /* 一 , 先拦跨仓库 : 宁可在这里抛 , 也不要交出一份假的差异报告 . */
-        queryEngine.requireFromSameRepo(versionIdBefore, versionIdAfter);
-
-        /* 二 , 各装一份自足的快照 . 顺序即"前 → 后" , 与呈现一致 . */
-        VersionVO before = queryEngine.getVersionVOForDiff(versionIdBefore);
-        VersionVO after = queryEngine.getVersionVOForDiff(versionIdAfter);
-
-        /* 三 , 纯函数比对 : 不写库 , 不留实例 , 不取锁 . */
-        return VersionDiffEngine.cmpDiff(before, after);
     }
 
     /* 职责实现 :

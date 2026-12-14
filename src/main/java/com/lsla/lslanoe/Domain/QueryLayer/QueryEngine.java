@@ -37,6 +37,12 @@ import java.util.Optional;
        两档分开 , 与 Mapper 的显式装载同一条思路 :
        列清单只需身份 , 呈现内容才需元信息 .
     5. **取自动备份设置** : 供"它多久自动备份一次" .
+    6. **取一份可比对的版本快照** , 以及**判定两版同仓** :
+       供"这两版差在哪" —— 对比是纯读 , 故它归本端口 , 而不归写侧 .
+       快照是**自足的只读模型** ( VersionVO ) :
+       装载完即与 Version 实例脱钩 , 比对只依赖它 , 不再回头读库 .
+       它之所以不直接交 Version : 对比要的是"路径 + 身份 + 目录 + 空间账" ,
+       那几样是呈现口径 , 与持久化口径不是一回事 .
     边界 :
     1. **只读** : 没有任何写方法 , 也不该有 .
        原话 : "本组件 只读 , 故它面对的竞写只有'读到稍旧的数据'这一种" .
@@ -101,6 +107,21 @@ public interface QueryEngine {
        输出 : 带元信息的版本 ; 不存在时为空 .
        一致性 : 单次查询原子 . */
     Optional<Version> getVersionMetaInfo(Long versionId);
+
+    /* 职责 : 判定两个版本是否属于同一个 repo .
+       输入 : 两个 versionId .
+       输出 : 无 ; 不同仓即抛出 IllegalArgumentException .
+       一致性 : 两次身份读取不在一个事务里 ;
+                 期间若某个版本被删 , 读取会抛异常 —— 那是正确结果 ,
+                 因为"两版都在"这个前提已经不成立 . */
+    void requireFromSameRepo(Long versionId1, Long versionId2) throws java.sql.SQLException;
+
+    /* 职责 : 取一份**自足的**版本快照 , 供对比使用 .
+       输入 : versionId .
+       输出 : 该版本的全貌 ( 结构 + 每个文件的身份与 chunk 顺序表 ) .
+       一致性 : 单次读取原子 ; 与另一次读取不构成快照 . */
+    com.lsla.lslanoe.Domain.RepoQueryEngine.VersionVO getVersionVOForDiff(Long versionId)
+            throws java.sql.SQLException;
 
     /* 职责 : 取一个 repo 的自动备份设置 .
        输入 : repoId .
