@@ -574,8 +574,11 @@ public class Version {
             一 , **扫描** : 经 TargetTreeScanner 遍历 targetPath ,
                 产出本版本的 FolderStructure 与全部 File
                 ( 目录型 : 结构非 null ; 单文件型 : 结构为 null , 文件恰好一个 ) ;
-            二 , **逐文件备份** : 对每个 File 调 initBackUp(source , chunkManager) ,
+            二 , **逐文件备份** :
+                对每个 File 调 `initBackUp(source , chunkManager , identityVerification)` ,
                 源路径一律是 备份目标根.resolve(该文件的相对路径) ;
+                第三个参数就是第一步生成时**装载进来的历史身份识别表** ——
+                逐块命中它 , 投票定下该文件的内部身份 ;
                 各 File 在此过程中**直接把 chunk 字节新增进库**
                 ( 不去重 , 由数据库的"先到者定内容"裁决 ) ,
                 并把自己的 chunkHashList 与内部身份填进自身 ;
