@@ -54,7 +54,7 @@ class FileIdentityRecognitionTest {
 
         File target = new File(Path.of("a.bin"), Files.size(file), java.time.Instant.EPOCH,
                 Set.of(), "o", "g", List.of(), FILE_ID, FILE_ID, VERSION_ID);
-        target.initBackUp(file, new RecordingChunkManager(), table);
+        target.initBackUp(file, new RecordingChunkManager(), table, java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
 
         assertEquals(OLD_IDENTITY, target.getIntnlFileId(), "表里的身份必须被认出来");
     }
@@ -73,7 +73,7 @@ class FileIdentityRecognitionTest {
 
         File target = new File(Path.of("a.bin"), Files.size(file), java.time.Instant.EPOCH,
                 Set.of(), "o", "g", List.of(), FILE_ID, FILE_ID, VERSION_ID);
-        target.initBackUp(file, new RecordingChunkManager(), Map.of());
+        target.initBackUp(file, new RecordingChunkManager(), Map.of(), java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
 
         assertEquals(FILE_ID, target.getIntnlFileId(), "没有历史可认时 , 身份取自身 fileId");
     }
@@ -100,7 +100,7 @@ class FileIdentityRecognitionTest {
 
         File target = new File(Path.of("big.txt"), Files.size(file), java.time.Instant.EPOCH,
                 Set.of(), "o", "g", List.of(), FILE_ID, FILE_ID, VERSION_ID);
-        target.initBackUp(file, new RecordingChunkManager(), table);
+        target.initBackUp(file, new RecordingChunkManager(), table, java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
 
         assertEquals(FILE_ID, target.getIntnlFileId(), "命中不足一半 , 不得认成演进");
     }
@@ -116,13 +116,14 @@ class FileIdentityRecognitionTest {
     private static List<String> chunksOf(Path file, String relativePath) throws Exception {
         File probe = new File(Path.of(relativePath), Files.size(file), java.time.Instant.EPOCH,
                 Set.of(), "o", "g", List.of(), FILE_ID, FILE_ID, VERSION_ID);
-        probe.initBackUp(file, new RecordingChunkManager(), Map.of());
+        probe.initBackUp(file, new RecordingChunkManager(), Map.of(), java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
         return probe.getChunkHashList();
     }
 
     /* 接受写入的 chunk 桩 : 备份会真的写块 , 故不能一律拒绝 . */
     private static final class RecordingChunkManager extends ChunkManagerStub {
-        private final Set<String> written = new HashSet<>();
+        private final Set<String> written =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         @Override
         public void writeChunk(Long repoId, String chunkHash, byte[] content) {

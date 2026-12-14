@@ -906,7 +906,11 @@ class SerialUseCaseFlowTest {
             return mapperOwner;
         }
 
-        private final Map<Long, Map<String, byte[]>> bytes = new HashMap<>();
+        /* **必须是并发结构** : 版本备份时各文件由多线程并发写块 ,
+           用 HashMap 会丢块 ( 甚至死循环 ) —— 而那种错在用例里表现为"少了几块" ,
+           看起来像切分出了问题 , 极难追 . */
+        private final Map<Long, Map<String, byte[]>> bytes =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         Map<String, byte[]> bytesOfRepo(Long repoId) {
             return bytes.getOrDefault(repoId, Map.of());
@@ -924,12 +928,13 @@ class SerialUseCaseFlowTest {
 
         void restoreBytes(Map<Long, Map<String, byte[]>> snap) {
             bytes.clear();
-            snap.forEach((k, v) -> bytes.put(k, new LinkedHashMap<>(v)));
+            snap.forEach((k, v) -> bytes.put(k, new java.util.concurrent.ConcurrentHashMap<>(v)));
         }
 
         @Override
         public void writeChunk(Long repoId, String chunkHash, byte[] content) {
-            bytes.computeIfAbsent(repoId, id -> new LinkedHashMap<>()).putIfAbsent(chunkHash, content);
+            bytes.computeIfAbsent(repoId, id -> new java.util.concurrent.ConcurrentHashMap<>())
+                    .putIfAbsent(chunkHash, content);
         }
 
         @Override

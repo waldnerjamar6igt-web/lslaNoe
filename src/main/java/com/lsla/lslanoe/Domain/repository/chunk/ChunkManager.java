@@ -106,7 +106,17 @@ public interface ChunkManager {
 
     /* 职责 : 把一个 chunk 的字节落库 .
        输入 : repoId , chunk 哈希 , 该 chunk 的字节 .
-       一致性 : 幂等 ; 单条写入原子 . */
+       **本方法必须支持多线程并发调用** :
+       一个版本的各文件由 Version.initBackUp 并发备份 ,
+       于是同一个 ChunkManager 实例会被多个线程同时要求写块 .
+       实现必须保证 :
+       一 , **并发安全** : 不因同时写入而丢块、串内容或抛内部状态错乱 ;
+       二 , **幂等** : 同一对 ( chunkHash , 字节 ) 重复写入无副作用 ——
+            多线程下"谁先到"不确定 , 但内容相同 , 故结果与次序无关 .
+       对"写者串行"的库 ( 如 SQLite ) , 实现应自己把并发写串起来
+       ( 例如单连接 + 内部锁 ) , 而不是要求调用方串行 ——
+       调用方串行就等于放弃多线程备份 .
+       一致性 : 幂等 ; 单条写入原子 ; **并发调用安全** . */
     void writeChunk(Long repoId, String chunkHash, byte[] content) throws SQLException;
 
     /* 职责 : 依哈希把 chunk 的字节读回来 .
