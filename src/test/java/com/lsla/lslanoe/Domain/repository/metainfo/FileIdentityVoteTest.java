@@ -126,7 +126,7 @@ class FileIdentityVoteTest {
     /* 以空历史真备份一次 , 拿到真实块清单 ( 生产路径 , 不碰私有函数 ) . */
     private static List<String> chunksOf(Path file) throws Exception {
         File probe = newFile(file);
-        probe.initBackUp(file, new AcceptingChunks(), Map.of());
+        probe.initBackUp(file, new AcceptingChunks(), Map.of(), java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
         return probe.getChunkHashList();
     }
 
@@ -142,7 +142,7 @@ class FileIdentityVoteTest {
     /* 带指定历史表真备份一次 , 交回判定出的内部身份 . */
     private static Long identityAfterBackup(Path file, Map<String, Set<Long>> table) throws Exception {
         File target = newFile(file);
-        target.initBackUp(file, new AcceptingChunks(), table);
+        target.initBackUp(file, new AcceptingChunks(), table, java.util.concurrent.ConcurrentHashMap.<String>newKeySet());
         return target.getIntnlFileId();
     }
 

@@ -19,8 +19,14 @@ import java.util.Set;
     二者合起来构成"一个历史版本的全貌" , 使该 Version 具备还原的能力 .
     它同时是**备份动作的执行单元** : Version 扫描出文件后 , 每个 File 各自完成
     "扫描自身元数据 -> 切分 -> 投票定身份 -> 维护 chunk 行与引用"这一整套动作 .
-    之所以把备份下沉到 File , 是因为切分与投票在本质上只能以单个文件为单位进行 ,
-    且切分过程必须逐块串行 , 无法在文件之间并行 .
+    之所以把备份下沉到 File , 是因为切分与投票在本质上只能以单个文件为单位进行 .
+    **但文件之间是可以并行的** : 一个版本下的多个文件由 Version.initBackUp
+    分派到多个线程上同时备份 ( 见那里的说明 ) .
+    单个文件内部仍然逐块串行 —— 那是切分算法本身决定的 .
+    并行带来的三样共享物各有归属 :
+        一 , 版本的 chunk 引用集合 → 并发集合 , 由各线程直接登记 ;
+        二 , 历史身份识别表 → 只读共享 ( 备份期间不改写 ) ;
+        三 , chunk 端口 → 必须并发安全 ( 见 ChunkManager.writeChunk 的契约 ) .
     **切分与投票是 File 自身的机制** , 且**对外一律不暴露** :
     二者连同计票 、 边界常量 、 块消费者接口 , 全部收为 private ——
     它们是"一个文件如何完成自己的备份"的内部实现 ,
@@ -154,10 +160,12 @@ import java.util.Set;
     六 , **本类的字段 , 只有 chunk 哈希顺序表是运行期增长的** :
         它在 initBackUp 的切分过程中逐块累积 ,
         故该字段的可见性需要留意 :
-        它由**单个线程独占写入** ( 见上文第一条 ) ,
-        而读取发生在切分结束之后 , 中间隔着一次同线程的写入 ,
-        故不存在可见性问题 ;
-        若将来改为多线程切分同一文件 , 就必须为它加上并发保护 .
+        它由**处理本文件的那个线程独占写入** ——
+        多个文件并行时 , 每个文件各有自己的这一份 , 互不相干 ,
+        故不需要并发保护 ;
+        而读取发生在切分结束之后 , 中间隔着一次同线程的写入 , 可见性由同一线程保证 .
+        **唯一需要留意的** : 若将来改为多线程切分同一个文件 ,
+        它才会变成共享物 , 那时必须加并发保护 .
 */
 public class File {
 
@@ -638,6 +646,13 @@ public class File {
         **为什么要摊平再投** : 判据是"某个身份命中的块数占本文件块总数的比例" ,
         故需要的是**每一块**各自命中的身份 , 而不是去重后的集合 ——
         同一身份被十块命中 , 就该得十票 .
+        **它可被多线程并发调用** : 同一个版本下的各文件就是这么跑的
+        ( 见 Version.initBackUp ) . 故要求 :
+        一 , chunkManager 的写入支持并发 ( 见 ChunkManager.writeChunk 的契约 ) ;
+        二 , identityVerification 与 versionChunkHashes 是**共享**的 ,
+             前者只读 、 后者必须是并发安全的集合 ;
+        三 , 本文件自身的字段 ( 自己的 chunk 顺序表 、 投票用的局部表 )
+             都只由本线程触碰 , 故无需同步 .
         **身份识别表只读** : 本方法不改写它 , 也不登记新身份 ——
         登记发生在 Mapper.finishGenerateVersion 写表2 时 .
         若某块在表里查不到 , 它对投票没有贡献 —— 那是一块全新的内容 , 正常 .
@@ -658,10 +673,12 @@ public class File {
                  本文件自身不落库 , 故不存在"半截文件" .
     */
     public void initBackUp(Path sourceFilePath, ChunkManager chunkManager,
-            java.util.Map<String, java.util.Set<Long>> identityVerification)
+            java.util.Map<String, java.util.Set<Long>> identityVerification,
+            java.util.Set<String> versionChunkHashes)
             throws java.io.IOException {
         Objects.requireNonNull(sourceFilePath, "sourceFilePath");
         Objects.requireNonNull(chunkManager, "chunkManager");
+        Objects.requireNonNull(versionChunkHashes, "versionChunkHashes");
         java.util.Map<String, java.util.Set<Long>> identities = identityVerification == null
                 ? java.util.Map.of()
                 : identityVerification;
@@ -679,6 +696,13 @@ public class File {
                     } catch (java.sql.SQLException e) {
                         throw new java.io.IOException("chunk 写入失败: " + chunkHash, e);
                     }
+                    /* **把本块登记进版本的引用集合** :
+                       不管它是不是已经在 chunk 仓库里 ——
+                       表1 记的是"这个版本需要它" , 与"库里有没有"无关 .
+                       该集合是并发的 : 本文件与别的文件此刻可能在同时写它 ,
+                       同一个哈希被写两次没有关系 ( 集合自己去重 ) . */
+                    versionChunkHashes.add(chunkHash);
+
                     /* 这一块历史上属于哪些内部文件身份 —— 每块各自贡献一组票 . */
                     java.util.Set<Long> hits = identities.get(chunkHash);
                     if (hits != null) {

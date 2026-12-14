@@ -262,7 +262,9 @@ class OperationLayerTest {
 
     /* 可写可读的 chunk 桩 : 同一 hash 只留第一份 , 正如数据库侧的 INSERT OR IGNORE . */
     private static final class RecordingChunkManager extends ChunkManagerStub {
-        private final java.util.Map<String, byte[]> stored = new java.util.HashMap<>();
+        /* 并发 : 备份时多线程同时写块 */
+        private final java.util.Map<String, byte[]> stored =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public void writeChunk(Long repoId, String chunkHash, byte[] content) {
@@ -369,7 +371,9 @@ class OperationLayerTest {
     /* 接受 chunk 写入的桩 : 备份流程会真的写 , 故不能一律拒绝 ;
        重复写入按"先到者定内容"吞掉 , 正如数据库侧的 INSERT OR IGNORE . */
     private static final class AcceptingChunkManager extends ChunkManagerStub {
-        private final java.util.Map<String, byte[]> stored = new java.util.HashMap<>();
+        /* 并发 : 备份时多线程同时写块 */
+        private final java.util.Map<String, byte[]> stored =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public void writeChunk(Long repoId, String chunkHash, byte[] content) {

@@ -284,7 +284,14 @@ public class Version {
        由 Mapper.generateVersion 装成空表 , 备份途中逐块累积 ,
        落库时由 Mapper.finishGenerateVersion 读走 .
        原话 : "在 List<chunkHash>中储存备份产生 chunkHash-versionId历史chunk引用" . */
-    private List<String> chunkHashList = new java.util.ArrayList<>();
+    /* 本版本备份产生的 chunk 引用 ( 表1 的行 ) .
+       **它是并发集合** : 各文件由多线程并发备份 , 每切出一块就把它登记进来 ——
+       "切出" 与 "登记" 发生在同一个回调里 , 于是多线程同时写它是常态 .
+       用 Set 而不是 List , 是因为这条数据天生是一条集合 :
+       同一个哈希被多个文件切出、或被同一文件切出多次 , 表1 里都只该有一行 ;
+       去重由集合自己完成 , 不必等到最后再并一遍 .
+       只在 initBackUp 开始时创建 ( 见那里的说明 ) , 之后由各线程并发填充 . */
+    private java.util.Set<String> chunkHashes = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /* 仓库级的**历史身份识别表** : chunkHash -> 历史上命中过它的内部文件身份集合 .
        它是跨版本认出"同一文件的演进"的唯一依据 .
@@ -574,22 +581,27 @@ public class Version {
             一 , **扫描** : 经 TargetTreeScanner 遍历 targetPath ,
                 产出本版本的 FolderStructure 与全部 File
                 ( 目录型 : 结构非 null ; 单文件型 : 结构为 null , 文件恰好一个 ) ;
-            二 , **逐文件备份** :
-                对每个 File 调 `initBackUp(source , chunkManager , identityVerification)` ,
+            二 , **并发逐文件备份** ( 这一步是多线程的 ) :
+                本方法**先新建一份并发集合** ( chunkHashes ) 作为本次备份的引用台账 ,
+                再把每个 File 派到一个线程上 , 调
+                `initBackUp(source , chunkManager , identityVerification , chunkHashes)` :
                 源路径一律是 备份目标根.resolve(该文件的相对路径) ;
-                第三个参数就是第一步生成时**装载进来的历史身份识别表** ——
-                逐块命中它 , 投票定下该文件的内部身份 ;
+                第三个参数是第一步生成时**装载进来的历史身份识别表** ( 只读共享 ) ;
+                **第四个参数就是那份并发集合** —— 各线程每切出一块就登记进去 ;
                 各 File 在此过程中**直接把 chunk 字节新增进库**
                 ( 不去重 , 由数据库的"先到者定内容"裁决 ) ,
-                并把自己的 chunkHashList 与内部身份填进自身 ;
+                并把自己的 chunkHashList 与内部身份填进自身 .
+                线程数取 min( 文件数 , 可用处理器数 ) ; 任一文件失败即整体失败 .
+                原话 : "version应该拥有一个 Set<chunkHash> 专门为了 initBackUp()接口的实现准备的变量 ,
+                        其应该是多线程插入安全的 ( set会实现自动去重)" .
             三 , **内存暂存本次备份的引用** :
-                本阶段暂存的, 就是各 File 身上已经定下的两样东西 ——
-                    chunkHash-versionId      ( 该版本用到了哪些 chunk = 各文件 chunkHashList 的并集 )
-                    chunkHash-intnlFileId    ( 每个 chunk 归属哪个内部文件身份 = 各文件的 intnlFileId )
-                它们留在 File 里 , 不在本类另设一份平行副本 ;
-                真正的落库由 Mapper.save(version) 依 getFiles() 读出后写入 .
+                两样 , 来源不同 ——
+                    chunkHash-versionId   = 那份并发集合 ( 已去重 , 与文件无关 )
+                    chunkHash-intnlFileId = 各文件的 intnlFileId ( 逐文件的判断 )
+                前者在本类身上 , 后者留在 File 里 ;
+                真正的落库由 Mapper.finishGenerateVersion 读这两处写入 .
         **本接口不写元信息** : 它只造出内存里那份全貌 ;
-        版本的元信息 , 以及上面那两张引用表的落库 , 归 Mapper.save(version) .
+        版本的元信息 , 以及上面那两张引用表的落库 , 归 Mapper.finishGenerateVersion .
         **本接口写 chunk 字节** , 但那是经 chunkManager 交出去的 ——
         本类不碰数据库 , 也不碰 chunk 的存放形态 .
         **两种目标形态在这里不分叉** :
@@ -612,32 +624,68 @@ public class Version {
         requireGenerated("备份");
         java.nio.file.Path targetRoot = requireInitializedTarget();
 
-        /* 一 , 记下 chunk 端口 : 本方法内部把它转递给每个文件 ,
-           也使本实例在需要时可以再写一块 ( 本阶段只由文件用 ) . */
+        /* 一 , 记下 chunk 端口 : 本方法内部把它转递给每个文件 . */
         this.chunkManager = chunkManager;
 
-        /* 二 , 扫描 : 产出本版本的全貌 . */
+        /* 二 , 扫描 : 产出本版本的全貌 ( 目录树与全部文件 ) .
+           扫描是单线程的 : 它只是一次目录遍历 , 并行读同一棵树没有收益 . */
         TargetTreeScanner.ScanResult scanned = scanTargetTree(targetRoot, versionId, repoId);
         fill(scanned.folderStructure(), scanned.files());
 
-        /* 三 , 逐文件备份 : 切分 , 把 chunk 字节直接新增进库 ( 去重靠数据库 ) ,
-           并**投票定下内部身份** —— 依据是本次装载进来的历史身份识别表 .
-           本阶段单线程顺序执行 —— 并发不在本阶段的要求之内 . */
-        java.util.Set<String> collected = new java.util.LinkedHashSet<>();
-        for (File file : files) {
-            java.nio.file.Path source = targetRoot.resolve(file.getRelativePath());
-            file.initBackUp(source, chunkManager, identityVerification);
-            collected.addAll(file.getChunkHashList());
+        /* 三 , **为本次备份新建一份并发集合** , 作为"本版本用到了哪些 chunk"的台账 .
+           每切出一块就登记进来 , 各线程同时写它 ——
+           故它必须是并发实现 ( ConcurrentHashMap.newKeySet ) ,
+           靠它自己完成去重 , 不必等全部跑完再并一遍 .
+           集合在**每次备份开始时**新建 : 上一次的台账属于上一次 ,
+           沿用会把旧引用混进新版本 . */
+        this.chunkHashes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        /* 四 , **多线程逐文件备份** : 每个文件各自切分 、 写块 、 投票 、 登记 .
+           线程数取 min( 文件数 , 可用处理器数 ) :
+           文件数少于处理器时多开线程没有意义 ;
+           而切分是 CPU 与 IO 混合的重活 , 按处理器数铺开即可 .
+           本阶段不设上限以外的调度策略 ( 不排队 、 不限流 ) . */
+        if (!files.isEmpty()) {
+            int parallelism = Math.min(files.size(),
+                    Math.max(1, Runtime.getRuntime().availableProcessors()));
+            java.util.concurrent.ExecutorService pool =
+                    java.util.concurrent.Executors.newFixedThreadPool(parallelism);
+            try {
+                List<java.util.concurrent.Callable<Void>> tasks = new java.util.ArrayList<>(files.size());
+                for (File file : files) {
+                    java.nio.file.Path source = targetRoot.resolve(file.getRelativePath());
+                    tasks.add(() -> {
+                        file.initBackUp(source, chunkManager, identityVerification, chunkHashes);
+                        return null;
+                    });
+                }
+                /* invokeAll 等全部结束 ; 任一失败都会以 ExecutionException 返回 ,
+                   不会静默地把"没备份完"当成成功 . */
+                for (java.util.concurrent.Future<Void> f : pool.invokeAll(tasks)) {
+                    try {
+                        f.get();
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        Throwable cause = e.getCause();
+                        if (cause instanceof java.io.IOException io) {
+                            throw io;
+                        }
+                        if (cause instanceof RuntimeException runtime) {
+                            throw runtime;
+                        }
+                        throw new java.io.IOException("文件备份失败", cause);
+                    }
+                }
+            } catch (InterruptedException e) {
+                /* 被中断 : 恢复中断标志 , 让上层看见"这次备份没做完" . */
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("备份被中断", e);
+            } finally {
+                pool.shutdownNow();
+            }
         }
 
-        /* 四 , 把各文件切出的 chunk 汇总成本版本的 chunk 引用清单 ( 表1 的行 ) .
-           **在这里去重** : 表1 是 ( chunkHash , versionId ) 的主键 ,
-           同一块被本版本的多个文件切出时 , 表里只该有一行 ——
-           那正是"这个版本需要它"这一事实 , 重复写没有意义 . */
-        this.chunkHashList.clear();
-        this.chunkHashList.addAll(collected);
-
-        /* 五 , 本实例自此装满了内容 : chunk 顺序表与内部身份都已在各 File 身上 . */
+        /* 五 , 本实例自此装满了内容 : chunk 顺序表与内部身份都已在各 File 身上 ,
+           而 chunk 引用台账就是刚填满的那个并发集合 . */
         this.loadedScope = LoadScope.CONTENT;
     }
 
@@ -657,8 +705,8 @@ public class Version {
         竞写 : 本阶段不处理 .
         原子性 : 单次读取 ; 表在 initBackUp 结束后不再变动 .
     */
-    public java.util.List<String> getChunkHashList() {
-        return java.util.Collections.unmodifiableList(chunkHashList);
+    public java.util.Set<String> getChunkHashes() {
+        return java.util.Collections.unmodifiableSet(chunkHashes);
     }
 
     /* 职责实现 :

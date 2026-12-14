@@ -533,11 +533,15 @@ public interface Mapper {
         二 , 全部文件的基本信息 ( 相对路径 , 大小 , 修改时间 , 权限 , 属主属组 ) ;
         三 , 每个文件的历史身份 ( fileId 与 intnlFileId ) ;
         四 , 每个文件的 chunk 哈希顺序表 .
-        **并据各 File 身上已暂存的引用 , 写入两张引用表** :
-        一 , 表1 ( chunkHash-versionId ) : 由各文件 chunkHashList 的并集去重得到 ;
+        **并写入两张引用表** :
+        一 , 表1 ( chunkHash-versionId ) : **直接读 version.getChunkHashes()** ——
+            那是备份过程中各线程共同填满的并发集合 , 已去重 , 故不必再并一遍 ;
         二 , 表2 ( chunkHash-intnlFileId ) : 由各文件的 chunkHashList 与其 intnlFileId 逐对得到 .
-        两份数据都不在 Version 上另存副本 —— 它们就留在各 File 里 ,
-        故本方法只读 getFolderStructure() 与 getFiles() 即可写全 .
+        **两样的来源不同 , 是因为它们的粒度不同** :
+        表1 只问"这个版本要不要这块" , 与哪个文件无关 , 故一条集合足够 ;
+        表2 要问"这块属于哪个内部身份" , 那是逐文件的判断 , 故必须读 File .
+        原话 : "后面 mapper.finishGenerateVersion(version) 向数据库写入新增的
+                chunkHash-versionId 引用时候 , 就可以通过直接读 set 实现" .
         **重复交给数据库** : 同一对 ( chunkHash , 身份 ) 重复写入无副作用 ,
         故上游不做内存去重 .
         **并终结该实例的内存生命** : 此后它不再被任何人持有 , 随即可以被回收 .

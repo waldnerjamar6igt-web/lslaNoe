@@ -164,7 +164,9 @@ class VersionBackUpSignatureTest {
         本阶段上游不做内存去重 , 故这里的幂等正是那条"交给数据库"的约定 .
     */
     private static final class RecordingChunkManager extends ChunkManagerStub {
-        private final Map<String, byte[]> stored = new java.util.LinkedHashMap<>();
+        /* 并发 : 备份时多线程同时写块 */
+        private final Map<String, byte[]> stored =
+                new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public void writeChunk(Long repoId, String chunkHash, byte[] content) {
