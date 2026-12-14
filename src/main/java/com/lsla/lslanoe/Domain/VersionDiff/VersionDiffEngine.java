@@ -44,11 +44,22 @@ import java.util.TreeSet;
        什么叫"同一个文件的后来者" —— 判据都写在本类里 , 不下放给 VO .
     4. 边界 : 不格式化 , 不打印 , 不写库 .
 
-    **判定口径 ( 本类的全部知识 )** :
-    一 , **内容是否相同** : 比 chunkHashList 逐项 .
-        内容定义切分是确定性的 , 故清单相同 ⇔ 内容逐字节相同 .
+    **它对备份与切分机制不作任何要求** :
+    本类是"两份 VO 之间"的纯函数 , 两个输入是既成事实 .
+    它**不假定** chunkHashList 是怎么切出来的 , 也**不假定** intnlFileId 是怎么定下来的 ;
+    那些是 Version 与 File 在备份时的事 , 本类一概不参与、不评判、不要求改变 .
+    输入若没带齐 ( 身份为 null , 或块清单为空而大小非零 ) ,
+    本类就**降级并写明** , 而不是为了得出结论去假设机制的某种性质 .
+
+    **判定口径 ( 本类的全部知识 , 全部只针对入参数据 )** :
+    一 , **内容是否相同** : 比两块清单 ( chunkHashList ) 是否逐项一致 .
+        清单是"内容指纹" : 同一份内容切两次得到同一张清单 ( 切分对内容确定 ) ,
+        故清单一致即视为内容一致 .
+        本类**只说"指纹相同"** , 不说"我读过字节" —— 它手里没有字节 .
+        若某一侧清单为空而大小非零 , 说明这份 VO 没装内容 ,
+        此时**不可验证** , 按"变化"处理并记进 notes 。
     二 , **是否是同一个文件的后来者** : 比 intnlFileId .
-        它跨版本稳定 , 是唯一能回答"这条路径上的还是不是原来那个文件"的依据 .
+        它是入参提供的一个身份字段 ; 两版的值相同 , 才认作同一个文件的演进 .
     三 , **是否换了位置** : 前一版某路径与后一版另一路径 , intnlFileId 相同 .
         按路径比对永远得不出这条结论 —— 它只会说"删了一个 , 又加了一个" .
     四 , **目录搬家** : 由文件身份**推断** , 见 MovedFolder 的说明 .
@@ -123,7 +134,7 @@ public final class VersionDiffEngine {
             if (a == null) {
                 onlyBeforeCandidates.add(b);
             } else {
-                samePathDiffs.put(e.getKey(), diffSamePath(e.getKey(), b, a));
+                samePathDiffs.put(e.getKey(), diffSamePath(e.getKey(), b, a, notes));
             }
         }
         for (Map.Entry<Path, FileVO> e : afterByPath.entrySet()) {
@@ -201,8 +212,8 @@ public final class VersionDiffEngine {
         竞写 : 无 . 纯函数 .
         原子性 : 无中间态 .
     */
-    private static FileDiff diffSamePath(Path path, FileVO b, FileVO a) {
-        ContentChange content = contentChange(b, a);
+    private static FileDiff diffSamePath(Path path, FileVO b, FileVO a, List<String> notes) {
+        ContentChange content = contentChange(b, a, notes);
         List<MetadataChange> metadata = metadataChanges(b, a);
         boolean sameIdentity = identitySame(b, a);
 
@@ -286,20 +297,31 @@ public final class VersionDiffEngine {
         比对两个文件的**内容** , 以 chunk 顺序表为准 .
     */
     /* 接口职责 :
-        一 , equal : 两张表逐项相同 ;
+        一 , equal : 两张表逐项相同 , **且这条比对本轮真的可验证**
+           ( 某一侧清单为空而大小非零时 , 视为不可验证 , equal 取 false ) ;
         二 , 集合账 : sharedChunks / onlyInBefore / onlyInAfter ( 按哈希去重 ) ;
         三 , 位置账 : 按下标逐位比对 , 得出改动位置与个数 ( 只报前若干个 ) .
         **集合账与位置账都要** :
         集合账回答"多存/可回收多少块" , 位置账回答"改在文件的哪一段" ;
         局部改写时前者大后者小 , 整块重排时两者都大 .
+        **不可验证时不得声称"未变"** : 那等于替备份机制假设"空清单就代表空内容" .
     */
     /* 一致性 :
         竞写 : 无 . 纯函数 .
         原子性 : 无中间态 .
     */
-    private static ContentChange contentChange(FileVO b, FileVO a) {
+    private static ContentChange contentChange(FileVO b, FileVO a, List<String> notes) {
         List<String> beforeHashes = b.chunkHashList();
         List<String> afterHashes = a.chunkHashList();
+
+        boolean comparable = !(beforeHashes.isEmpty() && b.size() > 0)
+                && !(afterHashes.isEmpty() && a.size() > 0);
+        boolean equal = comparable && beforeHashes.equals(afterHashes);
+        if (!comparable) {
+            notes.add("路径 " + pathText(b.relativePath())
+                    + " 有一侧没装 chunk 顺序表 ( 清单为空但大小非零 ) , "
+                    + "内容是否相同**无法验证** , 已按变化处理 .");
+        }
 
         Set<String> beforeSet = new LinkedHashSet<>(beforeHashes);
         Set<String> afterSet = new LinkedHashSet<>(afterHashes);
@@ -327,7 +349,7 @@ public final class VersionDiffEngine {
             }
         }
 
-        return new ContentChange(beforeHashes.equals(afterHashes),
+        return new ContentChange(equal,
                 b.size() != a.size(), b.size(), a.size(),
                 beforeHashes.size(), afterHashes.size(),
                 shared, onlyInBefore, onlyInAfter, changed, firstIndexes);

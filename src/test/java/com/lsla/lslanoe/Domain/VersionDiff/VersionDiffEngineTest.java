@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -216,6 +217,40 @@ class VersionDiffEngineTest {
         assertEquals(FileDiff.ChangeKind.CONTENT_CHANGED, kindOf(diff, "a.txt"));
         assertEquals(0, diff.summary().replacedIdentity(), "身份缺失时不得判'被顶替'");
         assertTrue(diff.notes().stream().anyMatch(n -> n.contains("缺少历史内部身份")));
+    }
+
+    /* 职责实现 :
+        验证"没装内容"时**不谎报未变** .
+    */
+    /* 接口职责 :
+        若 VO 里清单为空而大小非零 , 说明内容没装进来 ;
+        此时默认"两张空表相同"会得出"未变"的假结论 ——
+        那等于替备份机制假设"空清单就是空内容" . 本引擎不做这种假设 .
+    */
+    @Test
+    void 清单为空而大小非零时不得声称未变() {
+        VersionVO before = vo(100L, List.of(file("big.bin", 4096, List.of(), 500L)));
+        VersionVO after = vo(101L, List.of(file("big.bin", 4096, List.of(), 500L)));
+
+        VersionDiff diff = VersionDiffEngine.cmpDiff(before, after);
+
+        assertFalse(diffOf(diff, "big.bin").content().equal(), "不可验证 , 不得说相同");
+        assertEquals(FileDiff.ChangeKind.CONTENT_CHANGED, kindOf(diff, "big.bin"));
+        assertTrue(diff.notes().stream().anyMatch(n -> n.contains("无法验证")));
+    }
+
+    /* 职责实现 :
+        验证真正的空文件 ( 大小为 0 , 清单为空 ) 仍然判为未变 —— 不能把上一条做过头 .
+    */
+    @Test
+    void 真正的空文件仍判为未变() {
+        VersionVO before = vo(100L, List.of(file("empty.txt", 0, List.of(), 500L)));
+        VersionVO after = vo(101L, List.of(file("empty.txt", 0, List.of(), 500L)));
+
+        VersionDiff diff = VersionDiffEngine.cmpDiff(before, after);
+
+        assertTrue(diffOf(diff, "empty.txt").content().equal());
+        assertEquals(FileDiff.ChangeKind.UNCHANGED, kindOf(diff, "empty.txt"));
     }
 
     /* 职责实现 :
