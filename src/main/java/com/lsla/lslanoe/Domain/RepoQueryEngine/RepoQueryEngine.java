@@ -1,6 +1,7 @@
 package com.lsla.lslanoe.Domain.RepoQueryEngine;
 
 import com.lsla.lslanoe.Domain.repository.Mapper;
+import com.lsla.lslanoe.Domain.repository.Repo;
 import com.lsla.lslanoe.Domain.repository.Version;
 import com.lsla.lslanoe.Domain.repository.metainfo.File;
 import com.lsla.lslanoe.Domain.repository.metainfo.FolderStructure;
@@ -57,7 +58,7 @@ import java.util.Objects;
         跨仓库的文件身份不可比 , 故谁的版本同仓 , 谁有资格被放在一起比 ,
         是装载之前就要拦下的事 .
 */
-public class RepoQueryEngine {
+public class RepoQueryEngine implements com.lsla.lslanoe.Domain.QueryLayer.QueryEngine {
 
     /* 持久化抽象层 . 本组件只读它 , 从不写它 —— 见"职责和边界"第 4 条 .
        **它不缓存任何 Repo 或 Version 实例** : 每次查询即取即用 , 用完即弃 ,
@@ -83,42 +84,62 @@ public class RepoQueryEngine {
     }
 
     /* 职责实现 :
-        查询软件当前维护的所有Repo的RepoIds , 在终端打印
-    */
-    /* 接口释意 :
-        无输入 .
+        实现 QueryEngine 的**五个读原语** : 全部是 Mapper 上对应接口的一行转发 .
     */
     /* 接口职责 :
-        呈现当前被管理的全部 repo 的 id .
+        **本组件不再是"边查边打印"的东西** :
+        它只交数据 ; 排成什么样归 QueryLayer , 印到哪里归更上层 .
+        原先这里那三个 void + 在终端打印的方法已删除 ——
+        它们既没有实现 , 也没有调用者 , 且把"输出"混进了"查询" .
+        原话 : "做一个 QueryLayer 作为 服务于用户 的 纯查询请求 抽象编排层" .
     */
-    public void listAllRepoIds() {
-        throw new UnsupportedOperationException("查询实现待补");
+    /* 一致性 :
+        竞写 : 无 ( 只读 ) .
+        原子性 : 每个方法都是一次读取 ; 方法之间不构成快照 .
+    */
+    @Override
+    public List<Repo> listRepos() {
+        return mapper.loadRepos();
     }
 
-    /* 职责实现 :
-        查询指定 Repo 的详细数据 , 返回其 id , 维护路径 , 以及 pathStatus .
-    */
-    /* 接口释意 :
-        输入 repoId .
-    */
-    /* 接口职责 :
-        呈现该 repo 的身份 , 维护路径 , 与记录的路径可达状态 ( PathStatus ) .
-    */
-    public void listSpecificRepoInfo(Long RepoId) {
-        throw new UnsupportedOperationException("查询实现待补");
+    @Override
+    public java.util.Optional<Repo> getRepo(Long repoId) {
+        Objects.requireNonNull(repoId, "repoId");
+        for (Repo repo : mapper.loadRepos()) {
+            if (repoId.equals(repo.getRepoId())) {
+                return java.util.Optional.of(repo);
+            }
+        }
+        return java.util.Optional.empty();
     }
 
-    /* 职责实现 :
-        列出 指定 的Repo 部分 Version 的 VersionId , 及其备份时间 .
-    */
-    /* 接口释意 :
-        输入 repoId , 以及分页的页号与每页条数 .
-    */
-    /* 接口职责 :
-        呈现该 repo 名下某一页版本的 id 与备份时间 .
-    */
-    public void listPartVersionIds(int page, int size) {
-        throw new UnsupportedOperationException("查询实现待补");
+    @Override
+    public List<Long> listVersionIds(Long repoId) {
+        Objects.requireNonNull(repoId, "repoId");
+        return mapper.listVersionIds(repoId);
+    }
+
+    @Override
+    public java.util.Optional<Version> getVersionIdentity(Long versionId) {
+        Objects.requireNonNull(versionId, "versionId");
+        return java.util.Optional.ofNullable(mapper.getVersionIdentity(versionId));
+    }
+
+    @Override
+    public java.util.Optional<Version> getVersionMetaInfo(Long versionId) {
+        Objects.requireNonNull(versionId, "versionId");
+        return java.util.Optional.ofNullable(mapper.getVersionMetaInfo(versionId));
+    }
+
+    @Override
+    public java.util.Optional<AutoBackupView> getAutoBackup(Long repoId) {
+        Objects.requireNonNull(repoId, "repoId");
+        Mapper.AutoBackupState state = mapper.loadAutoBackupState(repoId);
+        if (state == null) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new AutoBackupView(state.repoId(), state.interval(),
+                state.lastBackupTime(), state.nextBackupTime()));
     }
 
     /* 职责实现 :
@@ -143,6 +164,7 @@ public class RepoQueryEngine {
                  期间若某个版本被删 , 后一次读取会抛异常 —— 那是正确结果 ,
                  因为对比的前提 ( 两版都在 ) 已经不成立 .
     */
+    @Override
     public void requireFromSameRepo(Long versionId1, Long versionId2) throws SQLException {
         Objects.requireNonNull(versionId1, "versionId1");
         Objects.requireNonNull(versionId2, "versionId2");
@@ -180,6 +202,7 @@ public class RepoQueryEngine {
         原子性 : 一次装载是一份独立的快照 ; 两次调用之间若有写入 ,
                  两份快照就不再来自同一瞬间 .
     */
+    @Override
     public VersionVO getVersionVOForDiff(Long versionId) throws SQLException {
         Objects.requireNonNull(versionId, "versionId");
 

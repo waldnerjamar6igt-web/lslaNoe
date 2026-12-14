@@ -82,7 +82,7 @@ class HeadlessChunkCleanTest {
         mapper.chunkStore.addAll(List.of("alive", "orphan-1", "orphan-2"));
         mapper.identities.addAll(List.of("alive", "orphan-1", "orphan-2"));
 
-        OperationLayer layer = new OperationLayer(mapper, new NoChunks(), new NoLock(), new RepoQueryEngine(mapper));
+        OperationLayer layer = new OperationLayer(mapper, new NoChunks(), new NoLock());
 
         assertEquals(2, layer.cleanHeadlessChunk(7L));
         assertEquals(Set.of("alive"), mapper.chunkStore, "chunk 仓库里只剩被引用的");
