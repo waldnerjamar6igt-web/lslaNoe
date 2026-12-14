@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -656,7 +657,22 @@ class SerialUseCaseFlowTest {
             versionRows.put(row.versionId, row);
             repoRow.versionIds.add(row.versionId);
             table1.put(row.versionId, new LinkedHashSet<>());
-            return Mapper.newVersion(row.repoId, row.versionId, row.generateTime, row.targetPath);
+            /* 生成必须走 GENERATED 装配口 , 并把库里已有的历史身份识别表交出 ——
+               这正是"声明式装载 chunk 侧数据"的那一步 . */
+            return Mapper.newVersionForGenerate(row.repoId, row.versionId, row.generateTime,
+                    row.targetPath, identityByChunk(repoId));
+        }
+
+        /* 本仓库全历史里 , 每块 chunk 命中过哪些内部身份 —— 表2 读出来的形状 . */
+        private Map<String, Set<Long>> identityByChunk(Long repoId) {
+            Map<String, Set<Long>> out = new LinkedHashMap<>();
+            table2Owner.forEach((chunkHash, owner) -> {
+                if (owner.equals(repoId)) {
+                    out.computeIfAbsent(chunkHash, k -> new LinkedHashSet<>())
+                            .add(table2.get(chunkHash));
+                }
+            });
+            return out;
         }
 
         @Override
@@ -686,7 +702,18 @@ class SerialUseCaseFlowTest {
         }
 
         @Override
-        public void save(Version version) {
+        public Repo getRepoForMaintainPath(Long repoId) {
+            RepoRow row = repoRows.get(repoId);
+            if (row == null) {
+                throw new IllegalStateException("库里没有这个 repo: " + repoId);
+            }
+            /* 只装基本字段 : 版本 id 的引用有意不装 ( 见 Mapper 契约 ) . */
+            return Mapper.newRepo(repoId, row.targetPath, row.generateTime, List.of(),
+                    pathStatusRows.getOrDefault(repoId, PathStatus.REACHABLE));
+        }
+
+        @Override
+        public void finishGenerateVersion(Version version) {
             VersionRow row = require(version.getVersionId());
             row.folderStructure = version.getFolderStructure();
             row.files = new ArrayList<>(version.getFiles());
@@ -921,6 +948,80 @@ class SerialUseCaseFlowTest {
         void removeChunkForTest(Long repoId, String chunkHash) {
             bytesOfRepo(repoId).remove(chunkHash);
         }
+    }
+
+    /* 职责实现 :
+        验证**首次备份**: 没有任何历史身份可识别 , 每个文件的内部身份取自身 fileId ,
+        且 chunk 引用清单 ( 表1 ) 就是本版本真正用到的那些块 .
+    */
+    /* 接口职责 :
+        首次备份是身份识别的基准点 ;
+        若这一步就"认出"了什么 , 后面所有身份都是错的 .
+    */
+    @Test
+    void 首次备份的身份等于文件自身身份() throws Exception {
+        Path target = Files.createTempDirectory("identity-first");
+        Files.writeString(target.resolve("a.txt"), "alpha-content");
+        InMemoryChunkManager chunkManager = new InMemoryChunkManager();
+        InMemoryMapper mapper = new InMemoryMapper(chunkManager);
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+
+        Repo repo = layer.generateRepo(target);
+        Long versionId = layer.backUpRepo(repo.getRepoId());
+
+        File a = mapper.versionRows.get(versionId).files.get(0);
+        assertEquals(a.getFileId(), a.getIntnlFileId(),
+                "没有历史身份可认 , 内部身份必须等于自身 fileId");
+        assertFalse(mapper.table1.get(versionId).isEmpty(), "表1 应写入本版本用到的块");
+        assertEquals(mapper.table1.get(versionId), mapper.table2.keySet(),
+                "表2 的身份行应恰好覆盖本版本用到的块");
+    }
+
+    /* 职责实现 :
+        验证**跨版本的文件历史身份识别**: 同一文件小幅改动后再备份 ,
+        第二版应认出第一版的内部身份 , 而不是当成新文件 .
+    */
+    /* 接口职责 :
+        这是整个用例二 新增能力的正题 :
+        内容演进但多数块不变时 , 两版应共享同一个 intnlFileId ;
+        若认不出 , 历史身份就永远接不上 , 表2 也就只是逐版重复登记 .
+        同时验证**表2 只登记一次**: 先到者定身份 , 后到者不改 .
+    */
+    @Test
+    void 内容演进的文件沿用上一版的内部身份() throws Exception {
+        Path target = Files.createTempDirectory("identity-evolve");
+        Path file = target.resolve("doc.txt");
+        /* **必须写成多块** : 单块文件的切点只有"到文件尾"这一个 ,
+           改动一个字节就换掉整块 , 命中率非 0 即 100% ——
+           那种文件本就不可能被投票认出 , 也就测不出本用例要测的东西 .
+           这里写 ~4MB ( 目标块长 256KB ) , 改动末尾 200 字节只影响最后一块 . */
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < 60000; i++) {
+            body.append("line-").append(i).append('-').append("x".repeat(40)).append('\n');
+        }
+        Files.writeString(file, body.toString());
+
+        InMemoryChunkManager chunkManager = new InMemoryChunkManager();
+        InMemoryMapper mapper = new InMemoryMapper(chunkManager);
+        OperationLayer layer = new OperationLayer(mapper, chunkManager, new NoLockManager());
+
+        Repo repo = layer.generateRepo(target);
+        Long first = layer.backUpRepo(repo.getRepoId());
+        File firstFile = mapper.versionRows.get(first).files.get(0);
+
+        /* 只改末尾 : 少量块变化 , 其余块原样 —— 命中率应远超一半 . */
+        String modified = body.substring(0, body.length() - 200) + "TAIL-CHANGED-".repeat(10) + '\n';
+        Files.writeString(file, modified);
+
+        Long second = layer.backUpRepo(repo.getRepoId());
+        File secondFile = mapper.versionRows.get(second).files.get(0);
+
+        assertNotEquals(firstFile.getFileId(), secondFile.getFileId(),
+                "两个版本里的同一路径是两条不同的 file 行");
+        assertEquals(firstFile.getIntnlFileId(), secondFile.getIntnlFileId(),
+                "内容多数未变 , 第二版必须认出第一版的内部身份");
+        assertEquals(firstFile.getIntnlFileId(), mapper.table2.values().iterator().next(),
+                "表2 只登记一次 : 先到者定身份 , 后到者不改");
     }
 
     /* 本用例不取锁 : 门锁机制尚未落地 . */

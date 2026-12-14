@@ -47,7 +47,7 @@ class VersionBackUpSignatureTest {
 
         RecordingChunkManager chunkManager = new RecordingChunkManager();
         Version version = new MapperStub() {
-        }.newVersionFor(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
 
         version.initBackUp(chunkManager);
 
@@ -93,7 +93,7 @@ class VersionBackUpSignatureTest {
         Path root = Files.createTempDirectory("metainfo-scope");
         Files.writeString(root.resolve("a.txt"), "hello");
         Version version = new MapperStub() {
-        }.newVersionFor(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
+        }.newVersionForGenerate(MapperStub.REPO_ID, root, MapperStub.VERSION_ID);
         version.initBackUp(new RecordingChunkManager());
 
         /* 把同一份内容降级成"只带元信息"的实例 ( chunk 顺序表清空 ) ,
@@ -183,7 +183,7 @@ class VersionBackUpSignatureTest {
         /* 依某个文件的 chunk 顺序表把内容拼回去 . */
         String contentOf(Path file) throws Exception {
             Version single = new MapperStub() {
-            }.newVersionFor(MapperStub.REPO_ID, file, MapperStub.VERSION_ID);
+            }.newVersionForGenerate(MapperStub.REPO_ID, file, MapperStub.VERSION_ID);
             single.initBackUp(new ChunkManagerStub() {
                 @Override
                 public void writeChunk(Long repoId, String chunkHash, byte[] content) {

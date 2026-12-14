@@ -48,7 +48,8 @@ public abstract class MapperStub implements Mapper {
 
     @Override
     public Version generateVersion(Long repoId) {
-        return Mapper.newVersion(repoId, VERSION_ID, Instant.now(), TARGET_PATH);
+        return Mapper.newVersionForGenerate(repoId, VERSION_ID, Instant.now(), TARGET_PATH,
+                java.util.Map.of());
     }
 
     @Override
@@ -67,7 +68,12 @@ public abstract class MapperStub implements Mapper {
     }
 
     @Override
-    public void save(Version version) {
+    public void finishGenerateVersion(Version version) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public Repo getRepoForMaintainPath(Long repoId) {
         throw new UnsupportedOperationException();
     }
 
@@ -129,8 +135,22 @@ public abstract class MapperStub implements Mapper {
                 List.of(), PathStatus.REACHABLE);
     }
 
-    /* 经由 Mapper 装配出一个指向真实目标的空壳 Version ,
-       供 backup 用例跑真实的扫描与切分 . */
+    /* 经由 Mapper 装配出一个**刚生成、等待备份**的 Version ( GENERATED 档 ) ,
+       供 backup 用例跑真实的扫描与切分与身份投票 ;
+       不带历史身份识别表 —— 等价于"该仓库还没有任何历史身份" . */
+    public Version newVersionForGenerate(Long repoId, Path targetPath, Long versionId,
+            java.util.Map<String, java.util.Set<Long>> identityVerification) {
+        return Mapper.newVersionForGenerate(repoId, versionId, Instant.now(), targetPath,
+                identityVerification);
+    }
+
+    /* 同上 , 无历史身份 . */
+    public Version newVersionForGenerate(Long repoId, Path targetPath, Long versionId) {
+        return newVersionForGenerate(repoId, targetPath, versionId, java.util.Map.of());
+    }
+
+    /* 经由 Mapper 装配出一个指向真实目标的空壳 Version ( IDENTITY 档 ) ,
+       用于"已存在的历史版本"这一类用例 . */
     public Version newVersionFor(Long repoId, Path targetPath, Long versionId) {
         return Mapper.newVersion(repoId, versionId, Instant.now(), targetPath);
     }

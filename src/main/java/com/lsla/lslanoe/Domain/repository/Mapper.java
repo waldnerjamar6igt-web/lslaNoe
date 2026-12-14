@@ -269,6 +269,27 @@ public interface Mapper {
     }
 
     /* 职责实现 :
+        装配一个**刚生成、等待备份**的 Version 实例 ( GENERATED 档 ) .
+    */
+    /* 接口释意 :
+        在身份之外 , 再输入仓库级的历史身份识别表 ( 可为空表 ) .
+    */
+    /* 接口职责 :
+        **它是 generateVersion 的装配口** , 与 newVersion 同理 :
+        构造器是包级私有的 , 故只有本包能造 ;
+        而本工厂是接口上的 public static , 包外的 Mapper 实现因此也造得出来 .
+        它只把数据递进去 , 不做查询 .
+    */
+    /* 一致性 :
+        竞写 : 输入是一份快照 , 本方法不校验它是否最新 .
+        原子性 : 纯内存装配 .
+    */
+    static Version newVersionForGenerate(Long repoId, Long versionId, Instant generateTime,
+            Path targetPath, java.util.Map<String, java.util.Set<Long>> identityVerification) {
+        return new Version(repoId, versionId, generateTime, targetPath, identityVerification);
+    }
+
+    /* 职责实现 :
         装配一个已持有元信息的 Version 实例 .
     */
     /* 接口释意 :
@@ -402,6 +423,19 @@ public interface Mapper {
         使版本自诞生起就确定了自己备份的是哪棵树 .
         交出的实例是一个空壳 : 其文件夹结构与文件尚未产生 ,
         要待备份动作填充 .
+        **并且它顺带做一次声明式装载** ( 这是本方法存在的第二件事 ) :
+        一 , **本版本的 chunk 引用清单** : 一个空的可增长列表 ,
+            备份途中把切出的 chunkHash 累积进去 ( 见 Version.initBackUp ) ;
+        二 , **仓库级的历史身份识别表** ( chunkHash -> 历史上命中过它的 intnlFileId 集合 ) :
+            它是"文件历史身份识别"的唯一依据 , 少了它就无法跨版本认出一个演进的同一文件 .
+        原话 : "version对象应该有 List<chunkHash> 和 Map<chunkHash,Set<intnlFileId>> identityVerification
+                以及 chunkManager 的字段 , 只是在mapper特别的声明式加载下 才进行 加载 进入实例化内部 .
+                mapper.generateVersion就应该加载这部分数据 ."
+        **为什么这两样归它装** :
+        它们只有"正在生成一个新版本"时才有意义 ——
+        历史版本被载入时 ( getVersion* ) 装的是"这一版自己有什么" ,
+        与"备份时该认出哪个旧身份"是两件事 .
+        **装载完成时实例处于 GENERATED 档** : 只有 chunk 侧的数据 , 没有结构也没有文件 .
         原话 : "versionEngine.generateVersion(repoId) 不只是分配了versionId ,
                 同时也查repoId在数据库中Repo的targetPath 将其 写入了数据库中的version部分" .
     */
@@ -488,11 +522,10 @@ public interface Mapper {
     Version getVersionForRestore(Long versionId);
 
     /* 职责实现 :
-        写回一个 version : 把内存中 version 的全部状态落库 .
+        **终结一次生成的版本 : 把备份产生的新数据落库** .
     */
     /* 接口释意 :
-        输入要写回的 version 实例 ; **它必须是 CONTENT 档** ——
-        否则 chunk 顺序表是空的 , 写出去的版本还原时拼不回内容 .
+        输入一个刚跑完 initBackUp 的 version 实例 ( 它必然已装满内容 ) .
     */
     /* 接口职责 :
         把该 version 的当前内存状态写回数据库 :
@@ -509,6 +542,14 @@ public interface Mapper {
         故上游不做内存去重 .
         **并终结该实例的内存生命** : 此后它不再被任何人持有 , 随即可以被回收 .
         原话 : "操作结束后一定要调用卸载函数对其进行持久化卸载和销毁" .
+        原话 : "mapper.finishGenerateVersion(version) 将 version 产生的新数据 :
+                versionId-chunkHash版本chunk引用表 , chunkHash-intnlFileId身份识别标识
+                ( 直接写入 , 去重让数据库自己解决 ) 写入数据库" .
+        **为什么叫 finish 而不叫 save** :
+        本方法只服务于"生成一个新版本"这条唯一的路 ——
+        它写完 , 那个版本就完整了 ;
+        它不是通用的"把任意载入的版本写回" ( 那样会与生成走同一个口子 ,
+        两种写入就说不清各自保证什么 ) .
         **它只写 , 不删** : 删除归 removeVersion(versionId) .
     */
     /* 一致性 :
@@ -521,7 +562,7 @@ public interface Mapper {
                而该版本看起来是完整的 , 还原时才会发现文件缺失 .
                故这一批写必须同生共死 .
     */
-    void save(Version version);
+    void finishGenerateVersion(Version version);
 
     /* 职责实现 :
         **删掉一个版本的全部数据** .
@@ -639,6 +680,27 @@ public interface Mapper {
                事务外的动作 ( 开门锁 ) 不在其保护之下 .
     */
     <T> T withinTransaction(Supplier<T> action) throws SQLException;
+
+    /* 职责实现 :
+        装载一个 repo 的**最小身份** : 只够回答"它备份的是哪一棵树" .
+    */
+    /* 接口释意 :
+        输入 repoId ; 交出一个只带基本字段的 Repo .
+    */
+    /* 接口职责 :
+        **名字声明了装载多少** : 只装 repo 自身那一行的基本数据 ( targetPath 等 ) ,
+        **连名下版本 id 的完整引用都不装** ——
+        备份一个版本不需要知道别的版本有哪些 .
+        原话 : "该实例化方法 只加载 其 targetPath 等基本数据 ,
+                甚至不需要加载 verionId的全部引用" .
+        **它是用例二 的前置校验** : 备份前先确认"这个仓库存在且已 init" ,
+        而不是拿着一个不存在的 id 去建版本 .
+    */
+    /* 一致性 :
+        竞写 : 读到的是读取那一刻的行 ; 期间可能已被别人改过 . 本阶段不处理 .
+        原子性 : 单次查询是原子的 .
+    */
+    Repo getRepoForMaintainPath(Long repoId) throws SQLException;
 
     /* 职责实现 :
         装载一个 repo , **只带 targetPath 与 pathStatus 两个字段** —— 专供用例七 .

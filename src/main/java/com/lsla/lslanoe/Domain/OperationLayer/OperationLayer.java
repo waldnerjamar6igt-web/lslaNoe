@@ -186,49 +186,89 @@ public class OperationLayer {
     }
 
     /* 职责实现 :
-        **用例二 : 为一个 repo 备份出一个新版本** .
+        **用例二 : 为一个 repo 备份出一个新版本** ( 含文件历史身份识别 ) .
     */
     /* 接口释意 :
         输入 repoId ; 输出本次备份出来的 versionId .
     */
     /* 接口职责 :
-        这是一个**已落地**的用例 , 流程是定死的三步 , 且全在一个事务之内 :
-            一 , 开事务 ;
-            二 , **mapper.generateVersion(repoId)** —— 建一条版本记录 , 得到 Version 实例 ;
-            三 , **version.initBackUp(chunkManager)** ——
-                版本扫描自己的 targetPath , 产出 folderStructure 与全部 file ;
-                各 file 在 initBackUp 内经 chunkManager **直接新增 chunk 字节**
-                ( 不做内存去重 , 去重交给数据库 ) ;
-                同时把本次备份产生的 chunkHash-versionId 与 chunkHash-intnlFileId
-                暂存在内存里 ( 就留在各 File 身上 ) ;
-            四 , **mapper.save(version)** —— 把版本产生的新数据新增写入数据库 ,
-                含版本的元信息 , 以及上面那两张引用表 ;
-            五 , 事务结束 .
+        四步 , 与用例一同构 —— 校验 , 建 , 填 , 落 :
+            一 , **mapper.getRepoForMaintainPath(repoId)**
+                 只装载 repo 的基本数据 ( 连版本 id 的全部引用都不装 ) ;
+                 它的作用是**前置校验** : 先确认这个仓库存在且已 init ,
+                 而不是拿着一个不存在的 id 去建版本 ;
+            二 , **mapper.generateVersion(repoId)**
+                 在库里建一条版本记录 ( versionId 与 repoId-versionId 引用 ) , 并实例化到内存 ;
+                 此时结构与文件皆为 null , 等待初始化备份 ;
+                 同一方法还**声明式装载两样 chunk 侧数据** :
+                 本版本的 chunk 引用清单 ( 空表 , 备份途中累积 ) ,
+                 以及仓库级的历史身份识别表 ( chunkHash → 历史 intnlFileId 集合 ) ;
+            三 , **version.initBackUp(chunkManager)**
+                 扫描 targetPath , 产出 folderStructure 与全部 file ( 未初始化 ) ,
+                 再逐文件调用 file.initBackUp —— 在**每个文件内部**完成
+                 切分 , chunk 字节直接新增入库 ( 去重交给数据库 ) , 以及身份投票 ;
+                 本版本随后把各文件切出的 chunkHash 汇总成自己的 chunk 引用清单 ;
+            四 , **mapper.finishGenerateVersion(version)**
+                 把这次生成的新数据写入数据库 : 版本元信息 ( 结构 + 文件 ) ,
+                 表1 ( versionId-chunkHash ) , 以及表2 ( chunkHash-intnlFileId ) ;
+                 两表都直接写入 , 重复由数据库自己裁决 .
+        原话 : "version.initBackUp(chunkManager) ;
+                mapper.finishGenerateVersion(version)" .
         **次序不可颠倒** :
-        initBackUp 必须在 save 之前 —— 否则会先落一个没有内容的版本 ;
-        save 必须在事务之内 —— 它把"已经在库里"的 chunk 字节与版本的元信息收束成一份完整版本 .
-        **它只收 repoId , 不收 Repo 实例** :
-        备份不需要 repo 的内存投影 , 只需要它的 id 去定位库里的行 ;
-        targetPath 由 generateVersion 从库里查出并写进 Version .
-        本阶段不处理竞写与锁 .
+        initBackUp 必须在 finishGenerateVersion 之前 ——
+        否则会先落一个没有内容的版本 ;
+        而 chunk 字节在 initBackUp 途中就已进库 ,
+        故 finishGenerateVersion 只补上"这个版本需要它们"与"它们属于哪个身份" .
+        **四步仍同处一个事务** , 且次序仍是"先字节 , 后引用" :
+        两条保证互补 , 不互相替代 ——
+        一 , **次序** : chunk 字节先写 , 引用后写 ,
+            故任何时刻读到的引用都指向已存在的字节 ;
+        二 , **事务** : 四步同生共死 ,
+            故中途失败既不会留下"空版本" , 也不会留下无头 chunk .
+        只留次序而不划事务 , 失败时会剩下两样东西 :
+        一条已建好却没有内容的版本行 ( 违反"版本在库里就是完整的" ) ,
+        以及一批没人引用的 chunk 字节 .
+        前者要靠"未完成标记"或"行对读者不可见"才能补 ,
+        而把四步包进一个事务就什么都不必补 —— 所以这里划事务 .
+        原话 : "只要 Version 存在于数据库中 , 它就是完整的" .
+        **本阶段不处理竞写与锁** .
     */
     /* 一致性 :
         竞写 : 本阶段不处理 .
-        原子性 : **三步同处一个事务** ;
-                 中途失败即整体回滚 , 库里不会留下半个版本 ,
-                 也不会留下一个只有字节没有引用的 chunk 集合 .
+        原子性 : **四步同处一个事务** , 故全成或全不成 :
+                 中途失败 ( 目标不可达 / 磁盘满 / 某块读不出 ) 时 ,
+                 版本行与已写的 chunk 字节一并回滚 ——
+                 库里既不会有"空版本" , 也不会有无头 chunk .
+                 依赖事务而不是依赖清理 , 是因为"空版本"没法自动回收 :
+                 它看起来是一个合法版本 , 只有还原时才会发现里面什么都没有 .
+                 原话 : "只要 Version 存在于数据库中 , 它就是完整的" .
     */
     public Long backUpRepo(Long repoId) throws SQLException, java.io.IOException {
+        Objects.requireNonNull(repoId, "repoId");
+
+        /* 一 , 前置校验 : 这个仓库存在吗 , 它备份的是哪棵树 .
+           它在事务之外 : 只读一次 , 且校验不通过时不该开出事务 . */
+        Repo repo = mapper.getRepoForMaintainPath(repoId);
+        if (repo.getTargetPath() == null) {
+            throw new IllegalStateException("repo " + repoId + " 尚未 init(targetPath) , 无法备份");
+        }
+
         try {
             return mapper.withinTransaction(() -> {
+                /* 二 , 建版本 : 落行 , 交实例 , 并声明式装载 chunk 侧的两样数据 . */
                 Version version = mapper.generateVersion(repoId);
+
+                /* 三 , 填内容 : 扫描 , 逐文件切分入库 , 投票定身份 . */
                 try {
                     version.initBackUp(chunkManager);
                 } catch (java.io.IOException e) {
                     /* 事务体不得抛受检异常 ; 包一层带出去 , 由外层还原 . */
                     throw new java.io.UncheckedIOException(e);
                 }
-                mapper.save(version);
+
+                /* 四 , 落新数据 : 元信息 + 表1 + 表2 . */
+                mapper.finishGenerateVersion(version);
+
                 return version.getVersionId();
             });
         } catch (java.io.UncheckedIOException wrapped) {
