@@ -1,0 +1,33 @@
+[Unit]
+Description=lslaNoe versioned backup repository service
+Documentation=file:/usr/share/doc/lsla-noe/README.md
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=simple
+Environment=LSLA_PROFILE=system
+ExecStart=/usr/libexec/lslaNoe/start
+ExecStartPost=/usr/bin/timeout 5 /bin/sh -c 'until [ -s /run/lslaNoe/lslaNoe.pid ]; do sleep 0.05; done'
+ExecStop=/usr/libexec/lslaNoe/stop
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+User=lslaNoe
+Group=lslaNoe
+StateDirectory=lslaNoe
+StateDirectoryMode=0750
+LogsDirectory=lslaNoe
+LogsDirectoryMode=0750
+CacheDirectory=lslaNoe
+CacheDirectoryMode=0750
+ConfigurationDirectory=lslaNoe
+ConfigurationDirectoryMode=0750
+RuntimeDirectory=lslaNoe
+RuntimeDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lslaNoe /var/log/lslaNoe /var/cache/lslaNoe /run/lslaNoe
+
+[Install]
+WantedBy=multi-user.target

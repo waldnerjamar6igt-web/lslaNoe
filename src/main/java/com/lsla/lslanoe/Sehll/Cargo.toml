@@ -1,0 +1,11 @@
+[package]
+name = "lslaNoeShell"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "lslaNoeShell"
+path = "lib.rs"
+
+[dependencies]
+lslaNoe = { path = "../../../../../../.." }

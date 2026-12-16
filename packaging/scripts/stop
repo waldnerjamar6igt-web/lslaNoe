@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+PID_FILE="${LSLA_PID_FILE:-/run/lslaNoe/lslaNoe.pid}"
+
+isLslaNoeProcess() {
+    [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'lslaNoe'
+}
+
+pid=''
+if [ -n "${MAINPID:-}" ]; then
+    pid="$MAINPID"
+elif [ -f "$PID_FILE" ]; then
+    pid=$(cat "$PID_FILE" 2>/dev/null || true)
+fi
+
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && isLslaNoeProcess "$pid"; then
+    kill -s TERM "$pid" 2>/dev/null || true
+    attempts=0
+    while kill -0 "$pid" 2>/dev/null && [ "$attempts" -lt 50 ]; do
+        sleep 0.1
+        attempts=$((attempts + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -s KILL "$pid" 2>/dev/null || true
+    fi
+fi
+
+rm -f "$PID_FILE"
+exit 0

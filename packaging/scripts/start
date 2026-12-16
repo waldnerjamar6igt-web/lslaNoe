@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+export LSLA_PROFILE="${LSLA_PROFILE:-system}"
+LSLA_BIN="${LSLA_BIN:-/usr/bin/lslaNoe}"
+PID_FILE="${LSLA_PID_FILE:-/run/lslaNoe/lslaNoe.pid}"
+
+isLslaNoeProcess() {
+    [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -q 'lslaNoe'
+}
+
+mkdir -p "$(dirname "$PID_FILE")" 2>/dev/null || true
+
+if [ -f "$PID_FILE" ]; then
+    oldPid=$(cat "$PID_FILE" 2>/dev/null || true)
+    if [ -n "$oldPid" ] && kill -0 "$oldPid" 2>/dev/null && isLslaNoeProcess "$oldPid"; then
+        echo "lslaNoe daemon is already running (pid $oldPid)" >&2
+        exit 1
+    fi
+    rm -f "$PID_FILE"
+fi
+
+cleanup() {
+    rm -f "$PID_FILE"
+}
+trap cleanup 0
+
+printf '%s\n' "$$" > "$PID_FILE"
+exec "$LSLA_BIN" daemon

@@ -1,0 +1,105 @@
+[package]
+name = "lslaNoe"
+version = "0.1.0"
+edition = "2021"
+authors = ["xana <xana@openSupports.com>"]
+description = "lslaNoe —— 版本化备份仓库（Java 项目迁移为 Rust）"
+homepage = "https://github.com/waldnerjamar6igt-web/lslaNoe"
+repository = "https://github.com/waldnerjamar6igt-web/lslaNoe"
+license-file = "LICENSE"
+readme = "README.md"
+rust-version = "1.89"
+
+[lib]
+name = "lslaNoe"
+path = "src/main/java/com/lsla/lslanoe/lib.rs"
+
+[[bin]]
+name = "lslaNoe"
+path = "src/main/java/com/lsla/lslanoe/main.rs"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[[test]]
+name = "concurrentBackUpTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/concurrentBackUpTest.rs"
+
+[[test]]
+name = "fileIdentityRecognitionTest"
+path = "src/test/java/com/lsla/lslanoe/domain/repository/others/metainfo/fileIdentityRecognitionTest.rs"
+
+[[test]]
+name = "fileIdentityVoteTest"
+path = "src/test/java/com/lsla/lslanoe/domain/repository/others/metainfo/fileIdentityVoteTest.rs"
+
+[[test]]
+name = "headlessChunkCleanTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/headlessChunkCleanTest.rs"
+
+[[test]]
+name = "lslaNoeApplicationTests"
+path = "src/test/java/com/lsla/lslanoe/lslaNoeApplicationTests.rs"
+
+[[test]]
+name = "operationLayerTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/operationLayerTest.rs"
+
+[[test]]
+name = "pathStatusMaintainTest"
+path = "src/test/java/com/lsla/lslanoe/domain/repository/pathStatusMaintainTest.rs"
+
+[[test]]
+name = "queryMapperTest"
+path = "src/test/java/com/lsla/lslanoe/domain/mapper/queryMapperTest.rs"
+
+[[test]]
+name = "queryServicePureQueryTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/queryService/queryServicePureQueryTest.rs"
+
+[[test]]
+name = "queryServiceTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/queryService/queryServiceTest.rs"
+
+[[test]]
+name = "serialUseCaseFlowTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/serialUseCaseFlowTest.rs"
+
+[[test]]
+name = "stressCommandServiceTest"
+path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/stressCommandServiceTest.rs"
+
+[[test]]
+name = "versionBackUpSignatureTest"
+path = "src/test/java/com/lsla/lslanoe/domain/repository/versionBackUpSignatureTest.rs"
+
+[[test]]
+name = "versionDiffComplexScenarioTest"
+path = "src/test/java/com/lsla/lslanoe/domain/versionDiffEngine/versionDiffComplexScenarioTest.rs"
+
+[[test]]
+name = "versionDiffEngineTest"
+path = "src/test/java/com/lsla/lslanoe/domain/versionDiffEngine/versionDiffEngineTest.rs"
+
+[[test]]
+name = "versionLoadScopeTest"
+path = "src/test/java/com/lsla/lslanoe/domain/repository/versionLoadScopeTest.rs"
+
+[dependencies]
+sha2 = "0.10"
+chrono = { version = "0.4", features = ["clock"] }
+libc = "0.2"
+filetime = "0.2"
+log = "0.4"
+log4rs = "1.4"
+rusqlite = { version = "0.43", features = ["bundled"] }

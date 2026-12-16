@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    case "${1:-}" in
+        remove|deconfigure)
+            systemctl disable --now lslaNoe.service >/dev/null 2>&1 || true
+            ;;
+        upgrade)
+            systemctl stop lslaNoe.service >/dev/null 2>&1 || true
+            ;;
+    esac
+fi
+
+exit 0
