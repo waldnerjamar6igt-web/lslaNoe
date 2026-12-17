@@ -39,6 +39,7 @@ use crate::domain::mapper::queryMapper;
 use crate::domain::repository::repo::pathStatusChange;
 use crate::domain::repository::repo::repo;
 use crate::error::result;
+use crate::Infru::system::logging;
 
 /* 组件释意 :
     **抽象操作层**。
@@ -104,27 +105,29 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
     */
     pub fn generateRepo(&mut self, targetPath: &Path) -> result<repo> {
         let target = targetPath.to_path_buf();
-        log::info!("generateRepo 开始: targetPath={}", target.display());
-        let outcome =
-            self.runTransaction("generateRepo", |service| service.generateRepoBody(&target));
-        match &outcome {
-            Ok(repo) => log::info!(
-                "generateRepo 成功: repoId={}, targetPath={}",
-                repo.getRepoId(),
-                target.display()
-            ),
-            Err(error) => log::warn!(
-                "generateRepo 失败: targetPath={}, error={error}",
-                target.display()
-            ),
-        }
-        outcome
+        logging::withUseCase(
+            "generateRepo",
+            &format!("targetPath={}", target.display()),
+            || self.runTransaction("generateRepo", |service| service.generateRepoBody(&target)),
+        )
     }
 
     fn generateRepoBody(&mut self, targetPath: &Path) -> result<repo> {
-        let mut repo = self.mapper.generateRepo()?;
-        repo.init(targetPath)?;
-        self.mapper.save(&repo)?;
+        let mut repo = logging::withFlow("mapper.generateRepo", "", || self.mapper.generateRepo())?;
+        logging::withFlow(
+            "repo.init",
+            &format!(
+                "repoId={}, targetPath={}",
+                repo.getRepoId(),
+                targetPath.display()
+            ),
+            || repo.init(targetPath),
+        )?;
+        logging::withFlow(
+            "mapper.save",
+            &format!("repoId={}", repo.getRepoId()),
+            || self.mapper.save(&repo),
+        )?;
         Ok(repo)
     }
 
@@ -136,61 +139,83 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         （tempChunkRoot/<versionId> 暂存文件不纳入事务）。
     */
     pub fn backUpRepo(&mut self, repoId: i64) -> result<i64> {
-        log::info!("backUpRepo 开始: repoId={repoId}");
-        let outcome =
+        logging::withUseCase("backUpRepo", &format!("repoId={repoId}"), || {
             self.runLockedTransaction("backUpRepo", lockRequest::forBackUp(repoId), |service| {
                 service.backUpRepoBody(repoId)
-            });
-        match &outcome {
-            Ok(versionId) => log::info!("backUpRepo 成功: repoId={repoId}, versionId={versionId}"),
-            Err(error) => log::warn!("backUpRepo 失败: repoId={repoId}, error={error}"),
-        }
-        outcome
+            })
+        })
     }
 
     fn backUpRepoBody(&mut self, repoId: i64) -> result<i64> {
         /* 一，前置校验：这个仓库存在吗，它备份的是哪棵树。
         判定归 Repo 自己，本层不写条件分支。 */
-        let repo = self.mapper.getRepoForMaintainPath(repoId)?;
-        log::debug!(
-            "backUpRepoBody 已载入仓库: repoId={repoId}, targetPath={:?}",
-            repo.getTargetPath().map(|path| path.display().to_string())
-        );
-        repo.requirePathStatusNormal()?;
+        let repo = logging::withFlow("loadRepo", &format!("repoId={repoId}"), || {
+            self.mapper.getRepoForMaintainPath(repoId)
+        })?;
+        logging::withFlow("validatePath", &format!("repoId={repoId}"), || {
+            repo.requirePathStatusNormal()
+        })?;
 
         /* 二，建版本：落行，交实例，并声明式装载 repo chunkHash 集合 + 历史身份识别表。 */
-        let mut version = self.mapper.generateVersion(repoId)?;
+        let mut version =
+            logging::withFlow("generateVersion", &format!("repoId={repoId}"), || {
+                self.mapper.generateVersion(repoId)
+            })?;
         let versionId = version.getVersionId();
 
         /* 三，填内容：扫描，逐文件切分，未入库的 chunk 丢入 tempChunkRoot/versionId，投票定身份。 */
-        version.initBackUp(&self.tempChunkRoot)?;
+        logging::withFlow(
+            "version.initBackUp",
+            &format!("versionId={versionId}"),
+            || version.initBackUp(&self.tempChunkRoot),
+        )?;
         let tempChunkFolderPath = version.getTempChunkFolderPath();
 
         /* 四，并行落库：mapper 写元信息 + 表1 + 表2；
         chunkManager 将临时目录中的新 chunk 写入 SQLite，二者共享当前事务。 */
-        let parallelResult = {
-            let mapper = &mut self.mapper;
-            let chunkManager = &self.chunkManager;
-            std::thread::scope(|scope| {
-                let insert =
-                    scope.spawn(|| chunkManager.insertChunk(repoId, tempChunkFolderPath.as_path()));
-                let finish = mapper.finishGenerateVersion(&version);
-                let insert = insert.join().expect("insertChunk 线程异常");
-                match (finish, insert) {
-                    (Err(e), _) => Err(e),
-                    (_, Err(e)) => Err(e),
-                    (Ok(()), Ok(())) => Ok(()),
-                }
-            })
-        };
-        if parallelResult.is_ok() {
-            log::debug!("backUpRepoBody 并行落库完成: repoId={repoId}, versionId={versionId}");
-        }
-        let _ = std::fs::remove_dir_all(&tempChunkFolderPath);
-        log::debug!(
-            "backUpRepoBody 已清理临时目录: versionId={versionId}, tempPath={}",
-            tempChunkFolderPath.display()
+        let parallelResult = logging::withFlow(
+            "parallelPersist",
+            &format!("repoId={repoId}, versionId={versionId}"),
+            || -> result<()> {
+                let mapper = &mut self.mapper;
+                let chunkManager = &self.chunkManager;
+                let insertContext = logging::captureContext();
+                let tempChunkFolderRef = tempChunkFolderPath.as_path();
+                std::thread::scope(|scope| {
+                    let insert = std::thread::Builder::new()
+                        .name("chunkInsert".to_string())
+                        .spawn_scoped(scope, move || {
+                            logging::withCapturedContext(insertContext, || {
+                                logging::withFlow(
+                                    "chunkManager.insertChunk",
+                                    &format!("repoId={repoId}"),
+                                    || chunkManager.insertChunk(repoId, tempChunkFolderRef),
+                                )
+                            })
+                        })
+                        .expect("insertChunk 线程创建失败");
+                    let finish = logging::withFlow(
+                        "mapper.finishGenerateVersion",
+                        &format!("repoId={repoId}, versionId={versionId}"),
+                        || mapper.finishGenerateVersion(&version),
+                    );
+                    let insert = insert.join().expect("insertChunk 线程异常");
+                    match (finish, insert) {
+                        (Err(e), _) => Err(e),
+                        (_, Err(e)) => Err(e),
+                        (Ok(()), Ok(())) => Ok(()),
+                    }
+                })
+            },
         );
+        logging::withFlow(
+            "cleanupTemp",
+            &format!("versionId={versionId}"),
+            || -> result<()> {
+                let _ = std::fs::remove_dir_all(&tempChunkFolderPath);
+                Ok(())
+            },
+        )?;
         parallelResult?;
 
         Ok(versionId)
@@ -203,30 +228,32 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         再取版本、还原本体；随后显式还锁。
     */
     pub fn restoreVersionTo(&mut self, versionId: i64, targetPath: &Path) -> result<()> {
-        log::info!(
-            "restoreVersionTo 开始: versionId={versionId}, targetPath={}",
-            targetPath.display()
-        );
-        let repoId = self.repoIdOfVersion("restoreVersionTo", versionId)?;
-        log::debug!(
-            "restoreVersionTo 已解析 repoId={repoId}, 准备取得还原门锁: versionId={versionId}"
-        );
-        let outcome = self.runLocked(
+        logging::withUseCase(
             "restoreVersionTo",
-            lockRequest::forRestoreVersion(repoId, versionId),
-            |service| -> result<()> {
-                let version = service.mapper.getVersionForRestore(versionId)?;
-                version.restoreTo(targetPath, &service.chunkManager)
+            &format!("versionId={versionId}, targetPath={}", targetPath.display()),
+            || {
+                let repoId =
+                    logging::withFlow("resolveRepoId", &format!("versionId={versionId}"), || {
+                        self.repoIdOfVersion("restoreVersionTo", versionId)
+                    })?;
+                self.runLocked(
+                    "restoreVersionTo",
+                    lockRequest::forRestoreVersion(repoId, versionId),
+                    |service| -> result<()> {
+                        let version = logging::withFlow(
+                            "loadVersion",
+                            &format!("versionId={versionId}"),
+                            || service.mapper.getVersionForRestore(versionId),
+                        )?;
+                        logging::withFlow(
+                            "version.restoreTo",
+                            &format!("versionId={versionId}, targetPath={}", targetPath.display()),
+                            || version.restoreTo(targetPath, &service.chunkManager),
+                        )
+                    },
+                )
             },
-        );
-        match &outcome {
-            Ok(()) => log::info!(
-                "restoreVersionTo 成功: versionId={versionId}, targetPath={}",
-                targetPath.display()
-            ),
-            Err(error) => log::warn!("restoreVersionTo 失败: versionId={versionId}, error={error}"),
-        }
-        outcome
+        )
     }
 
     /* 职责实现 :
@@ -238,29 +265,44 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         最后显式还锁。
     */
     pub fn removeVersion(&mut self, versionId: i64) -> result<()> {
-        log::info!("removeVersion 开始: versionId={versionId}");
-        let repoId = self.repoIdOfVersion("removeVersion", versionId)?;
-        log::debug!(
-            "removeVersion 已解析 repoId={repoId}, 准备取得删版本门锁: versionId={versionId}"
-        );
-        let outcome = self.runLockedTransaction(
-            "removeVersion",
-            lockRequest::forRemoveVersion(repoId, versionId),
-            |service| service.removeVersionBody(versionId),
-        );
-        match &outcome {
-            Ok(()) => log::info!("removeVersion 成功: repoId={repoId}, versionId={versionId}"),
-            Err(error) => log::warn!("removeVersion 失败: versionId={versionId}, error={error}"),
-        }
-        outcome
+        logging::withUseCase("removeVersion", &format!("versionId={versionId}"), || {
+            let repoId =
+                logging::withFlow("resolveRepoId", &format!("versionId={versionId}"), || {
+                    self.repoIdOfVersion("removeVersion", versionId)
+                })?;
+            self.runLockedTransaction(
+                "removeVersion",
+                lockRequest::forRemoveVersion(repoId, versionId),
+                |service| service.removeVersionBody(versionId),
+            )
+        })
     }
 
     fn removeVersionBody(&mut self, versionId: i64) -> result<()> {
-        let repoId = self.mapper.removeVersion(versionId)?;
-        let mut repo = self.mapper.getRepoForCleanChunk(repoId)?;
-        repo.cleanHeadlessChunk()?;
-        self.mapper.saveForCleanHeadLessChunk(&mut repo)?;
-        self.chunkManager.saveForCleanHeadLessChunk(&repo)?;
+        let repoId = logging::withFlow(
+            "mapper.removeVersion",
+            &format!("versionId={versionId}"),
+            || self.mapper.removeVersion(versionId),
+        )?;
+        let mut repo =
+            logging::withFlow("loadRepoForCleanChunk", &format!("repoId={repoId}"), || {
+                self.mapper.getRepoForCleanChunk(repoId)
+            })?;
+        logging::withFlow(
+            "repo.cleanHeadlessChunk",
+            &format!("repoId={repoId}"),
+            || repo.cleanHeadlessChunk(),
+        )?;
+        logging::withFlow(
+            "mapper.saveForCleanHeadlessChunk",
+            &format!("repoId={repoId}"),
+            || self.mapper.saveForCleanHeadLessChunk(&mut repo),
+        )?;
+        logging::withFlow(
+            "chunkManager.saveForCleanHeadlessChunk",
+            &format!("repoId={repoId}"),
+            || self.chunkManager.saveForCleanHeadLessChunk(&repo),
+        )?;
         Ok(())
     }
 
@@ -271,22 +313,24 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         该仓库全部 chunk 内容；两步同属一个事务，成功提交、失败回滚；最后显式还锁。
     */
     pub fn removeRepo(&mut self, repoId: i64) -> result<()> {
-        log::info!("removeRepo 开始: repoId={repoId}");
-        let outcome = self.runLockedTransaction(
-            "removeRepo",
-            lockRequest::forRemoveRepo(repoId),
-            |service| service.removeRepoBody(repoId),
-        );
-        match &outcome {
-            Ok(()) => log::info!("removeRepo 成功: repoId={repoId}"),
-            Err(error) => log::warn!("removeRepo 失败: repoId={repoId}, error={error}"),
-        }
-        outcome
+        logging::withUseCase("removeRepo", &format!("repoId={repoId}"), || {
+            self.runLockedTransaction(
+                "removeRepo",
+                lockRequest::forRemoveRepo(repoId),
+                |service| service.removeRepoBody(repoId),
+            )
+        })
     }
 
     fn removeRepoBody(&mut self, repoId: i64) -> result<()> {
-        self.mapper.removeRepo(repoId)?;
-        self.chunkManager.removeRepoChunks(repoId)?;
+        logging::withFlow("mapper.removeRepo", &format!("repoId={repoId}"), || {
+            self.mapper.removeRepo(repoId)
+        })?;
+        logging::withFlow(
+            "chunkManager.removeRepoChunks",
+            &format!("repoId={repoId}"),
+            || self.chunkManager.removeRepoChunks(repoId),
+        )?;
         Ok(())
     }
 
@@ -296,60 +340,59 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         成功提交、失败回滚。
     */
     pub fn maintainRepoPathStatus(&mut self, repoId: i64) -> result<pathStatusChange> {
-        log::info!("maintainRepoPathStatus 开始: repoId={repoId}");
-        let outcome = self.runTransaction("maintainRepoPathStatus", |service| {
-            service.maintainRepoPathStatusBody(repoId)
-        });
-        match &outcome {
-            Ok(change) => {
-                log::info!("maintainRepoPathStatus 成功: repoId={repoId}, change={change:?}")
-            }
-            Err(error) => log::warn!("maintainRepoPathStatus 失败: repoId={repoId}, error={error}"),
-        }
-        outcome
+        logging::withUseCase(
+            "maintainRepoPathStatus",
+            &format!("repoId={repoId}"),
+            || {
+                self.runTransaction("maintainRepoPathStatus", |service| {
+                    service.maintainRepoPathStatusBody(repoId)
+                })
+            },
+        )
     }
 
     fn maintainRepoPathStatusBody(&mut self, repoId: i64) -> result<pathStatusChange> {
-        let mut repo = self.mapper.getRepoForMaintainPathStatus(repoId)?;
-        let change = repo.maintPathStatus()?;
-        self.mapper.saveForMaintPthSts(&repo)?;
+        let mut repo = logging::withFlow("loadRepo", &format!("repoId={repoId}"), || {
+            self.mapper.getRepoForMaintainPathStatus(repoId)
+        })?;
+        let change =
+            logging::withFlow("repo.maintPathStatus", &format!("repoId={repoId}"), || {
+                repo.maintPathStatus()
+            })?;
+        logging::withFlow(
+            "mapper.saveForMaintPthSts",
+            &format!("repoId={repoId}"),
+            || self.mapper.saveForMaintPthSts(&repo),
+        )?;
+        log::info!("路径状态: repoId={repoId}, change={change:?}");
         Ok(change)
     }
 
     /* 职责实现 :
         将 versionId 解析为所属 repoId，供按版本取门锁前使用。
-        解析失败时记录告警并原样返回错误。
+        解析失败时原样返回错误，由用例根统一记录。
     */
     fn repoIdOfVersion(&mut self, action: &str, versionId: i64) -> result<i64> {
-        match self.queryMapper.getRepoIdForVersion(versionId) {
-            Ok(repoId) => Ok(repoId),
-            Err(error) => {
-                log::warn!("{action} 解析 repoId 失败: versionId={versionId}, error={error}");
-                Err(error)
-            }
-        }
+        let repoId = self.queryMapper.getRepoIdForVersion(versionId)?;
+        log::debug!("{action} 解析 repoId 成功: versionId={versionId}, repoId={repoId}");
+        Ok(repoId)
     }
 
     /* 职责实现 :
         事务内编排原语：开启事务后执行 body，成功提交、失败回滚；
-        开启事务失败记录告警并返回错误。
+        开启事务失败原样返回错误，由用例根统一记录。
     */
     fn runTransaction<t>(
         &mut self,
         action: &str,
         body: impl FnOnce(&mut Self) -> result<t>,
     ) -> result<t> {
-        match self.mapper.beginTransaction() {
-            Ok(()) => {
-                log::debug!("{action} 事务已开启");
-                let outcome = body(self);
-                self.finishTransaction(outcome)
-            }
-            Err(error) => {
-                log::warn!("{action} 开启事务失败: error={error}");
-                Err(error)
-            }
-        }
+        logging::withFlow("transaction", &format!("action={action}"), || {
+            self.mapper.beginTransaction()?;
+            log::debug!("{action} 事务已开启");
+            let outcome = body(self);
+            self.finishTransaction(outcome)
+        })
     }
 
     /* 职责实现 :
@@ -362,20 +405,31 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
         request: lockRequest,
         body: impl FnOnce(&mut Self) -> result<t>,
     ) -> result<t> {
-        let guard = self.lockManager.acquire(request);
-        log::debug!(
-            "{action} 已取得门锁: repoId={}, kind={:?}",
-            request.repoId,
-            request.kind
-        );
-        let outcome = body(self);
-        self.lockManager.release(guard);
-        log::debug!(
-            "{action} 已释放门锁: repoId={}, kind={:?}",
-            request.repoId,
-            request.kind
-        );
-        outcome
+        logging::withFlow(
+            "lock",
+            &format!(
+                "action={action}, repoId={}, kind={:?}",
+                request.repoId, request.kind
+            ),
+            || {
+                let waitStartedAt = std::time::Instant::now();
+                let guard = self.lockManager.acquire(request);
+                let waitMs = waitStartedAt.elapsed().as_millis();
+                log::debug!(
+                    "{action} 已取得门锁: repoId={}, kind={:?}, waitMs={waitMs}",
+                    request.repoId,
+                    request.kind
+                );
+                let outcome = body(self);
+                self.lockManager.release(guard);
+                log::debug!(
+                    "{action} 已释放门锁: repoId={}, kind={:?}",
+                    request.repoId,
+                    request.kind
+                );
+                outcome
+            },
+        )
     }
 
     /* 职责实现 :
@@ -402,14 +456,16 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandS
                     Ok(value)
                 }
                 Err(error) => {
-                    log::error!("事务提交失败，尝试回滚: error={error}");
-                    let _ = self.mapper.rollbackTransaction();
+                    if let Err(rollbackError) = self.mapper.rollbackTransaction() {
+                        log::debug!("事务提交失败后的回滚失败: error={rollbackError}");
+                    }
                     Err(error)
                 }
             },
             Err(error) => {
-                log::warn!("事务内操作失败，回滚: error={error}");
-                let _ = self.mapper.rollbackTransaction();
+                if let Err(rollbackError) = self.mapper.rollbackTransaction() {
+                    log::debug!("事务回滚失败: error={rollbackError}");
+                }
                 Err(error)
             }
         }

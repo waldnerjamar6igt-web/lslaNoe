@@ -52,13 +52,15 @@
 - **删除语义**：
   - `removeVersion` 删除版本元数据与表1，并在同一事务中自动清理因此变成无头的 chunk 与表2 身份行；仍被其他版本引用的 chunk 不行删。
   - `removeRepo` 在同一个事务内分两步：`mapper.removeRepo` 删除库内数据与引用，`chunkManager.removeRepoChunks` 删除该仓库全部 chunk 内容。
-- **日志系统（log4rs）**：`Infru/system/logging.rs` 提供幂等的全局日志初始化，入口在应用启动与 `commandService` 装配时自动调用。
+- **日志系统（层级作用域日志）**：`Infru/system/logging.rs` 提供幂等初始化的全局层级日志器，入口在应用启动、`commandService` 装配与 `queryService` 装配时自动调用。
   - 生产环境（console 模式）：`TRACE`~`INFO` 输出到 stdout，`WARN`~`ERROR` 输出到 stderr，由 systemd 的 journald 统一收集。
   - 文件模式遵循 XDG / FHS：普通用户默认 `$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log`，系统模式 `/var/log/lslaNoe/lslaNoe.log`。
   - 测试环境（自动识别测试可执行文件或设置 `LSLA_LOG_TEST`）：输出到系统临时目录下按进程隔离的目录，不写项目根目录。
-  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）；格式为时间、级别、目标模块与消息。
-  - 分层记录：`commandService` 记录用例开始/成功/失败、事务与门锁边界；`Repo`/`Version`/`File` 记录领域状态变化与阶段结果；`repoLockManager` 记录取锁/等待/释放；具体 Mapper/ChunkManager 实现记录持久化与 chunk 操作（`DEBUG`）。
-  - 错误出口：底层返回带上下文的 `Err`，最终失败统一由 `commandService` 记录，避免多层重复 `WARN`；只在补偿/清理动作处保留中间层告警。
+  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）。
+  - 单行格式：`{时间} [{级别}] [traceId=... spanId=... parentSpanId=... depth=... thread=...] {缩进}{用例/流程路径} | {消息}`；用 depth 缩进表达层级，同时保留 traceId/spanId 供并发日志还原树。
+  - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
+  - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
+  - 范围：`autoBackup` 相关模块不在本轮日志接入范围内。
 - **测试支撑（全部使用 SQLite）**：`testSupport.rs` 通过 `sqliteStore::open` 为每个测试创建独立临时数据库与独立临时 chunk 根目录，`newSqlitePair` 让 `sqliteMapper` 与 `sqliteChunkManager` 共享同一个 `Arc<sqliteStore>`，因此回滚会同时恢复表1/表2、版本/repo 元数据与 SQLite 中的 chunk 内容；测试数据库通过 `sqlite_sequence` 将版本自增起点置于进程内唯一区间，避免并行测试版本号冲突；所有测试统一装配真实 `repoLockManager`（`noLock` 已移除）；回归用例覆盖备份失败以及 `removeVersion` 清理失败后表1、表2、chunk 与版本元数据的完整复原。`Infru/system/appPathsTest.rs` 覆盖 XDG 默认/自定义、FHS 系统模式、显式覆盖与非法路径；`sqlitePersistenceTest.rs` 额外验证 appPaths 装配下数据库位于数据目录、临时 chunk 位于缓存目录且不落项目目录。
 - **压力与并发模拟测试**：`stressSupport.rs` 使用真实 SQLite 持久化实现封装出线程安全 `stressMapper` / `stressChunkManager`，并提供单写事务门、调用暂停与事件观测点；`stressCommandServiceTest.rs` 以多线程共享真实门锁与 SQLite 存储，覆盖同仓多备份并行、同仓多删版本并行、备份阻塞删版本/删仓库、还原阻断同库任意删版本/删仓库但允许备份、备份/清理失败回滚并释放锁、panic 守卫自动释放锁、多轮备份-删版本循环收敛以及全场景混合压力一致性。
 - **queryMapper 纯查询测试**：`queryMapperTest.rs` 直接覆盖 `queryMapper` 全部九个只读方法（身份档/元信息档、同仓校验、对比快照、自动备份、repoId 解析、引用转发、只读无副作用与返回值脱钩）；`queryServicePureQueryTest.rs` 用真实 SQLite `sqliteMapper` 驱动 `queryService` 的仓库、分页、版本详情、统计、版本对比及命令变更后的纯查询视图一致性。
@@ -115,7 +117,7 @@ cargo test
 cargo fmt
 ```
 
-依赖：`sha2`（chunk 内容哈希）、`chrono`（时刻与本地时间格式化）、`libc`（POSIX 权限 / 属主属组查询）、`filetime`（还原文件与目录的修改时间）、`log` + `log4rs`（统一日志输出）、`rusqlite`（bundled SQLite，元数据与 chunk 内容持久化）。
+依赖：`sha2`（chunk 内容哈希）、`chrono`（时刻与本地时间格式化）、`libc`（POSIX 权限 / 属主属组查询）、`filetime`（还原文件与目录的修改时间）、`log`（统一日志接口，层级输出由 `Infru/system/logging.rs` 实现）、`rusqlite`（bundled SQLite，元数据与 chunk 内容持久化）。
 
 日志说明：`cargo test` 默认写入系统临时目录下按进程隔离的日志目录（不写项目根目录）；生产运行默认输出 stdout/stderr 交给 journald，文件模式遵循 XDG / FHS（`$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log` 或 `/var/log/lslaNoe/lslaNoe.log`）。可用 `LSLA_LOG_MODE`、`LSLA_LOG_DIR`（必须绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL` 调整，测试强制文件模式可设 `LSLA_LOG_TEST=1`。
 

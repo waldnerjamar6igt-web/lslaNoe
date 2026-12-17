@@ -22,6 +22,7 @@ use crate::domain::repository::others::metainfo::scanResult;
 use crate::domain::repository::others::metainfo::targetTreeScanner;
 use crate::error::error;
 use crate::error::result;
+use crate::Infru::system::logging;
 use crate::Infru::system::pathUtil::resolvePath;
 use crate::Infru::system::time::instant;
 
@@ -307,48 +308,55 @@ impl version {
             let identityRef: &HashMap<String, HashSet<i64>> = &self.identityVerification;
             let tempChunkFolderRef: &Path = &tempChunkFolderPath;
 
+            let workerContext = logging::captureContext();
             std::thread::scope(|scope| {
-                for _ in 0..parallelism {
+                for workerIndex in 0..parallelism {
                     let queue = &queue;
                     let results = &results;
                     let error = &error;
-                    scope.spawn(move || loop {
-                        if error.lock().unwrap().is_some() {
-                            break;
-                        }
-                        let item = {
-                            let mut q = queue.lock().unwrap();
-                            q.pop()
-                        };
-                        let (index, mut file) = match item {
-                            Some(v) => v,
-                            None => break,
-                        };
-                        let source = resolvePath(targetRootRef, file.getRelativePath());
-                        let outcome = file.initBackUp(
-                            &source,
-                            chunkHashsRef,
-                            identityRef,
-                            tempChunkFolderRef,
-                        );
-                        match outcome {
-                            Ok(()) => {
-                                results.lock().unwrap()[index] = Some(file);
-                            }
-                            Err(e) => {
-                                let mut err = error.lock().unwrap();
-                                if err.is_none() {
-                                    *err = Some(e);
+                    let context = workerContext.clone();
+                    std::thread::Builder::new()
+                        .name(format!("versionWorker-{workerIndex}"))
+                        .spawn_scoped(scope, move || {
+                            logging::withCapturedContext(context, || loop {
+                                if error.lock().unwrap().is_some() {
+                                    break;
                                 }
-                                break;
-                            }
-                        }
-                    });
+                                let item = {
+                                    let mut q = queue.lock().unwrap();
+                                    q.pop()
+                                };
+                                let (index, mut file) = match item {
+                                    Some(v) => v,
+                                    None => break,
+                                };
+                                let source = resolvePath(targetRootRef, file.getRelativePath());
+                                let outcome = file.initBackUp(
+                                    &source,
+                                    chunkHashsRef,
+                                    identityRef,
+                                    tempChunkFolderRef,
+                                );
+                                match outcome {
+                                    Ok(()) => {
+                                        results.lock().unwrap()[index] = Some(file);
+                                    }
+                                    Err(e) => {
+                                        let mut err = error.lock().unwrap();
+                                        if err.is_none() {
+                                            *err = Some(e);
+                                        }
+                                        break;
+                                    }
+                                }
+                            })
+                        })
+                        .expect("version worker 线程创建失败");
                 }
             });
 
             if let Some(e) = error.into_inner().unwrap() {
-                log::warn!(
+                log::debug!(
                     "version 备份内容准备失败，清理临时目录: repoId={}, versionId={}, error={e}",
                     self.repoId,
                     self.versionId
