@@ -1,10 +1,10 @@
-// 项目统一日志组件（层级作用域日志）。
+// 项目统一日志组件（结构化层级作用域日志）。
 //
 // 运行模式：
-//   - 生产 / 正常运行时：默认输出到 stdout（TRACE~INFO）与 stderr（WARN~ERROR），
-//     由 systemd 的 journald 统一收集；
+//   - 生产 / 正常运行时：默认以 JSON Lines 单流输出到 stdout，由 systemd 的 journald 收集；
 //   - 文件模式：遵循 XDG / FHS，由 appPaths 提供默认日志目录
 //     （普通用户 $XDG_STATE_HOME/lslaNoe/logs，系统模式 /var/log/lslaNoe）；
+//   - 文件模式采用固定阈值轮转（10 MB，保留 5 份），避免长期守护运行无限增长；
 //   - 测试环境（可执行文件位于 target/<profile>/deps/）：默认写入系统临时目录下的
 //     进程隔离目录（不写项目根目录）；
 //   - 可用环境变量覆盖：
@@ -12,6 +12,7 @@
 //       LSLA_LOG_DIR    : 文件模式日志目录（必须为绝对路径）
 //       LSLA_LOG_FILE   : 日志文件名或绝对路径
 //       LSLA_LOG_LEVEL  : trace / debug / info / warn / error（默认 info）
+//       LSLA_LOG_SAMPLE : 采样分母，仅作用于 debug/trace；默认 1 表示全量
 //       LSLA_LOG_TEST   : 设为任意值时强制按测试模式输出到系统临时目录
 //
 // 初始化是幂等的：同一进程多次调用只会安装一次全局 logger。
@@ -19,26 +20,33 @@
 // 层级模型：
 //   - 一次用例调用是一个 trace，根 span 为用例名；
 //   - 用例内部的业务流程调用是嵌套子 span；
-//   - 每条日志携带 traceId / spanId / parentSpanId / depth / thread，并按 depth 缩进；
-//   - 用例根只在出口记录一次失败，子流程不重复记录错误。
+//   - 每条日志输出单行 JSON，携带 ts / level / traceId / spanId / parentSpanId / depth /
+//     useCase / flowPath / event / message / durationMs / fields / truncated；
+//   - 用例根只在出口记录一次失败，子流程不重复记录错误；panic 由根出口补记 ERROR 后继续展开。
 
 use std::cell::RefCell;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use chrono::Local;
+use chrono::{SecondsFormat, Utc};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use super::appPaths::appPaths;
 use crate::error::result;
 
-static LOGGING_INIT: OnceLock<()> = OnceLock::new();
-static NEXT_TRACE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
+#[allow(non_upper_case_globals)]
+static loggingInit: OnceLock<()> = OnceLock::new();
+#[allow(non_upper_case_globals)]
+static nextTraceSequence: AtomicU64 = AtomicU64::new(1);
+#[allow(non_upper_case_globals)]
+static nextSpanIdSequence: AtomicU64 = AtomicU64::new(1);
+#[allow(non_upper_case_globals)]
+static logRecordSequence: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static logContextCell: RefCell<Option<logThreadContext>> = const { RefCell::new(None) };
@@ -50,16 +58,26 @@ enum logOutput {
     file(PathBuf),
 }
 
+/* 组件释意：按大小轮转的文件输出端。 */
+struct rotatingFile {
+    path: PathBuf,
+    file: Option<File>,
+    size: u64,
+    maxBytes: u64,
+    maxArchives: usize,
+}
+
 /* 组件释意：全局 logger 的输出端。 */
 enum logDestination {
     console,
-    file(Mutex<std::fs::File>),
+    file(Mutex<rotatingFile>),
 }
 
-/* 组件释意：层级日志的全局 logger。 */
+/* 组件释意：结构化层级日志的全局 logger。 */
 struct hierarchicalLogger {
     level: LevelFilter,
     destination: logDestination,
+    sampleEvery: u64,
 }
 
 /* 组件释意：一条日志在作用域树中的位置。 */
@@ -178,7 +196,7 @@ impl Drop for logThreadFrameGuard {
 
 /* 职责实现：幂等初始化项目日志系统。 */
 pub fn initialize() {
-    let _ = LOGGING_INIT.get_or_init(|| {
+    let _ = loggingInit.get_or_init(|| {
         if let Err(error) = installLogger() {
             eprintln!("[logging] 初始化失败: {error}");
         }
@@ -187,6 +205,7 @@ pub fn initialize() {
 
 fn installLogger() -> std::result::Result<(), String> {
     let level = levelFromEnv();
+    let sampleEvery = sampleEveryFromEnv();
     let destination = match resolveOutput()? {
         logOutput::console => logDestination::console,
         logOutput::file(path) => {
@@ -197,16 +216,17 @@ fn installLogger() -> std::result::Result<(), String> {
                     })?;
                 }
             }
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
+            let file = rotatingFile::open(&path, rotationBytes(), rotationArchives())
                 .map_err(|error| format!("打开日志文件失败 {}: {error}", path.display()))?;
             logDestination::file(Mutex::new(file))
         }
     };
-    log::set_boxed_logger(Box::new(hierarchicalLogger { level, destination }))
-        .map_err(|error| error.to_string())?;
+    log::set_boxed_logger(Box::new(hierarchicalLogger {
+        level,
+        destination,
+        sampleEvery,
+    }))
+    .map_err(|error| error.to_string())?;
     log::set_max_level(level);
     Ok(())
 }
@@ -217,23 +237,18 @@ impl Log for hierarchicalLogger {
     }
 
     fn log(&self, record: &Record) {
-        if !self.enabled(record.metadata()) {
+        if !self.enabled(record.metadata()) || !self.shouldSample(record.level()) {
             return;
         }
         let line = formatLogRecord(record);
         match &self.destination {
             logDestination::console => {
-                if record.level() == Level::Warn || record.level() == Level::Error {
-                    let mut writer = std::io::stderr().lock();
-                    let _ = writeLine(&mut writer, &line);
-                } else {
-                    let mut writer = std::io::stdout().lock();
-                    let _ = writeLine(&mut writer, &line);
-                }
+                let mut writer = std::io::stdout().lock();
+                let _ = writeLine(&mut writer, &line);
             }
             logDestination::file(file) => {
                 if let Ok(mut writer) = file.lock() {
-                    let _ = writeLine(&mut *writer, &line);
+                    let _ = writer.writeLine(&line);
                 }
             }
         }
@@ -243,14 +258,96 @@ impl Log for hierarchicalLogger {
         match &self.destination {
             logDestination::console => {
                 let _ = std::io::stdout().flush();
-                let _ = std::io::stderr().flush();
             }
             logDestination::file(file) => {
                 if let Ok(mut writer) = file.lock() {
-                    let _ = writer.flush();
+                    writer.flush();
                 }
             }
         }
+    }
+}
+
+impl hierarchicalLogger {
+    fn shouldSample(&self, level: Level) -> bool {
+        if self.sampleEvery <= 1 || (level as usize) < (Level::Debug as usize) {
+            return true;
+        }
+        logRecordSequence
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(self.sampleEvery)
+    }
+}
+
+impl rotatingFile {
+    fn open(path: &Path, maxBytes: u64, maxArchives: usize) -> std::io::Result<Self> {
+        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let size = file.metadata()?.len();
+        Ok(Self {
+            path: path.to_path_buf(),
+            file: Some(file),
+            size,
+            maxBytes,
+            maxArchives,
+        })
+    }
+
+    fn writeLine(&mut self, line: &str) -> std::io::Result<()> {
+        let bytes = format!("{line}\n");
+        let count = bytes.len() as u64;
+        if self.size + count > self.maxBytes {
+            self.rotate();
+        }
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("日志文件未打开"))?;
+        file.write_all(bytes.as_bytes())?;
+        file.flush()?;
+        self.size += count;
+        Ok(())
+    }
+
+    fn flush(&mut self) {
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.flush();
+        }
+    }
+
+    fn rotate(&mut self) {
+        if self.maxArchives == 0 {
+            return;
+        }
+        let _ = self.file.take();
+        let _ = std::fs::remove_file(self.archivePath(self.maxArchives));
+        for index in (1..self.maxArchives).rev() {
+            let from = self.archivePath(index);
+            if from.exists() {
+                let _ = std::fs::rename(from, self.archivePath(index + 1));
+            }
+        }
+        if self.path.exists() {
+            let _ = std::fs::rename(&self.path, self.archivePath(1));
+        }
+        if let Err(error) = self.reopen() {
+            eprintln!("[logging] 日志轮转后重新打开失败: {error}");
+        }
+    }
+
+    fn reopen(&mut self) -> std::io::Result<()> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        self.size = file.metadata()?.len();
+        self.file = Some(file);
+        Ok(())
+    }
+
+    fn archivePath(&self, index: usize) -> PathBuf {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{index}"));
+        self.path.with_file_name(name)
     }
 }
 
@@ -258,6 +355,22 @@ fn writeLine(writer: &mut dyn Write, line: &str) -> std::io::Result<()> {
     writer.write_all(line.as_bytes())?;
     writer.write_all(b"\n")?;
     writer.flush()
+}
+
+fn rotationBytes() -> u64 {
+    10 * 1024 * 1024
+}
+
+fn rotationArchives() -> usize {
+    5
+}
+
+fn messageLimit() -> usize {
+    1000
+}
+
+fn fieldValueLimit() -> usize {
+    512
 }
 
 fn resolveOutput() -> std::result::Result<logOutput, String> {
@@ -348,16 +461,24 @@ fn levelFromEnv() -> LevelFilter {
     }
 }
 
+fn sampleEveryFromEnv() -> u64 {
+    std::env::var("LSLA_LOG_SAMPLE")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 1)
+        .unwrap_or(1)
+}
+
 fn nextTraceId() -> String {
     format!(
         "t{}-{}",
         std::process::id(),
-        NEXT_TRACE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        nextTraceSequence.fetch_add(1, Ordering::Relaxed)
     )
 }
 
 fn nextSpanId() -> u64 {
-    NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed)
+    nextSpanIdSequence.fetch_add(1, Ordering::Relaxed)
 }
 
 fn appendFields(message: &str, fields: &str) -> String {
@@ -389,25 +510,53 @@ pub fn withUseCase<t>(useCase: &str, fields: &str, body: impl FnOnce() -> result
     };
     let _guard = enterContext(context);
     emitMessage(Level::Info, appendFields("开始", fields));
-    let outcome = body();
-    let durationMs = startedAt.elapsed().as_millis();
-    match &outcome {
-        Ok(_) => emitMessage(
-            Level::Info,
-            appendFields(&format!("成功 durationMs={durationMs}"), fields),
-        ),
-        Err(error) => {
+    match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+        Ok(outcome) => {
+            let durationMs = startedAt.elapsed().as_millis();
+            match &outcome {
+                Ok(_) => emitMessage(
+                    Level::Info,
+                    appendFields(&format!("成功 durationMs={durationMs}"), fields),
+                ),
+                Err(error) => {
+                    let failedSpan = traceState.failedSpanPath().unwrap_or(rootPath);
+                    emitMessage(
+                        Level::Error,
+                        appendFields(
+                            &format!(
+                                "失败 error={error} failedSpan={failedSpan} durationMs={durationMs}"
+                            ),
+                            fields,
+                        ),
+                    );
+                }
+            }
+            outcome
+        }
+        Err(payload) => {
+            let durationMs = startedAt.elapsed().as_millis();
             let failedSpan = traceState.failedSpanPath().unwrap_or(rootPath);
+            let panicMessage: String = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|message| (*message).to_string())
+                })
+                .unwrap_or_else(|| "unknown panic".to_string());
             emitMessage(
                 Level::Error,
                 appendFields(
-                    &format!("失败 error={error} failedSpan={failedSpan} durationMs={durationMs}"),
+                    &format!(
+                        "失败 error=panic: {panicMessage} failedSpan={failedSpan} durationMs={durationMs}"
+                    ),
                     fields,
                 ),
             );
+            std::panic::resume_unwind(payload);
         }
     }
-    outcome
 }
 
 /* 职责实现：在当前用例 trace 内开启一个业务流程子 span。 */
@@ -482,23 +631,176 @@ fn emitMessage(level: Level, message: String) {
     );
 }
 
-fn sanitizeMessage(message: &str) -> String {
-    message.replace('\r', "\\r").replace('\n', "\\n")
+/* 组件释意：消息中解析出的结构化字段。 */
+struct logField {
+    key: String,
+    value: logFieldValue,
+    keyStart: usize,
+    truncated: bool,
+}
+
+/* 组件释意：字段值的 JSON 表现。 */
+enum logFieldValue {
+    number(i64),
+    boolean(bool),
+    text(String),
+}
+
+impl logFieldValue {
+    fn toJson(&self) -> String {
+        match self {
+            logFieldValue::number(value) => value.to_string(),
+            logFieldValue::boolean(value) => value.to_string(),
+            logFieldValue::text(value) => jsonString(value),
+        }
+    }
+}
+
+fn isFieldKeyChar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+}
+
+fn nextFieldKeyStart(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut index = from;
+    while index < bytes.len() {
+        let boundary = index == 0 || bytes[index - 1] == b' ' || bytes[index - 1] == b',';
+        if boundary && bytes[index].is_ascii_alphabetic() {
+            let mut end = index;
+            while end < bytes.len() && isFieldKeyChar(bytes[end]) {
+                end += 1;
+            }
+            if end > index && end < bytes.len() && bytes[end] == b'=' {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn truncateChars(value: &str, limit: usize) -> (String, bool) {
+    let truncated = value.chars().count() > limit;
+    let kept: String = value.chars().take(limit).collect();
+    if truncated {
+        (format!("{kept}..."), true)
+    } else {
+        (kept, false)
+    }
+}
+
+fn isSensitiveKey(key: &str) -> bool {
+    let lowered = key.to_ascii_lowercase();
+    [
+        "password",
+        "token",
+        "secret",
+        "credential",
+        "authorization",
+        "cookie",
+        "apikey",
+        "session",
+    ]
+    .iter()
+    .any(|part| lowered.contains(part))
+}
+
+fn fieldValueOf(key: &str, raw: &str) -> (logFieldValue, bool) {
+    if isSensitiveKey(key) {
+        return (logFieldValue::text("***".to_string()), false);
+    }
+    if let Ok(number) = raw.parse::<i64>() {
+        return (logFieldValue::number(number), false);
+    }
+    if raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("false") {
+        return (
+            logFieldValue::boolean(raw.eq_ignore_ascii_case("true")),
+            false,
+        );
+    }
+    let (value, truncated) = truncateChars(raw, fieldValueLimit());
+    (logFieldValue::text(value), truncated)
+}
+
+fn parseLogFields(message: &str) -> Vec<logField> {
+    let bytes = message.as_bytes();
+    let mut fields = Vec::new();
+    let mut cursor = 0;
+    while let Some(start) = nextFieldKeyStart(bytes, cursor) {
+        let mut keyEnd = start;
+        while keyEnd < bytes.len() && isFieldKeyChar(bytes[keyEnd]) {
+            keyEnd += 1;
+        }
+        let valueStart = keyEnd + 1;
+        let valueEnd = nextFieldKeyStart(bytes, valueStart).unwrap_or(bytes.len());
+        let raw = message[valueStart..valueEnd]
+            .trim_end_matches([' ', ','])
+            .trim();
+        let key = message[start..keyEnd].to_string();
+        let (value, truncated) = fieldValueOf(&key, raw);
+        fields.push(logField {
+            key,
+            value,
+            keyStart: start,
+            truncated,
+        });
+        cursor = valueEnd;
+    }
+    fields
+}
+
+fn jsonString(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if (character as u32) < 0x20 => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output.push('"');
+    output
+}
+
+fn eventOf(message: &str, depth: usize) -> &'static str {
+    if message.starts_with("开始") {
+        if depth == 0 {
+            "useCase.start"
+        } else {
+            "flow.start"
+        }
+    } else if message.starts_with("成功") {
+        "useCase.success"
+    } else if message.starts_with("失败") {
+        if depth == 0 {
+            "useCase.failure"
+        } else {
+            "flow.failure"
+        }
+    } else if message.starts_with("完成") {
+        "flow.complete"
+    } else {
+        "log"
+    }
 }
 
 fn formatLogRecord(record: &Record) -> String {
-    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let threadName = std::thread::current()
         .name()
         .unwrap_or("unnamed")
         .to_string();
-    let message = record.args().to_string();
-    let view = currentSpanView();
     formatLogLine(
         &timestamp,
         record.level(),
-        &message,
-        view.as_ref(),
+        &record.args().to_string(),
+        currentSpanView().as_ref(),
         &threadName,
     )
 }
@@ -510,23 +812,79 @@ fn formatLogLine(
     view: Option<&logSpanView>,
     threadName: &str,
 ) -> String {
-    let message = sanitizeMessage(message);
-    match view {
-        Some(current) => {
-            let indent = "  ".repeat(current.depth);
-            format!(
-                "{timestamp} [{level}] [traceId={} spanId={} parentSpanId={} depth={} thread={threadName}] {indent}{} | {message}",
-                current.traceId,
-                current.spanId,
-                current.parentSpanId,
-                current.depth,
-                current.path
-            )
-        }
-        None => format!(
-            "{timestamp} [{level}] [traceId=- spanId=0 parentSpanId=0 depth=0 thread={threadName}] system | {message}"
-        ),
+    let fields = parseLogFields(message);
+    let firstFieldStart = fields.iter().map(|field| field.keyStart).min();
+    let rawMessage = firstFieldStart
+        .map(|start| &message[..start])
+        .unwrap_or(message);
+    let (messageText, messageTruncated) = truncateChars(rawMessage.trim(), messageLimit());
+    let mut truncated = messageTruncated;
+
+    let durationJson = fields
+        .iter()
+        .find(|field| field.key == "durationMs")
+        .and_then(|field| match &field.value {
+            logFieldValue::number(value) => Some(value.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "null".to_string());
+    let mut fieldParts = Vec::new();
+    for field in fields.iter().filter(|field| field.key != "durationMs") {
+        truncated |= field.truncated;
+        fieldParts.push(format!(
+            "{}:{}",
+            jsonString(&field.key),
+            field.value.toJson()
+        ));
     }
+    let fieldsJson = if fieldParts.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{{}}}", fieldParts.join(","))
+    };
+
+    let (traceId, spanId, parentSpanId, depth, useCase, flowPath) = match view {
+        Some(current) => (
+            current.traceId.clone(),
+            current.spanId,
+            current.parentSpanId,
+            current.depth,
+            current
+                .path
+                .split(" > ")
+                .next()
+                .unwrap_or(&current.path)
+                .to_string(),
+            current.path.clone(),
+        ),
+        None => (
+            "-".to_string(),
+            0,
+            0,
+            0,
+            "system".to_string(),
+            "system".to_string(),
+        ),
+    };
+    let event = eventOf(&messageText, depth);
+
+    format!(
+        "{{\"ts\":{},\"level\":{},\"thread\":{},\"traceId\":{},\"spanId\":{},\"parentSpanId\":{},\"depth\":{},\"useCase\":{},\"flowPath\":{},\"event\":{},\"message\":{},\"durationMs\":{},\"fields\":{},\"truncated\":{}}}",
+        jsonString(timestamp),
+        jsonString(level.as_str()),
+        jsonString(threadName),
+        jsonString(&traceId),
+        spanId,
+        parentSpanId,
+        depth,
+        jsonString(&useCase),
+        jsonString(&flowPath),
+        jsonString(event),
+        jsonString(&messageText),
+        durationJson,
+        fieldsJson,
+        truncated,
+    )
 }
 
 fn currentSpanView() -> Option<logSpanView> {
@@ -549,6 +907,63 @@ mod loggingTest {
     use super::*;
     use std::fs;
 
+    fn jsonText(line: &str, key: &str) -> String {
+        let prefix = format!("\"{key}\":");
+        let start = line
+            .find(&prefix)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            + prefix.len();
+        let rest = &line[start..];
+        if !rest.starts_with('"') {
+            return rest
+                .split([',', '}'])
+                .next()
+                .unwrap_or_default()
+                .to_string();
+        }
+        let mut output = String::new();
+        let mut chars = rest[1..].chars();
+        while let Some(character) = chars.next() {
+            if character == '"' {
+                break;
+            }
+            if character == '\\' {
+                if let Some(escaped) = chars.next() {
+                    output.push(match escaped {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        other => other,
+                    });
+                }
+            } else {
+                output.push(character);
+            }
+        }
+        output
+    }
+
+    fn normalizeLogLine(line: &str) -> String {
+        let level = jsonText(line, "level");
+        let depth = jsonText(line, "depth");
+        let flowPath = jsonText(line, "flowPath");
+        let message = jsonText(line, "message");
+        let duration = jsonText(line, "durationMs");
+        let fields = line
+            .split_once("\"fields\":")
+            .map(|(_, rest)| match rest.find('}') {
+                Some(end) => rest[..=end].to_string(),
+                None => rest.to_string(),
+            })
+            .unwrap_or_else(|| "{}".to_string());
+        let normalizedDuration = if duration == "null" {
+            "-".to_string()
+        } else {
+            "*".to_string()
+        };
+        format!("[{level}] <depth={depth}> {flowPath} | {message} durationMs={normalizedDuration} {fields}")
+    }
+
     #[test]
     fn formatterRendersHierarchy() {
         let parent = logSpanView {
@@ -559,46 +974,64 @@ mod loggingTest {
             path: "backUpRepo > transaction".to_string(),
         };
         let line = formatLogLine(
-            "2026-01-01 00:00:00.000",
+            "2026-01-01T00:00:00.000Z",
             Level::Info,
-            "完成 durationMs=1",
+            "完成 durationMs=1 repoId=7",
             Some(&parent),
             "main",
         );
         assert_eq!(
             line,
-            "2026-01-01 00:00:00.000 [INFO] [traceId=t1-1 spanId=2 parentSpanId=1 depth=1 thread=main]   backUpRepo > transaction | 完成 durationMs=1"
+            "{\"ts\":\"2026-01-01T00:00:00.000Z\",\"level\":\"INFO\",\"thread\":\"main\",\"traceId\":\"t1-1\",\"spanId\":2,\"parentSpanId\":1,\"depth\":1,\"useCase\":\"backUpRepo\",\"flowPath\":\"backUpRepo > transaction\",\"event\":\"flow.complete\",\"message\":\"完成\",\"durationMs\":1,\"fields\":{\"repoId\":7},\"truncated\":false}"
         );
-        let systemLine =
-            formatLogLine("2026-01-01 00:00:00.000", Level::Warn, "a\nb", None, "main");
-        assert_eq!(
-            systemLine,
-            "2026-01-01 00:00:00.000 [WARN] [traceId=- spanId=0 parentSpanId=0 depth=0 thread=main] system | a\\nb"
+        let systemLine = formatLogLine(
+            "2026-01-01T00:00:00.000Z",
+            Level::Warn,
+            "a\nb",
+            None,
+            "main",
         );
+        assert!(systemLine.contains("\"useCase\":\"system\""));
+        assert!(systemLine.contains("\"message\":\"a\\nb\""));
+        assert!(systemLine.contains("\"durationMs\":null"));
     }
 
-    fn normalizeLogLine(line: &str) -> String {
-        let (_, afterTimestamp) = line.split_once(" [").expect("timestamp separator");
-        let (levelPart, afterLevel) = afterTimestamp.split_once("] ").expect("level separator");
-        let (contextPart, payload) = afterLevel.split_once("] ").expect("context separator");
-        let depthPart = contextPart
-            .split_whitespace()
-            .find(|part| part.starts_with("depth="))
-            .expect("depth field");
-        let (pathAndIndent, message) = payload.split_once(" | ").expect("message separator");
-        let mut normalizedMessage = String::new();
-        let mut rest = message;
-        while let Some(index) = rest.find("durationMs=") {
-            normalizedMessage.push_str(&rest[..index + "durationMs=".len()]);
-            normalizedMessage.push('*');
-            rest = &rest[index + "durationMs=".len()..];
-            let end = rest
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(rest.len());
-            rest = &rest[end..];
+    #[test]
+    fn fieldsAreMaskedAndTruncated() {
+        let longNote = "x".repeat(fieldValueLimit() + 40);
+        let line = formatLogLine(
+            "2026-01-01T00:00:00.000Z",
+            Level::Info,
+            &format!("note={longNote} authToken=secret-value"),
+            None,
+            "main",
+        );
+        assert!(line.contains("\"authToken\":\"***\""));
+        assert!(!line.contains("secret-value"));
+        assert!(line.contains("\"truncated\":true"));
+        assert!(!line.contains(&longNote));
+    }
+
+    #[test]
+    fn fileRotationKeepsBoundedArchives() {
+        let dir = std::env::temp_dir().join(format!("lslaNoe-log-rotation-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create rotation dir");
+        let path = dir.join("test.log");
+        let mut writer = rotatingFile::open(&path, 40, 2).expect("open rotating file");
+        for _ in 0..8 {
+            writer.writeLine("abcdefghij").expect("write line");
         }
-        normalizedMessage.push_str(rest);
-        format!("[{levelPart}] <{depthPart}> {pathAndIndent} | {normalizedMessage}")
+        assert!(path.exists());
+        assert!(dir.join("test.log.1").exists());
+        assert!(!dir.join("test.log.3").exists());
+        for _ in 0..8 {
+            writer.writeLine("abcdefghij").expect("write line");
+        }
+        assert!(dir.join("test.log.1").exists());
+        assert!(dir.join("test.log.2").exists());
+        assert!(!dir.join("test.log.3").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -635,17 +1068,24 @@ mod loggingTest {
             handle.join().expect("join worker")
         });
         assert!(threadOutcome.is_ok());
+        let panicOutcome = std::panic::catch_unwind(|| {
+            withUseCase("panicUseCase", "", || -> result<()> {
+                panic!("boom panic");
+            })
+        });
+        assert!(panicOutcome.is_err());
 
         let content = fs::read_to_string(&logFile).expect("read log file");
         let ourLines: Vec<&str> = content
             .lines()
             .filter(|line| {
-                line.contains("demoUseCase")
-                    || line.contains("failedUseCase")
-                    || line.contains("threadUseCase")
+                line.contains("\"flowPath\":\"demoUseCase")
+                    || line.contains("\"flowPath\":\"failedUseCase")
+                    || line.contains("\"flowPath\":\"threadUseCase")
+                    || line.contains("\"flowPath\":\"panicUseCase")
             })
             .collect();
-        let lines: Vec<String> = ourLines.iter().copied().map(normalizeLogLine).collect();
+        let lines: Vec<String> = ourLines.iter().map(|line| normalizeLogLine(line)).collect();
         let successLines: Vec<String> = lines
             .iter()
             .filter(|line| line.contains("demoUseCase"))
@@ -654,14 +1094,11 @@ mod loggingTest {
         assert_eq!(
             successLines,
             vec![
-                "[INFO] <depth=0> demoUseCase | 开始 repoId=7".to_string(),
-                "[INFO] <depth=2>     demoUseCase > transaction > loadRepo | 完成 durationMs=* repoId=7"
-                    .to_string(),
-                "[INFO] <depth=2>     demoUseCase > transaction > saveRepo | 完成 durationMs=* repoId=7"
-                    .to_string(),
-                "[INFO] <depth=1>   demoUseCase > transaction | 完成 durationMs=* repoId=7"
-                    .to_string(),
-                "[INFO] <depth=0> demoUseCase | 成功 durationMs=* repoId=7".to_string(),
+                "[INFO] <depth=0> demoUseCase | 开始 durationMs=- {\"repoId\":7}".to_string(),
+                "[INFO] <depth=2> demoUseCase > transaction > loadRepo | 完成 durationMs=* {\"repoId\":7}".to_string(),
+                "[INFO] <depth=2> demoUseCase > transaction > saveRepo | 完成 durationMs=* {\"repoId\":7}".to_string(),
+                "[INFO] <depth=1> demoUseCase > transaction | 完成 durationMs=* {\"repoId\":7}".to_string(),
+                "[INFO] <depth=0> demoUseCase | 成功 durationMs=* {\"repoId\":7}".to_string(),
             ]
         );
         let failedLines: Vec<String> = lines
@@ -672,9 +1109,9 @@ mod loggingTest {
         assert_eq!(
             failedLines,
             vec![
-                "[INFO] <depth=0> failedUseCase | 开始 repoId=9".to_string(),
-                "[INFO] <depth=2>     failedUseCase > transaction > firstStep | 完成 durationMs=* repoId=9".to_string(),
-                "[ERROR] <depth=0> failedUseCase | 失败 error=boom failedSpan=failedUseCase > transaction > failingStep durationMs=* repoId=9".to_string(),
+                "[INFO] <depth=0> failedUseCase | 开始 durationMs=- {\"repoId\":9}".to_string(),
+                "[INFO] <depth=2> failedUseCase > transaction > firstStep | 完成 durationMs=* {\"repoId\":9}".to_string(),
+                "[ERROR] <depth=0> failedUseCase | 失败 durationMs=* {\"error\":\"boom\",\"failedSpan\":\"failedUseCase > transaction > failingStep\",\"repoId\":9}".to_string(),
             ]
         );
         let threadLines: Vec<String> = lines
@@ -685,37 +1122,42 @@ mod loggingTest {
         assert_eq!(
             threadLines,
             vec![
-                "[INFO] <depth=0> threadUseCase | 开始".to_string(),
-                "[INFO] <depth=1>   threadUseCase > workerStep | 完成 durationMs=*".to_string(),
-                "[INFO] <depth=0> threadUseCase | 成功 durationMs=*".to_string(),
+                "[INFO] <depth=0> threadUseCase | 开始 durationMs=- {}".to_string(),
+                "[INFO] <depth=1> threadUseCase > workerStep | 完成 durationMs=* {}".to_string(),
+                "[INFO] <depth=0> threadUseCase | 成功 durationMs=* {}".to_string(),
             ]
         );
+        let panicLines: Vec<String> = lines
+            .iter()
+            .filter(|line| line.contains("panicUseCase"))
+            .cloned()
+            .collect();
+        assert_eq!(panicLines.len(), 2);
+        assert!(panicLines[1].starts_with("[ERROR]"));
+        assert!(panicLines[1].contains("panic: boom panic"));
+
         let rawThreadLines: Vec<&str> = ourLines
             .iter()
             .copied()
-            .filter(|line| line.contains("threadUseCase"))
+            .filter(|line| line.contains("\"flowPath\":\"threadUseCase"))
             .collect();
-        let rootTrace = rawThreadLines[0]
-            .split("[traceId=")
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
-            .expect("root trace id");
+        let rootTrace = jsonText(rawThreadLines[0], "traceId");
         let workerLine = rawThreadLines
             .iter()
             .find(|line| line.contains("workerStep"))
             .expect("worker line");
-        assert!(workerLine.contains(&format!("traceId={rootTrace} ")));
-        assert!(workerLine.contains("thread=worker]"));
+        assert_eq!(jsonText(workerLine, "traceId"), rootTrace);
+        assert_eq!(jsonText(workerLine, "thread"), "worker");
         assert_eq!(
             rawThreadLines
                 .iter()
-                .filter(|line| line.contains("[ERROR]"))
+                .filter(|line| jsonText(line, "level") == "ERROR")
                 .count(),
             0
         );
         let failedErrorCount = ourLines
             .iter()
-            .filter(|line| line.contains("failedUseCase") && line.contains("[ERROR]"))
+            .filter(|line| line.contains("failedUseCase") && jsonText(line, "level") == "ERROR")
             .count();
         assert_eq!(failedErrorCount, 1);
     }

@@ -10,7 +10,7 @@
   - `Infru/system/appPaths.rs` 统一解析运行时可写路径；软件本体（可执行文件、源码/安装目录）只读，不承载数据库、日志或临时文件。
   - 普通用户默认遵循 XDG：数据 `$XDG_DATA_HOME/lslaNoe`（默认 `~/.local/share/lslaNoe`，数据库文件 `lslaNoe.db` 及其 WAL/SHM 同目录）；配置 `$XDG_CONFIG_HOME/lslaNoe/config.toml`（默认 `~/.config/lslaNoe`）；状态与日志 `$XDG_STATE_HOME/lslaNoe`（日志 `logs/lslaNoe.log`）；缓存与临时 chunk `$XDG_CACHE_HOME/lslaNoe/temp`（默认 `~/.cache/lslaNoe/temp`）。
   - 系统模式（`LSLA_PROFILE=system`）遵循 FHS：数据 `/var/lib/lslaNoe/lslaNoe.db`、配置 `/etc/lslaNoe/config.toml`、日志 `/var/log/lslaNoe/lslaNoe.log`、临时 chunk `/var/cache/lslaNoe/temp`、运行时 `/run/lslaNoe`。
-  - 显式覆盖优先：`LSLA_DATA_DIR`、`LSLA_CONFIG_DIR`、`LSLA_STATE_DIR`、`LSLA_CACHE_DIR`、`LSLA_LOG_DIR`（均为应用级目录，必须绝对路径）；`LSLA_LOG_MODE` / `LSLA_LOG_FILE` / `LSLA_LOG_LEVEL` 保留；按 XDG 规范，相对路径的 XDG 变量被忽略并回退默认值。
+  - 显式覆盖优先：`LSLA_DATA_DIR`、`LSLA_CONFIG_DIR`、`LSLA_STATE_DIR`、`LSLA_CACHE_DIR`、`LSLA_LOG_DIR`（均为应用级目录，必须绝对路径）；`LSLA_LOG_MODE` / `LSLA_LOG_FILE` / `LSLA_LOG_LEVEL` / `LSLA_LOG_SAMPLE` 保留；按 XDG 规范，相对路径的 XDG 变量被忽略并回退默认值。
   - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 注入 `paths.tempChunkRoot` 构造服务。
 - **Mapper（commandMapper / queryMapper）**：
   - `domain/mapper` 为接口定义：只声明领域业务层需要的持久化操作，不包含具体数据库实现；
@@ -53,13 +53,13 @@
   - `removeVersion` 删除版本元数据与表1，并在同一事务中自动清理因此变成无头的 chunk 与表2 身份行；仍被其他版本引用的 chunk 不行删。
   - `removeRepo` 在同一个事务内分两步：`mapper.removeRepo` 删除库内数据与引用，`chunkManager.removeRepoChunks` 删除该仓库全部 chunk 内容。
 - **日志系统（层级作用域日志）**：`Infru/system/logging.rs` 提供幂等初始化的全局层级日志器，入口在应用启动、`commandService` 装配与 `queryService` 装配时自动调用。
-  - 生产环境（console 模式）：`TRACE`~`INFO` 输出到 stdout，`WARN`~`ERROR` 输出到 stderr，由 systemd 的 journald 统一收集。
-  - 文件模式遵循 XDG / FHS：普通用户默认 `$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log`，系统模式 `/var/log/lslaNoe/lslaNoe.log`。
+  - 生产环境（console 模式）：所有级别以 JSON Lines 单流输出到 stdout，由 systemd 的 journald 统一收集；不再按级别拆分 stdout/stderr，以避免同一 trace 的顺序被两个流打乱。
+  - 文件模式遵循 XDG / FHS：普通用户默认 `$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log`，系统模式 `/var/log/lslaNoe/lslaNoe.log`；固定 10 MB 轮转并保留 5 份（`.1` ~ `.5`），无需额外配置。
   - 测试环境（自动识别测试可执行文件或设置 `LSLA_LOG_TEST`）：输出到系统临时目录下按进程隔离的目录，不写项目根目录。
-  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）。
-  - 单行格式：`{时间} [{级别}] [traceId=... spanId=... parentSpanId=... depth=... thread=...] {缩进}{用例/流程路径} | {消息}`；用 depth 缩进表达层级，同时保留 traceId/spanId 供并发日志还原树。
+  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）、`LSLA_LOG_SAMPLE`（仅 debug/trace 的采样分母，默认 `1` 表示全量）。
+  - 单行 JSON 结构：固定字段 `ts`（RFC3339 UTC）、`level`、`thread`、`traceId`、`spanId`、`parentSpanId`、`depth`、`useCase`、`flowPath`、`event`、`message`、`durationMs`、`fields`、`truncated`；`flowPath` 用 `用例 > 流程` 表达层级，`fields` 为结构化键值，敏感字段掩码、超长字段与消息截断。
   - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
-  - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
+  - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；panic 由根出口补记 ERROR 后继续展开；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
   - 范围：`autoBackup` 相关模块不在本轮日志接入范围内。
 - **测试支撑（全部使用 SQLite）**：`testSupport.rs` 通过 `sqliteStore::open` 为每个测试创建独立临时数据库与独立临时 chunk 根目录，`newSqlitePair` 让 `sqliteMapper` 与 `sqliteChunkManager` 共享同一个 `Arc<sqliteStore>`，因此回滚会同时恢复表1/表2、版本/repo 元数据与 SQLite 中的 chunk 内容；测试数据库通过 `sqlite_sequence` 将版本自增起点置于进程内唯一区间，避免并行测试版本号冲突；所有测试统一装配真实 `repoLockManager`（`noLock` 已移除）；回归用例覆盖备份失败以及 `removeVersion` 清理失败后表1、表2、chunk 与版本元数据的完整复原。`Infru/system/appPathsTest.rs` 覆盖 XDG 默认/自定义、FHS 系统模式、显式覆盖与非法路径；`sqlitePersistenceTest.rs` 额外验证 appPaths 装配下数据库位于数据目录、临时 chunk 位于缓存目录且不落项目目录。
 - **压力与并发模拟测试**：`stressSupport.rs` 使用真实 SQLite 持久化实现封装出线程安全 `stressMapper` / `stressChunkManager`，并提供单写事务门、调用暂停与事件观测点；`stressCommandServiceTest.rs` 以多线程共享真实门锁与 SQLite 存储，覆盖同仓多备份并行、同仓多删版本并行、备份阻塞删版本/删仓库、还原阻断同库任意删版本/删仓库但允许备份、备份/清理失败回滚并释放锁、panic 守卫自动释放锁、多轮备份-删版本循环收敛以及全场景混合压力一致性。
@@ -119,7 +119,7 @@ cargo fmt
 
 依赖：`sha2`（chunk 内容哈希）、`chrono`（时刻与本地时间格式化）、`libc`（POSIX 权限 / 属主属组查询）、`filetime`（还原文件与目录的修改时间）、`log`（统一日志接口，层级输出由 `Infru/system/logging.rs` 实现）、`rusqlite`（bundled SQLite，元数据与 chunk 内容持久化）。
 
-日志说明：`cargo test` 默认写入系统临时目录下按进程隔离的日志目录（不写项目根目录）；生产运行默认输出 stdout/stderr 交给 journald，文件模式遵循 XDG / FHS（`$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log` 或 `/var/log/lslaNoe/lslaNoe.log`）。可用 `LSLA_LOG_MODE`、`LSLA_LOG_DIR`（必须绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL` 调整，测试强制文件模式可设 `LSLA_LOG_TEST=1`。
+日志说明：`cargo test` 默认写入系统临时目录下按进程隔离的日志目录（不写项目根目录）；生产运行默认以 JSON Lines 单流输出 stdout 交给 journald，文件模式遵循 XDG / FHS（`$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log` 或 `/var/log/lslaNoe/lslaNoe.log`），固定 10 MB 轮转保留 5 份。可用 `LSLA_LOG_MODE`、`LSLA_LOG_DIR`（必须绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`、`LSLA_LOG_SAMPLE` 调整，测试强制文件模式可设 `LSLA_LOG_TEST=1`。
 
 ## Ubuntu 安装包
 
