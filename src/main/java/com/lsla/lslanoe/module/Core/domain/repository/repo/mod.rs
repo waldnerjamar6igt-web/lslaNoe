@@ -1,7 +1,7 @@
 // 包释意 :
 //    **Repo 及其附属类型** .
 //    一 , **Repo** —— 一个被备份的目标在内存中的投影 ( 身份 / 目标 / 名下版本 id / pathStatus ) ;
-//    二 , **RepoFactory** —— 装配门 : 造 Repo 的唯一入口 ( 构造器包级私有 ) ;
+//    二 , **repoFactory** —— 装配门 : 造 Repo 的唯一入口 ( 构造器包级私有 ) ;
 //    三 , **PathStatus / PathStatusChange** —— 路径可达状态与它的变化方向 ;
 //    四 , **BackupPathUnreachableException** —— 目标不可达时的运行时异常 .
 //
@@ -11,7 +11,7 @@
 //    若为此把构造器改成 public , "实例只由 mapper 产出"就只剩一句注释 .
 //    故把装配动作留在 Repo 自己的包里 : 门跟着对象走 , 构造器继续藏着 .
 //    原话 : "repo和version都必须通过mapper组件来实例化" ——
-//    RepoFactory 就是 mapper 组件里负责装配的那一部分 .
+//    repoFactory 就是 mapper 组件里负责装配的那一部分 .
 
 #[path = "backupPathUnreachableException.rs"]
 mod backupPathUnreachableExceptionModule;
@@ -27,5 +27,4 @@ mod repoModule;
 pub use repoModule::repo;
 pub use repoModule::repoType;
 #[path = "repoFactory.rs"]
-mod repoFactoryModule;
-pub use repoFactoryModule::repoFactory;
+pub mod repoFactory;

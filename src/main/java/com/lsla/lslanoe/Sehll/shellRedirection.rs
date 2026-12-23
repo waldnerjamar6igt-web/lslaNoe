@@ -44,100 +44,92 @@ pub struct redirectedOutput {
     pub writeErrors: Vec<String>,
 }
 
-/* 重定向准备与输出路由。
+/* 重定向准备与输出路由：模块级自由函数 prepare / route。
 所有文件系统访问都由执行器在统一安全策略放行后调用本模块完成。 */
-pub struct shellRedirectionEngine;
 
-impl shellRedirectionEngine {
-    /* 按从左到右顺序应用重定向语义；预创建/截断输出文件并读取输入文件。 */
-    pub fn prepare(
-        cwd: &Path,
-        initialStdin: Vec<u8>,
-        redirections: &[resolvedRedirection],
-    ) -> Result<preparedRedirections, String> {
-        let mut stdin = initialStdin;
-        let mut stdoutDestination = outputDestination::captureStdout;
-        let mut stderrDestination = outputDestination::captureStderr;
+/* 按从左到右顺序应用重定向语义；预创建/截断输出文件并读取输入文件。 */
+pub fn prepare(
+    cwd: &Path,
+    initialStdin: Vec<u8>,
+    redirections: &[resolvedRedirection],
+) -> Result<preparedRedirections, String> {
+    let mut stdin = initialStdin;
+    let mut stdoutDestination = outputDestination::captureStdout;
+    let mut stderrDestination = outputDestination::captureStderr;
 
-        for redirection in redirections {
-            match redirection.kind {
-                resolvedRedirectionKind::read => {
-                    let path = resolvePath(cwd, &redirection.target);
-                    let bytes = fs::read(&path).map_err(|err| {
-                        format!("读取重定向输入失败 {} : {}", path.display(), err)
-                    })?;
-                    stdin = bytes;
-                }
-                resolvedRedirectionKind::write => {
-                    let path = resolvePath(cwd, &redirection.target);
-                    OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .open(&path)
-                        .map_err(|err| {
-                            format!("打开重定向输出失败 {} : {}", path.display(), err)
-                        })?;
-                    assignDestination(
-                        &mut stdoutDestination,
-                        &mut stderrDestination,
-                        redirection.fd,
-                        outputDestination::file(path),
-                    )?;
-                }
-                resolvedRedirectionKind::append => {
-                    let path = resolvePath(cwd, &redirection.target);
-                    OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                        .map_err(|err| {
-                            format!("打开追加重定向失败 {} : {}", path.display(), err)
-                        })?;
-                    assignDestination(
-                        &mut stdoutDestination,
-                        &mut stderrDestination,
-                        redirection.fd,
-                        outputDestination::file(path),
-                    )?;
-                }
-                resolvedRedirectionKind::duplicateOutput => {
-                    let destination = match redirection.target.as_str() {
-                        "1" => stdoutDestination.clone(),
-                        "2" => stderrDestination.clone(),
-                        "-" => outputDestination::discard,
-                        other => {
-                            return Err(format!("复制重定向目标非法 : {other}（仅支持 1、2、-）"));
-                        }
-                    };
-                    assignDestination(
-                        &mut stdoutDestination,
-                        &mut stderrDestination,
-                        redirection.fd,
-                        destination,
-                    )?;
-                }
+    for redirection in redirections {
+        match redirection.kind {
+            resolvedRedirectionKind::read => {
+                let path = resolvePath(cwd, &redirection.target);
+                let bytes = fs::read(&path)
+                    .map_err(|err| format!("读取重定向输入失败 {} : {}", path.display(), err))?;
+                stdin = bytes;
+            }
+            resolvedRedirectionKind::write => {
+                let path = resolvePath(cwd, &redirection.target);
+                OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&path)
+                    .map_err(|err| format!("打开重定向输出失败 {} : {}", path.display(), err))?;
+                assignDestination(
+                    &mut stdoutDestination,
+                    &mut stderrDestination,
+                    redirection.fd,
+                    outputDestination::file(path),
+                )?;
+            }
+            resolvedRedirectionKind::append => {
+                let path = resolvePath(cwd, &redirection.target);
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .map_err(|err| format!("打开追加重定向失败 {} : {}", path.display(), err))?;
+                assignDestination(
+                    &mut stdoutDestination,
+                    &mut stderrDestination,
+                    redirection.fd,
+                    outputDestination::file(path),
+                )?;
+            }
+            resolvedRedirectionKind::duplicateOutput => {
+                let destination = match redirection.target.as_str() {
+                    "1" => stdoutDestination.clone(),
+                    "2" => stderrDestination.clone(),
+                    "-" => outputDestination::discard,
+                    other => {
+                        return Err(format!("复制重定向目标非法 : {other}（仅支持 1、2、-）"));
+                    }
+                };
+                assignDestination(
+                    &mut stdoutDestination,
+                    &mut stderrDestination,
+                    redirection.fd,
+                    destination,
+                )?;
             }
         }
-
-        Ok(preparedRedirections {
-            stdin,
-            stdoutDestination,
-            stderrDestination,
-        })
     }
 
-    /* 把命令原始 stdout/stderr 字节路由到管道捕获、文件或丢弃。 */
-    pub fn route(
-        prepared: preparedRedirections,
-        rawStdout: Vec<u8>,
-        rawStderr: Vec<u8>,
-    ) -> redirectedOutput {
-        let mut result = redirectedOutput::default();
-        routeOne(&prepared.stdoutDestination, &rawStdout, &mut result);
-        routeOne(&prepared.stderrDestination, &rawStderr, &mut result);
-        result
-    }
+    Ok(preparedRedirections {
+        stdin,
+        stdoutDestination,
+        stderrDestination,
+    })
+}
+
+/* 把命令原始 stdout/stderr 字节路由到管道捕获、文件或丢弃。 */
+pub fn route(
+    prepared: preparedRedirections,
+    rawStdout: Vec<u8>,
+    rawStderr: Vec<u8>,
+) -> redirectedOutput {
+    let mut result = redirectedOutput::default();
+    routeOne(&prepared.stdoutDestination, &rawStdout, &mut result);
+    routeOne(&prepared.stderrDestination, &rawStderr, &mut result);
+    result
 }
 
 fn assignDestination(

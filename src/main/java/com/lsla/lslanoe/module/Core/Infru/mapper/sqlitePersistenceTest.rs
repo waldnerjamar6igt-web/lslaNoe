@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-use crate::module::Core::applicationService::commandService::commandService;
+use crate::module::Core::applicationService::commandService::{self, commandPorts};
 use crate::module::Core::applicationService::lock::repoLockManager;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
@@ -109,15 +109,15 @@ fn 应用路径装配把数据库与临时chunk隔离到XDG目录() {
     {
         let runtime = sqliteRuntime::open(&paths).unwrap();
         assert_eq!(runtime.store.path(), paths.dbPath.as_path());
-        let mut layer = commandService::new(
+        let mut layer = commandPorts::new(
             runtime.mapper.clone(),
             runtime.mapper.clone(),
             runtime.chunkManager.clone(),
             repoLockManager::new(),
             paths.tempChunkRoot.clone(),
         );
-        let repo = layer.generateRepo(&target).unwrap();
-        versionId = layer.backUpRepo(repo.getRepoId()).unwrap();
+        let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+        versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
     }
 
     assert!(paths.dbPath.is_file());

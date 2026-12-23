@@ -2,7 +2,7 @@
 //    **版本元信息的构件** .
 //    一个 Version 的"全貌"由两样东西构成 : 一棵 FolderStructure 与若干个 File ;
 //    二者合起来 , 使该 Version 具备还原的能力 .
-//    它们与产出它们的扫描器 , 以及它们各自的静态工具 , 都在本包 .
+//    它们与产出它们的扫描器 , 以及它们各自的自由函数 , 都在本包 .
 //    原话 : "folderStruction : data struction is a tree , every Node is a symbol of each folder ,
 //            node have the folder's meta data . tree's struction and order are the folder's struction and order" .
 //
@@ -14,13 +14,13 @@
 //            现阶段每个文件的内部身份直接取自身的 fileId .
 //        二 , **FolderStructure** —— 文件夹结构的内存投影 . 它是一棵树 ,
 //            每个节点各自持有自己的原文件属性 .
-//        三 , **TargetTreeScanner** —— 目标树的遍历与装配 .
-//            它是静态方法 : 扫描结果只依赖目标树与 versionId , 不依赖任何实例状态 .
+//        三 , **targetTreeScanner** —— 目标树的遍历与装配 .
+//            它是自由函数 : 扫描结果只依赖目标树与 versionId , 不依赖任何实例状态 .
 //        四 , **ChunkBoundaryDetector** —— 内容定义切分的边界检测契约 .
 //            本包只定契约 , 不规定使用哪一种滚动哈希算法 .
 //        五 , **VoteCounter** —— 投票过程中的计票 .
 //            它是单次投票的局部对象 , 由调用线程独占 , 不跨线程共享 .
-//        六 , **FileIdGenerator** —— 文件身份的生成 .
+//        六 , **fileIdGenerator** —— 文件身份的生成 .
 //            依"当前时刻 + 相对路径"编码 , 无须向数据库取号 .
 //
 //    **本包的边界** :
@@ -44,8 +44,7 @@ pub use chunkBoundaryDetectorModule::chunkBoundaryDetector;
 mod fileModule;
 pub use fileModule::file;
 #[path = "fileIdGenerator.rs"]
-mod fileIdGeneratorModule;
-pub use fileIdGeneratorModule::fileIdGenerator;
+pub mod fileIdGenerator;
 #[path = "folderStructure.rs"]
 mod folderStructureModule;
 pub use folderStructureModule::folderStructure;
@@ -53,9 +52,8 @@ pub use folderStructureModule::folderStructure;
 mod rollingHashBoundaryDetectorModule;
 pub use rollingHashBoundaryDetectorModule::rollingHashBoundaryDetector;
 #[path = "targetTreeScanner.rs"]
-mod targetTreeScannerModule;
-pub use targetTreeScannerModule::scanResult;
-pub use targetTreeScannerModule::targetTreeScanner;
+pub mod targetTreeScanner;
+pub use targetTreeScanner::scanResult;
 #[path = "voteCounter.rs"]
 mod voteCounterModule;
 pub(crate) use voteCounterModule::voteCounter;

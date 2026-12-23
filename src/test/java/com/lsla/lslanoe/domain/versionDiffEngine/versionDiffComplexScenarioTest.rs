@@ -133,12 +133,12 @@ use std::path::{Path, PathBuf};
 use lslaNoe::module::Core::applicationService::queryService::fileVO;
 use lslaNoe::module::Core::applicationService::queryService::folderNodeVO;
 use lslaNoe::module::Core::applicationService::queryService::versionVO;
+use lslaNoe::module::Core::domain::versionDiffEngine::cmpDiff;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileDiff;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::folderChangeKind;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::folderDiff;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::versionDiff;
-use lslaNoe::module::Core::domain::versionDiffEngine::versionDiffEngine;
 use lslaNoe::module::Core::Infru::system::pathUtil::javaParent;
 use lslaNoe::module::Core::Infru::system::pathUtil::pathSortKey;
 use lslaNoe::module::Core::Infru::system::pathUtil::pathText;
@@ -272,7 +272,7 @@ impl evalState {
         expectUnchanged: i32,
         observations: &[&str],
     ) {
-        let diff = versionDiffEngine::cmpDiff(before, after).unwrap();
+        let diff = cmpDiff(before, after).unwrap();
         let s = diff.summary;
 
         let mut b = String::new();
@@ -818,7 +818,7 @@ fn samePathDifferentIdentity(ev: &mut evalState) {
         0,
         &["观察 : 该场景会同时产出 REMOVED 与 ADDED 各一条 ( 同路径 ) ; 下方\"文件夹\"一栏不动 , 因为它与目录无关 ."],
     );
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     ev.check(
         "同路径不同身份 → 恰两条记录",
         diff.files.len() == 2,
@@ -870,7 +870,7 @@ fn identitySharedByMultiplePaths(ev: &mut evalState) {
         0,
         &["观察 : 身份由内容投票得来 , 内容相同的两个文件本就会共用身份 , 故\"哪一对才是真实那次移动\"无法确定 —— 引擎只保证结论确定 , 不保证唯一真相 ."],
     );
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     ev.check(
         "身份复用必须写进 notes",
         diff.notes.iter().any(|n| n.contains("共用")),

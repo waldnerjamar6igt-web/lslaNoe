@@ -142,7 +142,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::result;
-use crate::module::Core::applicationService::commandService::commandService;
+use crate::module::Core::applicationService::commandService::{self, commandPorts};
 use crate::module::Core::applicationService::lock::lockManager;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
@@ -177,7 +177,7 @@ pub struct repoManageEngine<q: queryMapper, m: commandMapper, c: chunkManager, l
     queryMapper: q,
 
     /* 操作层。凡是要"按顺序做几步"的动作,都委托给它,本引擎不自行编排。 */
-    operationLayer: commandService<m, q, c, l>,
+    operationLayer: commandPorts<m, q, c, l>,
 
     /* 以 repoId 为索引的 Repo 实例表。 */
     repos: std::collections::HashMap<i64, repo>,
@@ -193,7 +193,7 @@ impl<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager>
     pub fn new<cm: commandMapper>(
         commandMapper: cm,
         queryMapper: q,
-        operationLayer: commandService<m, q, c, l>,
+        operationLayer: commandPorts<m, q, c, l>,
     ) -> Self {
         Self {
             queryMapper,
@@ -234,7 +234,7 @@ impl<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager>
         本组件只负责把造出来的实例**登记进实例表**。
     */
     pub fn createRepo(&mut self, targetPath: &Path) -> result<i64> {
-        let repo = self.operationLayer.generateRepo(targetPath)?;
+        let repo = commandService::generateRepo(&mut self.operationLayer, targetPath)?;
         let repoId = repo.getRepoId();
         self.repos.insert(repoId, repo);
         Ok(repoId)
@@ -246,7 +246,7 @@ impl<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager>
         本组件只负责把实例从表里摘掉。
     */
     pub fn removeRepo(&mut self, repoId: i64) -> result<()> {
-        self.operationLayer.removeRepo(repoId)?;
+        commandService::removeRepo(&mut self.operationLayer, repoId)?;
         self.repos.remove(&repoId);
         Ok(())
     }

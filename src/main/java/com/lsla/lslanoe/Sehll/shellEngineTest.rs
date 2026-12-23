@@ -811,7 +811,8 @@ fn cooperativeCancellation() {
 #[cfg(unix)]
 fn osRunnerExecutesAndMapsStatus() {
     let dir = tempDir("osRunner");
-    let runner = osCommandRunner;
+    let runner =
+        osCommandRunner::run as fn(&externalInvocation<'_>) -> Result<externalResult, shellError>;
     let token = shellCancelToken::new();
     let mut environment = BTreeMap::new();
     environment.insert("TEST_FLAG".to_string(), "yes".to_string());

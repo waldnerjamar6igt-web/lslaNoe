@@ -66,23 +66,16 @@ pub use shellAstModule::wordPart;
 mod shellSessionModule;
 pub use shellSessionModule::shellSession;
 
-#[path = "shellExpansion.rs"]
-mod shellExpansionModule;
-pub use shellExpansionModule::shellExpansion;
+pub mod shellExpansion;
 
-#[path = "shellLexer.rs"]
-mod shellLexerModule;
-pub use shellLexerModule::shellLexer;
+pub mod shellLexer;
 
-#[path = "shellParser.rs"]
-mod shellParserModule;
-pub use shellParserModule::shellParser;
+pub mod shellParser;
 
 #[path = "shellRedirection.rs"]
-mod shellRedirectionModule;
-pub use shellRedirectionModule::resolvedRedirection;
-pub use shellRedirectionModule::resolvedRedirectionKind;
-pub use shellRedirectionModule::shellRedirectionEngine;
+pub mod shellRedirectionEngine;
+pub use shellRedirectionEngine::resolvedRedirection;
+pub use shellRedirectionEngine::resolvedRedirectionKind;
 
 #[path = "shellPolicy.rs"]
 mod shellPolicyModule;
@@ -93,20 +86,16 @@ pub use shellPolicyModule::shellPolicy;
 pub use shellPolicyModule::shellPolicyConfig;
 
 #[path = "shellExternal.rs"]
-mod shellExternalModule;
-pub use shellExternalModule::externalCommandRunner;
-pub use shellExternalModule::externalInvocation;
-pub use shellExternalModule::externalResult;
-pub use shellExternalModule::osCommandRunner;
+pub mod osCommandRunner;
+pub use osCommandRunner::externalCommandRunner;
+pub use osCommandRunner::externalInvocation;
+pub use osCommandRunner::externalResult;
 
-#[path = "shellBuiltins.rs"]
-mod shellBuiltinsModule;
-pub use shellBuiltinsModule::builtinOutcome;
-pub use shellBuiltinsModule::shellBuiltins;
+pub mod shellBuiltins;
+pub use shellBuiltins::builtinOutcome;
 
-#[path = "shellExecutor.rs"]
-mod shellExecutorModule;
-pub use shellExecutorModule::shellRunResult;
+pub mod shellExecutor;
+pub use shellExecutor::shellRunResult;
 
 #[path = "shellEngine.rs"]
 mod shellEngineModule;

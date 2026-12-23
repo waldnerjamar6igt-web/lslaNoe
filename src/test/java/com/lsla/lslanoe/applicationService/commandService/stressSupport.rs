@@ -16,15 +16,15 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 
-use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::error::error;
+use lslaNoe::error::result;
+use lslaNoe::module::Core::applicationService::commandService::commandPorts;
 use lslaNoe::module::Core::applicationService::lock::repoLockManager;
 use lslaNoe::module::Core::domain::mapper::chunkManager;
 use lslaNoe::module::Core::domain::mapper::commandMapper;
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::module::Core::domain::repository::version::version;
-use lslaNoe::error::error;
-use lslaNoe::error::result;
 use lslaNoe::module::Core::Infru::mapper::sqliteChunkManager;
 use lslaNoe::module::Core::Infru::mapper::sqliteMapper;
 
@@ -515,8 +515,8 @@ impl stressEnvironment {
 
     pub fn newLayer(
         &self,
-    ) -> commandService<stressMapper, stressMapper, stressChunkManager, repoLockManager> {
-        commandService::new(
+    ) -> commandPorts<stressMapper, stressMapper, stressChunkManager, repoLockManager> {
+        commandPorts::new(
             self.mapper(),
             self.mapper(),
             self.chunks.clone(),
@@ -528,8 +528,8 @@ impl stressEnvironment {
     pub fn newLayerWithChunks<c: chunkManager>(
         &self,
         chunks: c,
-    ) -> commandService<stressMapper, stressMapper, c, repoLockManager> {
-        commandService::new(
+    ) -> commandPorts<stressMapper, stressMapper, c, repoLockManager> {
+        commandPorts::new(
             self.mapper(),
             self.mapper(),
             chunks,

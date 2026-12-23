@@ -6,7 +6,7 @@
 )]
 use std::fs;
 
-use lslaNoe::lslaNoeApplication::lslaNoeApplication;
+use lslaNoe::lslaNoeApplication;
 
 /* 职责实现 :
     验证应用入口可被调用而不 panic（对应原 SpringBootTest 的 contextLoads）；

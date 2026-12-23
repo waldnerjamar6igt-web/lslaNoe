@@ -25,7 +25,7 @@
 //    下次再问会重新取 , 不保证与上次相同 ( 那正是"快照"的含义 ) .
 //
 // 拥有的状态 :
-//    无 . 除引擎引用外 , 本层不在两次调用之间记住任何东西 .
+//    无 . 六个用例都是模块级自由函数 , 直接接收只读 queryMapper 引用 , 不在两次调用之间记住任何东西 .
 //
 // 职责和边界 :
 //    1. **只编排不判定** : 它不知道"这个仓库该不该备份" ,
@@ -49,24 +49,7 @@
 //             并在结果里体现出来 ( 见 VersionSummary 的缺失处理 ) ——
 //             不做补偿 , 也不重试 .
 //
-// 查询引擎 : 本层唯一的事实来源 .
-//
-// 职责实现 :
-//        装配一个查询层 .
-//
-//
-// 接口释意 :
-//        输入查询引擎 .
-//
-//
-// 接口职责 :
-//        只记下引用 ; 不做任何 IO .
-//
-//
-// 一致性 :
-//        竞写 : 无 .
-//        原子性 : 不涉及 .
-//
+// 查询引擎 : 本层唯一的事实来源 , 由每个用例函数直接以只读引用传入 .
 //
 // ------------------------------------------------------------------
 //
@@ -427,8 +410,8 @@ use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::domain::repository::repo::repoType;
 use crate::module::Core::domain::repository::version::version;
+use crate::module::Core::domain::versionDiffEngine::cmpDiff;
 use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
-use crate::module::Core::domain::versionDiffEngine::versionDiffEngine;
 use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::posix::permissionSet;
 use crate::module::Core::Infru::system::time::duration;
@@ -438,12 +421,9 @@ use crate::module::Core::Infru::system::time::instant;
     **纯查询请求的抽象编排层**，与 CommandService 相对：
         CommandService 负责"改"那一路；
         QueryService 负责"看"那一路：向引擎要数据 → 整理成给人看的形状 → 返回。
+    六个用例均为模块级自由函数，直接接收只读 queryMapper 引用；
     它只认识 QueryMapper，不认识 CommandMapper；本层只读不写。
 */
-pub struct queryService<q: queryMapper> {
-    /* 查询引擎：本层唯一的事实来源。 */
-    queryMapper: q,
-}
 
 /* 一个仓库的**摘要** —— 列表里的一行。 */
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,275 +598,264 @@ pub struct repoStats {
     pub multiVersionPaths: i64,
 }
 
-impl<q: queryMapper> queryService<q> {
-    /* 职责实现 :
-        装配一个查询层。只记下引用；不做任何 IO。
-    */
-    pub fn new(queryMapper: q) -> Self {
-        logging::initialize();
-        Self { queryMapper }
-    }
+/* ------------------------------------------------------------------ */
+/* 查询一：我有哪些仓库 */
+/* ------------------------------------------------------------------ */
 
-    /* ------------------------------------------------------------------ */
-    /* 查询一：我有哪些仓库 */
-    /* ------------------------------------------------------------------ */
+/* 职责实现 :
+    列出软件当前维护的全部仓库，每条给出"一眼能认出来"的几项。
+    按 repoId 升序；不加载任何版本内容。
+*/
+pub fn listRepos<q: queryMapper>(queryMapper: &q) -> result<Vec<repoSummary>> {
+    logging::withUseCase("listRepos", "", || {
+        let mut out: Vec<repoSummary> = Vec::new();
+        for repo in logging::withFlow("queryMapper.listRepos", "", || queryMapper.listRepos())? {
+            out.push(repoSummary::of(&repo));
+        }
+        out.sort_by_key(|r| r.repoId);
+        Ok(out)
+    })
+}
 
-    /* 职责实现 :
-        列出软件当前维护的全部仓库，每条给出"一眼能认出来"的几项。
-        按 repoId 升序；不加载任何版本内容。
-    */
-    pub fn listRepos(&self) -> result<Vec<repoSummary>> {
-        logging::withUseCase("listRepos", "", || {
-            let mut out: Vec<repoSummary> = Vec::new();
-            for repo in
-                logging::withFlow("queryMapper.listRepos", "", || self.queryMapper.listRepos())?
-            {
-                out.push(repoSummary::of(&repo));
-            }
-            out.sort_by_key(|r| r.repoId);
-            Ok(out)
-        })
-    }
+/* ------------------------------------------------------------------ */
+/* 查询二：这个仓库是什么情况 */
+/* ------------------------------------------------------------------ */
 
-    /* ------------------------------------------------------------------ */
-    /* 查询二：这个仓库是什么情况 */
-    /* ------------------------------------------------------------------ */
-
-    /* 职责实现 :
-        给出一个仓库的详情：摘要 + 版本的时间跨度 + 自动备份设置。
-        时间跨度靠两端的身份档装载：只取最早与最晚两个版本。
-    */
-    pub fn getRepo(&self, repoId: i64) -> result<repoDetail> {
-        logging::withUseCase("getRepo", &format!("repoId={repoId}"), || {
-            let repo =
-                logging::withFlow("queryMapper.getRepo", &format!("repoId={repoId}"), || {
-                    self.queryMapper.getRepo(repoId)
-                })?
-                .ok_or_else(|| {
-                    error::illegalArgumentOf(format!(
-                        "没有这个仓库 : {repoId} ( 查询的是某一刻的视图 , 它可能刚被删除 )"
-                    ))
-                })?;
-            let versionIds = Self::sortedVersionIdsDesc(&repo);
-            /* 只碰两端：版本 id 按分配次序递增，故尾是最早，头是最晚。 */
-            let earliest = match versionIds.last().copied() {
-                Some(versionId) => logging::withFlow(
-                    "queryMapper.getVersionIdentity",
-                    &format!("versionId={versionId}"),
-                    || self.queryMapper.getVersionIdentity(versionId),
-                )?
-                .map(|ver| ver.getGenerateTime()),
-                None => None,
-            };
-            let latest = match versionIds.first().copied() {
-                Some(versionId) => logging::withFlow(
-                    "queryMapper.getVersionIdentity",
-                    &format!("versionId={versionId}"),
-                    || self.queryMapper.getVersionIdentity(versionId),
-                )?
-                .map(|ver| ver.getGenerateTime()),
-                None => None,
-            };
-            let auto = self.queryMapper.getAutoBackup(repoId)?;
-            Ok(repoDetail {
-                summary: repoSummary::of(&repo),
-                versionCount: versionIds.len() as i32,
-                earliestVersionTime: earliest,
-                latestVersionTime: latest,
-                autoBackupInterval: auto.map(|a| a.interval),
-                nextAutoBackupTime: auto.map(|a| a.nextBackupTime),
-            })
-        })
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* 查询三：它有哪些历史版本（分页） */
-    /* ------------------------------------------------------------------ */
-
-    /* 职责实现 :
-        列出某个仓库名下的版本，**按时间从新到旧**，分页。
-        只装身份档；分页在内存里做；取不到的版本被跳过。
-    */
-    pub fn listVersions(&self, repoId: i64, page: i32, size: i32) -> result<page<versionSummary>> {
-        logging::withUseCase(
-            "listVersions",
-            &format!("repoId={repoId}, page={page}, size={size}"),
-            || {
-                validatePageParams(page, size)?;
-                let repo =
-                    logging::withFlow("queryMapper.getRepo", &format!("repoId={repoId}"), || {
-                        self.queryMapper.getRepo(repoId)
-                    })?
-                    .ok_or_else(|| error::illegalArgumentOf(format!("没有这个仓库 : {repoId}")))?;
-                let ids = Self::sortedVersionIdsDesc(&repo);
-                let from = ((page - 1) as usize)
-                    .saturating_mul(size as usize)
-                    .min(ids.len());
-                let to = (from + size as usize).min(ids.len());
-                let items = logging::withFlow(
-                    "loadVersionPage",
-                    &format!("repoId={repoId}, page={page}, size={size}"),
-                    || -> result<Vec<versionSummary>> {
-                        let mut items: Vec<versionSummary> = Vec::with_capacity(to - from);
-                        for versionId in &ids[from..to] {
-                            let loaded = self.queryMapper.getVersionIdentity(*versionId)?;
-                            items.extend(loaded.map(|v| versionSummary::of(&v)));
-                        }
-                        Ok(items)
-                    },
-                )?;
-                Ok(page::new(page, size, ids.len() as i32, items))
-            },
-        )
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* 查询四：这一版里到底有什么 */
-    /* ------------------------------------------------------------------ */
-
-    /* 职责实现 :
-        给出一个版本的内容全貌：文件夹树 + 全部文件元信息。
-        装元信息档，不装 content 档。
-    */
-    pub fn getVersion(&self, versionId: i64) -> result<versionDetail> {
-        logging::withUseCase("getVersion", &format!("versionId={versionId}"), || {
-            let version = logging::withFlow(
-                "queryMapper.getVersionMetaInfo",
+/* 职责实现 :
+    给出一个仓库的详情：摘要 + 版本的时间跨度 + 自动备份设置。
+    时间跨度靠两端的身份档装载：只取最早与最晚两个版本。
+*/
+pub fn getRepo<q: queryMapper>(queryMapper: &q, repoId: i64) -> result<repoDetail> {
+    logging::withUseCase("getRepo", &format!("repoId={repoId}"), || {
+        let repo = logging::withFlow("queryMapper.getRepo", &format!("repoId={repoId}"), || {
+            queryMapper.getRepo(repoId)
+        })?
+        .ok_or_else(|| {
+            error::illegalArgumentOf(format!(
+                "没有这个仓库 : {repoId} ( 查询的是某一刻的视图 , 它可能刚被删除 )"
+            ))
+        })?;
+        let versionIds = sortedVersionIdsDesc(&repo);
+        /* 只碰两端：版本 id 按分配次序递增，故尾是最早，头是最晚。 */
+        let earliest = match versionIds.last().copied() {
+            Some(versionId) => logging::withFlow(
+                "queryMapper.getVersionIdentity",
                 &format!("versionId={versionId}"),
-                || self.queryMapper.getVersionMetaInfo(versionId),
+                || queryMapper.getVersionIdentity(versionId),
             )?
-            .ok_or_else(|| {
-                error::illegalArgumentOf(format!(
-                    "没有这个版本 : {versionId} ( 查询的是某一刻的视图 , 它可能刚被删除 )"
-                ))
-            })?;
-            version.requireMetaInfo("呈现一个版本的内容")?;
-
-            let mut files: Vec<fileSummary> =
-                version.getFiles()?.iter().map(fileSummary::of).collect();
-            files.sort_by(|a, b| a.relativePath.cmp(&b.relativePath));
-
-            let tree = version.getFolderStructure()?.map(folderNodeView::of);
-            let totalBytes = Self::totalBytes(&files);
-            Ok(versionDetail {
-                summary: versionSummary::of(&version),
-                folderTree: tree,
-                files,
-                totalBytes,
-            })
+            .map(|ver| ver.getGenerateTime()),
+            None => None,
+        };
+        let latest = match versionIds.first().copied() {
+            Some(versionId) => logging::withFlow(
+                "queryMapper.getVersionIdentity",
+                &format!("versionId={versionId}"),
+                || queryMapper.getVersionIdentity(versionId),
+            )?
+            .map(|ver| ver.getGenerateTime()),
+            None => None,
+        };
+        let auto = queryMapper.getAutoBackup(repoId)?;
+        Ok(repoDetail {
+            summary: repoSummary::of(&repo),
+            versionCount: versionIds.len() as i32,
+            earliestVersionTime: earliest,
+            latestVersionTime: latest,
+            autoBackupInterval: auto.map(|a| a.interval),
+            nextAutoBackupTime: auto.map(|a| a.nextBackupTime),
         })
-    }
+    })
+}
 
-    /* ------------------------------------------------------------------ */
-    /* 查询五：这个仓库占了多少 */
-    /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* 查询三：它有哪些历史版本（分页） */
+/* ------------------------------------------------------------------ */
 
-    /* 职责实现 :
-        统计一个仓库的**逻辑体量**：版本数，文件总数，各版本文件大小之和。
-        这里的字节数是**逻辑量**，不是磁盘实占。
-    */
-    pub fn getRepoStats(&self, repoId: i64) -> result<repoStats> {
-        logging::withUseCase("getRepoStats", &format!("repoId={repoId}"), || {
+/* 职责实现 :
+    列出某个仓库名下的版本，**按时间从新到旧**，分页。
+    只装身份档；分页在内存里做；取不到的版本被跳过。
+*/
+pub fn listVersions<q: queryMapper>(
+    queryMapper: &q,
+    repoId: i64,
+    page: i32,
+    size: i32,
+) -> result<page<versionSummary>> {
+    logging::withUseCase(
+        "listVersions",
+        &format!("repoId={repoId}, page={page}, size={size}"),
+        || {
+            validatePageParams(page, size)?;
             let repo =
                 logging::withFlow("queryMapper.getRepo", &format!("repoId={repoId}"), || {
-                    self.queryMapper.getRepo(repoId)
+                    queryMapper.getRepo(repoId)
                 })?
                 .ok_or_else(|| error::illegalArgumentOf(format!("没有这个仓库 : {repoId}")))?;
-            let ids = Self::sortedVersionIdsDesc(&repo);
-            let mut versionCount: i32 = 0;
-            let mut fileCount: i32 = 0;
-            let mut logicalBytes: i64 = 0;
-            let mut largestVersionBytes: i64 = 0;
-            let mut pathFrequency: BTreeMap<String, i32> = BTreeMap::new();
+            let ids = sortedVersionIdsDesc(&repo);
+            let from = ((page - 1) as usize)
+                .saturating_mul(size as usize)
+                .min(ids.len());
+            let to = (from + size as usize).min(ids.len());
+            let items = logging::withFlow(
+                "loadVersionPage",
+                &format!("repoId={repoId}, page={page}, size={size}"),
+                || -> result<Vec<versionSummary>> {
+                    let mut items: Vec<versionSummary> = Vec::with_capacity(to - from);
+                    for versionId in &ids[from..to] {
+                        let loaded = queryMapper.getVersionIdentity(*versionId)?;
+                        items.extend(loaded.map(|v| versionSummary::of(&v)));
+                    }
+                    Ok(items)
+                },
+            )?;
+            Ok(page::new(page, size, ids.len() as i32, items))
+        },
+    )
+}
 
-            for versionId in ids {
-                let loaded = self.queryMapper.getVersionMetaInfo(versionId)?;
-                let Some(version) = loaded else {
-                    continue; /* 已被删：如实跳过，不计入。 */
-                };
-                version.requireMetaInfo("统计仓库体量")?;
-                versionCount += 1;
-                let mut versionBytes: i64 = 0;
-                for file in version.getFiles()? {
-                    fileCount += 1;
-                    versionBytes += file.getSize();
-                    let key = file.getRelativePath().to_string_lossy().into_owned();
-                    *pathFrequency.entry(key).or_insert(0) += 1;
-                }
-                logicalBytes += versionBytes;
-                largestVersionBytes = largestVersionBytes.max(versionBytes);
-            }
+/* ------------------------------------------------------------------ */
+/* 查询四：这一版里到底有什么 */
+/* ------------------------------------------------------------------ */
 
-            /* 被多于一个版本备份过的路径数。 */
-            let multiVersionPaths = pathFrequency.values().filter(|&&n| n > 1).count() as i64;
+/* 职责实现 :
+    给出一个版本的内容全貌：文件夹树 + 全部文件元信息。
+    装元信息档，不装 content 档。
+*/
+pub fn getVersion<q: queryMapper>(queryMapper: &q, versionId: i64) -> result<versionDetail> {
+    logging::withUseCase("getVersion", &format!("versionId={versionId}"), || {
+        let version = logging::withFlow(
+            "queryMapper.getVersionMetaInfo",
+            &format!("versionId={versionId}"),
+            || queryMapper.getVersionMetaInfo(versionId),
+        )?
+        .ok_or_else(|| {
+            error::illegalArgumentOf(format!(
+                "没有这个版本 : {versionId} ( 查询的是某一刻的视图 , 它可能刚被删除 )"
+            ))
+        })?;
+        version.requireMetaInfo("呈现一个版本的内容")?;
 
-            Ok(repoStats {
-                repoId,
-                versionCount,
-                fileCount,
-                logicalBytes,
-                largestVersionBytes,
-                multiVersionPaths,
-            })
+        let mut files: Vec<fileSummary> = version.getFiles()?.iter().map(fileSummary::of).collect();
+        files.sort_by(|a, b| a.relativePath.cmp(&b.relativePath));
+
+        let tree = version.getFolderStructure()?.map(folderNodeView::of);
+        let totalBytes = totalBytes(&files);
+        Ok(versionDetail {
+            summary: versionSummary::of(&version),
+            folderTree: tree,
+            files,
+            totalBytes,
         })
-    }
+    })
+}
 
-    /* ------------------------------------------------------------------ */
-    /* 查询六：这两版差在哪 */
-    /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* 查询五：这个仓库占了多少 */
+/* ------------------------------------------------------------------ */
 
-    /* 职责实现 :
-        **用例八：比对两个版本的全部差别** —— 纯读，故归本层。
-        次序不可颠倒：先验同仓，再各取快照（前 → 后），最后交给纯函数比对。
-    */
-    pub fn cmpVersionDiff(&self, versionIdBefore: i64, versionIdAfter: i64) -> result<versionDiff> {
-        logging::withUseCase(
-            "cmpVersionDiff",
-            &format!("versionIdBefore={versionIdBefore}, versionIdAfter={versionIdAfter}"),
-            || {
-                /* 一，先拦跨仓库：宁可在这里抛，也不要交出一份假的差异报告。 */
-                logging::withFlow(
-                    "queryMapper.requireFromSameRepo",
-                    &format!("versionIdBefore={versionIdBefore}, versionIdAfter={versionIdAfter}"),
-                    || {
-                        self.queryMapper
-                            .requireFromSameRepo(versionIdBefore, versionIdAfter)
-                    },
-                )?;
+/* 职责实现 :
+    统计一个仓库的**逻辑体量**：版本数，文件总数，各版本文件大小之和。
+    这里的字节数是**逻辑量**，不是磁盘实占。
+*/
+pub fn getRepoStats<q: queryMapper>(queryMapper: &q, repoId: i64) -> result<repoStats> {
+    logging::withUseCase("getRepoStats", &format!("repoId={repoId}"), || {
+        let repo = logging::withFlow("queryMapper.getRepo", &format!("repoId={repoId}"), || {
+            queryMapper.getRepo(repoId)
+        })?
+        .ok_or_else(|| error::illegalArgumentOf(format!("没有这个仓库 : {repoId}")))?;
+        let ids = sortedVersionIdsDesc(&repo);
+        let mut versionCount: i32 = 0;
+        let mut fileCount: i32 = 0;
+        let mut logicalBytes: i64 = 0;
+        let mut largestVersionBytes: i64 = 0;
+        let mut pathFrequency: BTreeMap<String, i32> = BTreeMap::new();
 
-                /* 二，各取一份自足快照。顺序即"前 → 后"，与呈现一致。 */
-                let before = logging::withFlow(
-                    "queryMapper.getVersionVoForDiff",
-                    &format!("versionId={versionIdBefore}"),
-                    || self.queryMapper.getVersionVoForDiff(versionIdBefore),
-                )?;
-                let after = logging::withFlow(
-                    "queryMapper.getVersionVoForDiff",
-                    &format!("versionId={versionIdAfter}"),
-                    || self.queryMapper.getVersionVoForDiff(versionIdAfter),
-                )?;
+        for versionId in ids {
+            let loaded = queryMapper.getVersionMetaInfo(versionId)?;
+            let Some(version) = loaded else {
+                continue; /* 已被删：如实跳过，不计入。 */
+            };
+            version.requireMetaInfo("统计仓库体量")?;
+            versionCount += 1;
+            let mut versionBytes: i64 = 0;
+            for file in version.getFiles()? {
+                fileCount += 1;
+                versionBytes += file.getSize();
+                let key = file.getRelativePath().to_string_lossy().into_owned();
+                *pathFrequency.entry(key).or_insert(0) += 1;
+            }
+            logicalBytes += versionBytes;
+            largestVersionBytes = largestVersionBytes.max(versionBytes);
+        }
 
-                /* 三，纯函数比对：不写库，不留实例，不取锁。 */
-                logging::withFlow("versionDiffEngine.cmpDiff", "", || {
-                    versionDiffEngine::cmpDiff(&before, &after)
-                })
-            },
-        )
-    }
+        /* 被多于一个版本备份过的路径数。 */
+        let multiVersionPaths = pathFrequency.values().filter(|&&n| n > 1).count() as i64;
 
-    /* ------------------------------------------------------------------ */
-    /* 共用：版本 id 的次序 */
-    /* ------------------------------------------------------------------ */
+        Ok(repoStats {
+            repoId,
+            versionCount,
+            fileCount,
+            logicalBytes,
+            largestVersionBytes,
+            multiVersionPaths,
+        })
+    })
+}
 
-    fn sortedVersionIdsDesc(repo: &repo) -> Vec<i64> {
-        let mut ids: Vec<i64> = repo.getVersionIds().to_vec();
-        ids.sort_by(|a, b| b.cmp(a));
-        ids
-    }
+/* ------------------------------------------------------------------ */
+/* 查询六：这两版差在哪 */
+/* ------------------------------------------------------------------ */
 
-    fn totalBytes(files: &[fileSummary]) -> i64 {
-        files.iter().map(|f| f.size).sum()
-    }
+/* 职责实现 :
+    **用例八：比对两个版本的全部差别** —— 纯读，故归本层。
+    次序不可颠倒：先验同仓，再各取快照（前 → 后），最后交给纯函数比对。
+*/
+pub fn cmpVersionDiff<q: queryMapper>(
+    queryMapper: &q,
+    versionIdBefore: i64,
+    versionIdAfter: i64,
+) -> result<versionDiff> {
+    logging::withUseCase(
+        "cmpVersionDiff",
+        &format!("versionIdBefore={versionIdBefore}, versionIdAfter={versionIdAfter}"),
+        || {
+            /* 一，先拦跨仓库：宁可在这里抛，也不要交出一份假的差异报告。 */
+            logging::withFlow(
+                "queryMapper.requireFromSameRepo",
+                &format!("versionIdBefore={versionIdBefore}, versionIdAfter={versionIdAfter}"),
+                || queryMapper.requireFromSameRepo(versionIdBefore, versionIdAfter),
+            )?;
+
+            /* 二，各取一份自足快照。顺序即"前 → 后"，与呈现一致。 */
+            let before = logging::withFlow(
+                "queryMapper.getVersionVoForDiff",
+                &format!("versionId={versionIdBefore}"),
+                || queryMapper.getVersionVoForDiff(versionIdBefore),
+            )?;
+            let after = logging::withFlow(
+                "queryMapper.getVersionVoForDiff",
+                &format!("versionId={versionIdAfter}"),
+                || queryMapper.getVersionVoForDiff(versionIdAfter),
+            )?;
+
+            /* 三，纯函数比对：不写库，不留实例，不取锁。 */
+            logging::withFlow("versionDiffEngine.cmpDiff", "", || cmpDiff(&before, &after))
+        },
+    )
+}
+
+/* ------------------------------------------------------------------ */
+/* 共用：版本 id 的次序 */
+/* ------------------------------------------------------------------ */
+
+fn sortedVersionIdsDesc(repo: &repo) -> Vec<i64> {
+    let mut ids: Vec<i64> = repo.getVersionIds().to_vec();
+    ids.sort_by(|a, b| b.cmp(a));
+    ids
+}
+
+fn totalBytes(files: &[fileSummary]) -> i64 {
+    files.iter().map(|f| f.size).sum()
 }
 
 /* 保留对 FileVO/FolderNodeVO/VersionVO 的引用（这些类型属于读侧 VO 家族，由本包导出）。 */

@@ -1,9 +1,9 @@
 // 包释意 :
 //    **读那一路的编排** : 纯查询请求的唯一清单 .
-//    一 , **QueryService** —— 六个查询 :
-//        列仓库 / 仓库详情 / 版本分页 / 版本内容 / 仓库体量 / 两版对比 .
-//        它只认识 **QueryMapper** , 不认识 CommandMapper .
-//    二 , **QueryFormatter** —— 把记录排成给人看的文字 ; 纯静态 , 不写终端 .
+//    一 , **queryService 自由函数** —— 六个查询 :
+//        listRepos / getRepo / listVersions / getVersion / getRepoStats / cmpVersionDiff .
+//        直接接收只读 **QueryMapper** 引用 , 不认识 CommandMapper .
+//    二 , **queryFormatter 自由函数** —— 把记录排成给人看的文字 ; 纯函数 , 不写终端 .
 //    三 , **VersionVO / FileVO / FolderNodeVO** —— 对比与呈现用的**只读模型** :
 //        装载完即与 Version 实例脱钩 . 由 QueryMapper 产出 , 故归读侧 .
 //
@@ -25,18 +25,15 @@ mod folderNodeVOModule;
 pub use folderNodeVOModule::folderNodeVO;
 #[path = "queryFormatter.rs"]
 mod queryFormatterModule;
-pub use queryFormatterModule::queryFormatter;
+pub use queryFormatterModule::{
+    formatRepoDetail, formatRepoStats, formatRepos, formatVersionDetail, formatVersions,
+};
 #[path = "queryService.rs"]
 mod queryServiceModule;
-pub use queryServiceModule::fileSummary;
-pub use queryServiceModule::folderNodeView;
-pub use queryServiceModule::page;
-pub use queryServiceModule::queryService;
-pub use queryServiceModule::repoDetail;
-pub use queryServiceModule::repoStats;
-pub use queryServiceModule::repoSummary;
-pub use queryServiceModule::versionDetail;
-pub use queryServiceModule::versionSummary;
+pub use queryServiceModule::{
+    cmpVersionDiff, fileSummary, folderNodeView, getRepo, getRepoStats, getVersion, listRepos,
+    listVersions, page, repoDetail, repoStats, repoSummary, versionDetail, versionSummary,
+};
 #[path = "versionVO.rs"]
 mod versionVOModule;
 pub use versionVOModule::versionVO;

@@ -11,82 +11,79 @@ pub struct builtinOutcome {
     pub exitRequested: Option<i32>,
 }
 
-/* Shell 内建命令实现（纯进程内状态操作与安全只读展示，不直接派生子进程）。 */
-pub struct shellBuiltins;
+/* Shell 内建命令实现：模块级自由函数（纯进程内状态操作与安全只读展示，不直接派生子进程）。 */
 
-impl shellBuiltins {
-    /* 判断命令名是否由内建实现处理。 */
-    pub fn isBuiltin(name: &str) -> bool {
-        matches!(
-            name,
-            ":" | "true"
-                | "false"
-                | "echo"
-                | "pwd"
-                | "cd"
-                | "export"
-                | "unset"
-                | "set"
-                | "env"
-                | "alias"
-                | "unalias"
-                | "history"
-                | "read"
-                | "exit"
-                | "help"
-        )
-    }
+/* 判断命令名是否由内建实现处理。 */
+pub fn isBuiltin(name: &str) -> bool {
+    matches!(
+        name,
+        ":" | "true"
+            | "false"
+            | "echo"
+            | "pwd"
+            | "cd"
+            | "export"
+            | "unset"
+            | "set"
+            | "env"
+            | "alias"
+            | "unalias"
+            | "history"
+            | "read"
+            | "exit"
+            | "help"
+    )
+}
 
-    /* 执行内建命令；argv[0] 为命令名，其余为展开后的参数。 */
-    pub fn execute(
-        name: &str,
-        argv: &[String],
-        stdin: &[u8],
-        session: &mut shellSession,
-    ) -> builtinOutcome {
-        let args = if argv.is_empty() { &[][..] } else { &argv[1..] };
-        match name {
-            ":" | "true" => success(Vec::new()),
-            "false" => finish(Vec::new(), Vec::new(), 1),
-            "echo" => echo(args),
-            "pwd" => pwd(session),
-            "cd" => cd(args, session),
-            "export" => export(args, session),
-            "unset" => unset(args, session),
-            "set" => set(args, session),
-            "env" => env(args, session),
-            "alias" => alias(args, session),
-            "unalias" => unalias(args, session),
-            "history" => history(args, session),
-            "read" => read(args, stdin, session),
-            "exit" => exit(args, session),
-            "help" => help(),
-            other => failure(format!("未知内建命令 : {other}"), 127),
-        }
+/* 执行内建命令；argv[0] 为命令名，其余为展开后的参数。 */
+pub fn execute(
+    name: &str,
+    argv: &[String],
+    stdin: &[u8],
+    session: &mut shellSession,
+) -> builtinOutcome {
+    let args = if argv.is_empty() { &[][..] } else { &argv[1..] };
+    match name {
+        ":" | "true" => success(Vec::new()),
+        "false" => finish(Vec::new(), Vec::new(), 1),
+        "echo" => echo(args),
+        "pwd" => pwd(session),
+        "cd" => cd(args, session),
+        "export" => export(args, session),
+        "unset" => unset(args, session),
+        "set" => set(args, session),
+        "env" => env(args, session),
+        "alias" => alias(args, session),
+        "unalias" => unalias(args, session),
+        "history" => history(args, session),
+        "read" => read(args, stdin, session),
+        "exit" => exit(args, session),
+        "help" => help(),
+        other => failure(format!("未知内建命令 : {other}"), 127),
     }
+}
 
-    /* 内建命令帮助文本。 */
-    pub fn usageLines() -> Vec<String> {
-        vec![
-            "内嵌 Shell (Sehll) 内建命令".to_string(),
-            "  : / true / false          空操作、成功、失败".to_string(),
-            "  echo [-n] <text...>       输出文本（不解释反斜杠转义）".to_string(),
-            "  pwd                       显示当前会话工作目录".to_string(),
-            "  cd [path|-]               切换会话工作目录".to_string(),
-            "  export [NAME[=VALUE]...]  查看或标记/设置导出变量".to_string(),
-            "  unset <NAME...>           删除会话变量与导出标记".to_string(),
-            "  set                       列出当前会话变量".to_string(),
-            "  env                       列出当前导出环境".to_string(),
-            "  alias [NAME=VALUE...]     定义别名；无参数时列出别名".to_string(),
-            "  unalias <NAME...|-a>      删除别名或清空全部别名".to_string(),
-            "  history [-c]              查看或清空会话历史".to_string(),
-            "  read [-r] <NAME...>       从标准输入读取一行并赋值".to_string(),
-            "  exit [code]               请求结束 Shell 会话".to_string(),
-            "  help                      显示 Shell 与 API 指令帮助".to_string(),
-            "语法 : 列表 ; / 换行，条件链 && / ||，管道 |，取反 !，".to_string(),
-            "       重定向 < > >> 2> 2>> 2>&1 1>&2，引号与变量 $NAME ${NAME} $? $$".to_string(),
-        ]
-    }
+/* 内建命令帮助文本。 */
+pub fn usageLines() -> Vec<String> {
+    vec![
+        "内嵌 Shell (Sehll) 内建命令".to_string(),
+        "  : / true / false          空操作、成功、失败".to_string(),
+        "  echo [-n] <text...>       输出文本（不解释反斜杠转义）".to_string(),
+        "  pwd                       显示当前会话工作目录".to_string(),
+        "  cd [path|-]               切换会话工作目录".to_string(),
+        "  export [NAME[=VALUE]...]  查看或标记/设置导出变量".to_string(),
+        "  unset <NAME...>           删除会话变量与导出标记".to_string(),
+        "  set                       列出当前会话变量".to_string(),
+        "  env                       列出当前导出环境".to_string(),
+        "  alias [NAME=VALUE...]     定义别名；无参数时列出别名".to_string(),
+        "  unalias <NAME...|-a>      删除别名或清空全部别名".to_string(),
+        "  history [-c]              查看或清空会话历史".to_string(),
+        "  read [-r] <NAME...>       从标准输入读取一行并赋值".to_string(),
+        "  exit [code]               请求结束 Shell 会话".to_string(),
+        "  help                      显示 Shell 与 API 指令帮助".to_string(),
+        "语法 : 列表 ; / 换行，条件链 && / ||，管道 |，取反 !，".to_string(),
+        "       重定向 < > >> 2> 2>> 2>&1 1>&2，引号与变量 $NAME ${NAME} $? $$".to_string(),
+    ]
 }
 
 fn echo(args: &[String]) -> builtinOutcome {
@@ -362,7 +359,7 @@ fn exit(args: &[String], session: &shellSession) -> builtinOutcome {
 }
 
 fn help() -> builtinOutcome {
-    let mut lines = shellBuiltins::usageLines();
+    let mut lines = usageLines();
     lines.push(String::new());
     lines.extend(commandParser::usageLines());
     success(format!("{}\n", lines.join("\n")).into_bytes())

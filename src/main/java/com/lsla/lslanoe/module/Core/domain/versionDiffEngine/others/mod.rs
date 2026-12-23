@@ -1,4 +1,4 @@
-// 支撑包 : 为 versionDiffEngine 主引擎发挥作用的结果模型与变更类型 .
+// 支撑包 : 为 versionDiffEngine::cmpDiff 发挥作用的结果模型与变更类型 .
 
 #[path = "chunkDelta.rs"]
 mod chunkDeltaModule;

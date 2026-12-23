@@ -1,13 +1,13 @@
 // 组件释意 :
 //    文件身份 id 的生成约定 .
-//    它是一个**对外共享的约定持有者** : 约定"文件身份 id 是什么" ,
+//    本模块以自由函数约定"文件身份 id 是什么" ,
 //    使这个约定只有一份 , 避免各处各写各的 .
 //    原话 : "sfcFileId : auto create" .
 //    注 : 原话中的 sfcFileId , 在当前设计中即 File 所持有的 fileId ,
 //    该字段名已由 sfcFileId 改名为 fileId .
 //
 // 影射的数据 :
-//    无 . 只持有常量与方法 .
+//    无 . 只有模块级常量与自由函数 .
 //
 // 拥有的状态 :
 //    无 .
@@ -21,16 +21,16 @@
 //       若 id 依赖数据库分配 , 则并发创建文件时必然互相撞号 ;
 //       而 id 若由"时间 + 路径"算出 , 则无需任何协调即可保证互不相同 ,
 //       天然适配多线程并发创建文件 .
-//    4. **它的调用者是 Version 的静态扫描方法** :
+//    4. **它的调用者是 Version 的扫描函数** :
 //       扫描目标树时 , 为每一个文件生成其身份 id .
 //       扫描是单线程的 , 但生成方式与线程数无关 , 故并发扫描也不必另行协调 .
 //    5. 边界 : 不做任何文件系统操作 , 不分配数据库序列 , 不涉及版本 .
-//    6. **本类的用途边界** : 它只服务于"造出一个文件投影"这一个动作 ,
+//    6. **本模块的用途边界** : 它只服务于"造出一个文件投影"这一个动作 ,
 //       无论是扫描产出还是从数据库加载 , 只要需要一个文件身份 , 都经由它 .
 //       它不决定文件的其他任何信息 .
 //
 // 一致性 :
-//    **本类没有竞写问题** , 它用两个机制换来这一点 :
+//    **本模块没有竞写问题** , 它用两个机制换来这一点 :
 //    一 , **id 由"时刻 + 路径哈希"算出 , 不需协调** :
 //        文件对象先于其入库被创建 ,
 //        若 id 依赖数据库分配 , 则并发创建文件时必然互相撞号 ;
@@ -109,11 +109,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
     生成方式：**当前系统时间 + 文件相对路径** 编码成一个 i64。
     时间取秒级，置于高 32 位；路径哈希取低 31 位。
 
-    本类没有竞写问题：
+    本模块没有竞写问题：
     一，id 由"时刻 + 路径哈希"算出，不需协调；
     二，进程内另设一道防线：已发放过的 id 记在一张并发集合里，撞上时加盐重算。
 */
-pub struct fileIdGenerator;
 
 /* 时间部分占用的位数：32 位。 */
 const timeBits: i32 = 32;
@@ -133,47 +132,45 @@ fn collisionSalt() -> &'static AtomicI64 {
     SALT.get_or_init(|| AtomicI64::new(0))
 }
 
-impl fileIdGenerator {
-    /* 职责实现 :
-        依据文件相对路径与当前时刻，生成该文件的身份 id。
-        若算出的 id 与本进程内已发放过的 id 重复，则加盐重算，直到不重复为止。
-    */
-    pub fn generate(relativePath: &Path) -> i64 {
-        let epochSecond = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let mut salt: i64 = 0;
-        loop {
-            let pathHash = Self::hashPath(relativePath, salt);
-            let id = (epochSecond << (64 - timeBits)) | (pathHash & pathHashMask);
-            if issuedIds().lock().unwrap().insert(id) {
-                return id;
-            }
-            salt = collisionSalt().fetch_add(1, Ordering::SeqCst) + 1;
+/* 职责实现 :
+    依据文件相对路径与当前时刻，生成该文件的身份 id。
+    若算出的 id 与本进程内已发放过的 id 重复，则加盐重算，直到不重复为止。
+*/
+pub fn generate(relativePath: &Path) -> i64 {
+    let epochSecond = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let mut salt: i64 = 0;
+    loop {
+        let pathHash = hashPath(relativePath, salt);
+        let id = (epochSecond << (64 - timeBits)) | (pathHash & pathHashMask);
+        if issuedIds().lock().unwrap().insert(id) {
+            return id;
         }
+        salt = collisionSalt().fetch_add(1, Ordering::SeqCst) + 1;
     }
+}
 
-    /* 职责实现 :
-        计算相对路径的哈希值。
-        以 FNV-1a 逐字节散列路径的字符序列，再作一次混淆，
-        使低 31 位在大量不同路径上分布均匀。
-        盐参与散列，使冲突重试能够算出与先前不同的值。
-        按 Java 的 char 语义以 UTF-16 码元迭代。
-    */
-    fn hashPath(relativePath: &Path, salt: i64) -> i64 {
-        let text = relativePath.to_string_lossy();
-        let mut hash: i64 = 0xcbf29ce484222325u64 as i64 ^ salt;
-        for unit in text.encode_utf16() {
-            hash ^= unit as i64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        /* 混淆：把高位的信息折入低位，使低 31 位本身也具备区分力。 */
-        hash ^= ((hash as u64) >> 33) as i64;
-        hash = hash.wrapping_mul(0xff51afd7ed558ccdu64 as i64);
-        hash ^= ((hash as u64) >> 33) as i64;
-        hash = hash.wrapping_mul(0xc4ceb9fe1a85ec53u64 as i64);
-        hash ^= ((hash as u64) >> 33) as i64;
-        hash
+/* 职责实现 :
+    计算相对路径的哈希值。
+    以 FNV-1a 逐字节散列路径的字符序列，再作一次混淆，
+    使低 31 位在大量不同路径上分布均匀。
+    盐参与散列，使冲突重试能够算出与先前不同的值。
+    按 Java 的 char 语义以 UTF-16 码元迭代。
+*/
+fn hashPath(relativePath: &Path, salt: i64) -> i64 {
+    let text = relativePath.to_string_lossy();
+    let mut hash: i64 = 0xcbf29ce484222325u64 as i64 ^ salt;
+    for unit in text.encode_utf16() {
+        hash ^= unit as i64;
+        hash = hash.wrapping_mul(0x100000001b3);
     }
+    /* 混淆：把高位的信息折入低位，使低 31 位本身也具备区分力。 */
+    hash ^= ((hash as u64) >> 33) as i64;
+    hash = hash.wrapping_mul(0xff51afd7ed558ccdu64 as i64);
+    hash ^= ((hash as u64) >> 33) as i64;
+    hash = hash.wrapping_mul(0xc4ceb9fe1a85ec53u64 as i64);
+    hash ^= ((hash as u64) >> 33) as i64;
+    hash
 }

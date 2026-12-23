@@ -18,7 +18,7 @@
 //    文件没有身份 ( 未完成身份识别 ) 时 , 才退回按路径配对 , 并在 notes 里写明 .
 //
 // 影射的数据 :
-//    一 , **repoId** : 两版共属的 repo ( 对比要求同仓 , 见 VersionDiffEngine ) .
+//    一 , **repoId** : 两版共属的 repo ( 对比要求同仓 , 见 cmpDiff ) .
 //    二 , **before / after** : 参与对比的两份 VersionVO , 原样留一份供调用方取用 .
 //    三 , **summary / chunkDelta** : 两笔总账 .
 //    四 , **files / folders** : 两块明细 .
@@ -32,7 +32,7 @@
 //    全部字段都是 final 的 record 分量 .
 //
 // 职责和边界 :
-//    1. 只承载数据 . 计算全在 VersionDiffEngine .
+//    1. 只承载数据 . 计算全在 versionDiffEngine 模块 .
 //    2. 列表次序确定 : 一律按路径排序 , 便于稳定呈现与测试 .
 //    3. 边界 : 不格式化 , 不输出 , 不写库 , 不改任何一版 .
 //

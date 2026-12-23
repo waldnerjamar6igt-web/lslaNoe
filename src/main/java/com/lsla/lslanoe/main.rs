@@ -1,4 +1,4 @@
-use lslaNoe::lslaNoeApplication::lslaNoeApplication;
+use lslaNoe::lslaNoeApplication;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

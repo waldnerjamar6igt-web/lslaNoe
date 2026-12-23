@@ -1,24 +1,20 @@
 use super::shellError;
-use super::shellLexerModule::{shellLexer, shellToken, shellTokenKind};
+use super::shellLexer::{self, shellToken, shellTokenKind};
 use super::{
     isValidVariableName, shellAndOr, shellAndOrBranch, shellAndOrOperator, shellAssignment,
     shellPipeline, shellRedirection, shellRedirectionOp, shellScript, shellSimpleCommand,
     shellWord, wordPart,
 };
 
-/* Shell 语法分析器：把记号流解析为脚本 AST。
+/* Shell 语法分析模块：parse 把脚本文本解析为脚本 AST。
 优先级从低到高：列表（; / 换行） → 条件链（&& / ||） → 管道（|，可前置 !） → 简单命令。 */
-pub struct shellParser;
-
-impl shellParser {
-    pub fn parse(source: &str) -> Result<shellScript, shellError> {
-        let tokens = shellLexer::tokenize(source)?;
-        let mut state = parserState {
-            tokens,
-            position: 0,
-        };
-        state.parseScript()
-    }
+pub fn parse(source: &str) -> Result<shellScript, shellError> {
+    let tokens = shellLexer::tokenize(source)?;
+    let mut state = parserState {
+        tokens,
+        position: 0,
+    };
+    state.parseScript()
 }
 
 struct parserState {

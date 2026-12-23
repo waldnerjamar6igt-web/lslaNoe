@@ -108,17 +108,17 @@ mod testSupport;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use lslaNoe::error::error;
 use lslaNoe::module::Core::applicationService::queryService::fileVO;
 use lslaNoe::module::Core::applicationService::queryService::folderNodeVO;
 use lslaNoe::module::Core::applicationService::queryService::versionVO;
+use lslaNoe::module::Core::domain::versionDiffEngine::cmpDiff;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::contentBasis;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileDiff;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::folderChangeKind;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::moveKind;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::versionDiff;
-use lslaNoe::module::Core::domain::versionDiffEngine::versionDiffEngine;
-use lslaNoe::error::error;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
 use lslaNoe::module::Core::Infru::system::posix::posixFilePermission as P;
 use lslaNoe::module::Core::Infru::system::time::instant;
@@ -240,7 +240,7 @@ fn 同一文件原地改内容() {
     let before = vo(100, vec![file("a.txt", 10, &["h1", "h2"], Some(500))]);
     let after = vo(101, vec![file("a.txt", 12, &["h1", "h3"], Some(500))]);
 
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.operation, fileOperation::contentChanged);
@@ -262,7 +262,7 @@ fn 同一文件原地改内容() {
 fn 同一文件换了目录() {
     let before = vo(100, vec![file("old/x.bin", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("new/x.bin", 10, &["h1"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.operation, fileOperation::moved);
@@ -283,7 +283,7 @@ fn 同一文件换了目录() {
 fn 同一文件改名() {
     let before = vo(100, vec![file("dir/a.txt", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("dir/b.txt", 10, &["h1"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.operation, fileOperation::moved);
@@ -298,7 +298,7 @@ fn 同一文件改名() {
 fn 同一文件既改名又换目录() {
     let before = vo(100, vec![file("a/x.txt", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("b/y.txt", 10, &["h1"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.moveKind, Some(moveKind::renamedAndRelocated));
@@ -314,7 +314,7 @@ fn 同一文件既改名又换目录() {
 fn 搬家同时改内容仍是一条记录() {
     let before = vo(100, vec![file("a.bin", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("b.bin", 30, &["h2", "h3"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.operation, fileOperation::moved);
@@ -330,7 +330,7 @@ fn 搬家同时改内容仍是一条记录() {
 fn 同路径身份不同是删一条加一条() {
     let before = vo(100, vec![file("a.txt", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("a.txt", 10, &["h1"], Some(777))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert_eq!(diff.files.len(), 2);
     assert!(diff
@@ -353,7 +353,7 @@ fn 同路径身份不同是删一条加一条() {
 fn 删除消失与新增() {
     let before = vo(100, vec![file("gone.bin", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("fresh.bin", 20, &["h2"], Some(501))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert_eq!(diffOf(&diff, "fresh.bin").operation, fileOperation::added);
     assert_eq!(diffOf(&diff, "gone.bin").operation, fileOperation::removed);
@@ -368,7 +368,7 @@ fn 删除消失与新增() {
 fn 完全未变的文件不出记录() {
     let before = vo(100, vec![file("same.bin", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("same.bin", 10, &["h1"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert!(diff.files.is_empty());
     assert_eq!(diff.summary.unchanged, 1);
@@ -384,7 +384,7 @@ fn 只改属性() {
         101,
         vec![fileWithExtraPerm("a.txt", 10, &["h1"], Some(500))],
     );
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.operation, fileOperation::metadataChanged);
@@ -421,7 +421,7 @@ fn 文件夹只判增删不判迁移与属性() {
         vec![],
     );
 
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     assert_eq!(folderKindOf(&diff, "old"), folderChangeKind::removed);
     assert_eq!(folderKindOf(&diff, "new"), folderChangeKind::added);
     assert_eq!(diff.folders.len(), 2);
@@ -446,9 +446,7 @@ fn chunk账复用与可回收与新存() {
             file("b", 10, &["s2", "only-after"], Some(501)),
         ],
     );
-    let d = versionDiffEngine::cmpDiff(&before, &after)
-        .unwrap()
-        .chunkDelta;
+    let d = cmpDiff(&before, &after).unwrap().chunkDelta;
 
     assert_eq!(d.chunksBefore, 3);
     assert_eq!(d.onlyInBefore, 1);
@@ -479,7 +477,7 @@ fn 单文件型repo可对比() {
         vec![file("", 12, &["h1", "h2"], Some(500))],
         None,
     );
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert_eq!(only(&diff).operation, fileOperation::contentChanged);
     assert!(diff.folders.is_empty());
@@ -492,7 +490,7 @@ fn 单文件型repo可对比() {
 fn 身份缺失时退回按路径配对() {
     let before = vo(100, vec![file("a.txt", 10, &["h1"], None)]);
     let after = vo(101, vec![file("a.txt", 11, &["h2"], None)]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert_eq!(only(&diff).operation, fileOperation::contentChanged);
     assert!(diff.notes.iter().any(|n| n.contains("缺少历史内部身份")));
@@ -517,7 +515,7 @@ fn 身份缺失的文件不会与有身份的文件互配() {
             file("keep.bin", 5, &["k"], Some(501)),
         ],
     );
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
 
     assert_eq!(diff.summary.moved, 0);
     assert_eq!(diff.summary.added, 1);
@@ -531,7 +529,7 @@ fn 身份缺失的文件不会与有身份的文件互配() {
 fn 清单不可用时降级为大小与修改时刻() {
     let before = vo(100, vec![file("big.bin", 4096, &[], Some(500))]);
     let after = vo(101, vec![fileAt("big.bin", 4096, &[], Some(500), t1())]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(
@@ -556,10 +554,7 @@ fn 跨仓库拒绝比对() {
         vec![file("a", 10, &["h1"], Some(1))],
         None,
     );
-    assert!(matches!(
-        versionDiffEngine::cmpDiff(&a, &b),
-        Err(error::illegalArgument(_))
-    ));
+    assert!(matches!(cmpDiff(&a, &b), Err(error::illegalArgument(_))));
 }
 
 /* 职责实现 :
@@ -575,7 +570,7 @@ fn 同一版本内路径重复即报错() {
         ],
     );
     assert!(matches!(
-        versionDiffEngine::cmpDiff(&bad, &vo(101, vec![])),
+        cmpDiff(&bad, &vo(101, vec![])),
         Err(error::illegalState(_))
     ));
 }
@@ -587,7 +582,7 @@ fn 同一版本内路径重复即报错() {
 fn 顶层文件改名只算改名() {
     let before = vo(100, vec![file("a.txt", 10, &["h1"], Some(500))]);
     let after = vo(101, vec![file("b.txt", 10, &["h1"], Some(500))]);
-    let diff = versionDiffEngine::cmpDiff(&before, &after).unwrap();
+    let diff = cmpDiff(&before, &after).unwrap();
     let d = only(&diff);
 
     assert_eq!(d.moveKind, Some(moveKind::renamed));

@@ -61,35 +61,31 @@ impl commandOutput {
     }
 }
 
-/* 执行器门面：引擎每次调用创建临时上下文，全部状态仍写回传入的 session。 */
-pub struct shellExecutor;
-
-impl shellExecutor {
-    pub fn run<A: apiOperations>(
-        api: &mut A,
-        session: &mut shellSession,
-        policy: &dyn shellPolicy,
-        runner: &dyn externalCommandRunner,
-        cancel: &shellCancelToken,
-        script: &shellScript,
-    ) -> shellRunResult {
-        let mut context = executionContext {
-            api,
-            session,
-            policy,
-            runner,
-            cancel,
-            exitRequested: false,
-            cancelled: false,
-        };
-        let output = context.executeList(&script.items);
-        shellRunResult {
-            stdout: output.stdout,
-            stderr: output.stderr,
-            exitCode: output.exitCode,
-            exitRequested: context.exitRequested,
-            cancelled: context.cancelled,
-        }
+/* 执行入口：引擎每次调用 run 创建临时上下文，全部状态仍写回传入的 session。 */
+pub fn run<A: apiOperations>(
+    api: &mut A,
+    session: &mut shellSession,
+    policy: &dyn shellPolicy,
+    runner: &dyn externalCommandRunner,
+    cancel: &shellCancelToken,
+    script: &shellScript,
+) -> shellRunResult {
+    let mut context = executionContext {
+        api,
+        session,
+        policy,
+        runner,
+        cancel,
+        exitRequested: false,
+        cancelled: false,
+    };
+    let output = context.executeList(&script.items);
+    shellRunResult {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        exitCode: output.exitCode,
+        exitRequested: context.exitRequested,
+        cancelled: context.cancelled,
     }
 }
 

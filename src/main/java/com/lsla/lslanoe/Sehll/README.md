@@ -266,7 +266,7 @@ pub trait externalCommandRunner: Send + Sync {
 }
 ```
 
-- 默认实现 `osCommandRunner`：`Command` 显式设置 cwd 与导出环境（`env_clear` + 传入快照）、字节级 stdin/stdout/stderr、Unix 信号退出码映射为 `128 + signal`；
+- 默认实现 `osCommandRunner::run`（模块级自由函数，以函数指针实现 `externalCommandRunner`）：`Command` 显式设置 cwd 与导出环境（`env_clear` + 传入快照）、字节级 stdin/stdout/stderr、Unix 信号退出码映射为 `128 + signal`；
 - 等待期间每 5ms 检查取消令牌，取消时 kill 子进程并返回退出码 `130`；
 - 测试或宿主可注入自定义 runner（沙箱、容器、权限降级、远程执行等），统一策略仍由 Shell 层判定。
 

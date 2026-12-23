@@ -1,15 +1,13 @@
 // 包释意 :
 //    **版本对比引擎** .
 //    一个层 = 一个包 : 对比这件事的全部件都在这里 ——
-//    引擎 ( VersionDiffEngine ) , 结论模型 ( VersionDiff ) ,
+//    自由函数 cmpDiff , 结论模型 ( VersionDiff ) ,
 //    以及结论里的各个口径 ( FileDiff / FolderDiff / DiffSummary /
 //    MetadataChange / ContentChange / ChunkDelta ) .
 //
 //    **它为什么叫 "Engine"** :
-//    因为它对外只有一件事 : 一个静态函数 cmpDiff( 前 , 后 ) .
+//    因为它对外只有一件事 : 一个纯函数 cmpDiff( 前 , 后 ) .
 //    它没有状态 , 不读库 , 不取锁 —— 输入两份快照 , 输出一份结论 .
-//    原话 : "VersionDiffEngine 是一个函数类对象 , 只提供静态函数调用" .
-//    故包名与类名同名 : 讲"包"时指的是这台引擎的那一套件 .
 //    原话 : "将 versionDiff 包 改为 versionDiffEngine 包" .
 //
 //    **它的输入是只读快照 , 不是 Version 实例** :
@@ -34,4 +32,4 @@
 pub mod others;
 #[path = "versionDiffEngine.rs"]
 mod versionDiffEngineModule;
-pub use versionDiffEngineModule::versionDiffEngine;
+pub use versionDiffEngineModule::cmpDiff;

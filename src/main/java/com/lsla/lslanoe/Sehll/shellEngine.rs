@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use super::shellCancelToken;
-use super::shellExecutorModule::shellExecutor;
+use super::shellError;
+use super::shellExecutor;
 use super::shellParser;
 use super::shellPolicy;
 use super::shellPolicyConfig;
 use super::shellRunResult;
 use super::shellSession;
-use super::{externalCommandRunner, osCommandRunner};
+use super::{externalCommandRunner, externalInvocation, externalResult, osCommandRunner};
 use crate::API::apiOperations;
 
 /* 内嵌 Shell 引擎：组合 API 抽象层、安全策略、外部命令执行器与进程内会话状态。
@@ -56,7 +57,14 @@ impl<A: apiOperations> shellEngine<A> {
 
     /* 使用具体策略实现与默认 OS 外部执行器构造引擎。 */
     pub fn withPolicy<P: shellPolicy + 'static>(api: A, policy: P) -> Self {
-        Self::new(api, Arc::new(policy), Arc::new(osCommandRunner))
+        Self::new(
+            api,
+            Arc::new(policy),
+            Arc::new(
+                osCommandRunner::run
+                    as fn(&externalInvocation<'_>) -> Result<externalResult, shellError>,
+            ),
+        )
     }
 
     /* 使用具体策略与具体外部执行器构造引擎（便于测试/沙箱注入）。 */

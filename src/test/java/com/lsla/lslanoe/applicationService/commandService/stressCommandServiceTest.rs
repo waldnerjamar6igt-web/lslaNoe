@@ -29,10 +29,11 @@ use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use lslaNoe::module::Core::domain::mapper::chunkManager;
-use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::error::error;
 use lslaNoe::error::result;
+use lslaNoe::module::Core::applicationService::commandService;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::repository::repo::repo;
 use stressSupport::{stressChunkManager, stressEnvironment};
 use testSupport::{tempDir, writeRandom};
 
@@ -52,7 +53,7 @@ fn createRepo(env: &stressEnvironment, prefix: &str) -> (PathBuf, PathBuf, i64) 
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("base.bin"), b"base-content").unwrap();
     let mut layer = env.newLayer();
-    let repo = layer.generateRepo(&target).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
     (root, target, repo.getRepoId())
 }
 
@@ -64,7 +65,7 @@ fn backupWithContent(
 ) -> i64 {
     fs::write(target.join("data.bin"), dataContent.as_bytes()).unwrap();
     let mut layer = env.newLayer();
-    layer.backUpRepo(repoId).unwrap()
+    commandService::backUpRepo(&mut layer, repoId).unwrap()
 }
 
 fn joinResult<t>(handle: thread::JoinHandle<result<t>>, label: &str) -> result<t> {
@@ -158,7 +159,7 @@ fn 同仓多备份可并行通过门锁() {
     let envA = env.clone();
     let handleA = thread::spawn(move || {
         let mut layer = envA.newLayer();
-        layer.backUpRepo(repoId)
+        commandService::backUpRepo(&mut layer, repoId)
     });
     assert!(
         env.control
@@ -170,7 +171,7 @@ fn 同仓多备份可并行通过门锁() {
     let envB = env.clone();
     let handleB = thread::spawn(move || {
         let mut layer = envB.newLayer();
-        layer.backUpRepo(repoId)
+        commandService::backUpRepo(&mut layer, repoId)
     });
     assert!(
         env.control
@@ -207,7 +208,7 @@ fn 同仓多删版本可并行通过门锁() {
     let envA = env.clone();
     let handleA = thread::spawn(move || {
         let mut layer = envA.newLayer();
-        layer.removeVersion(versionA)
+        commandService::removeVersion(&mut layer, versionA)
     });
     if !env
         .control
@@ -223,7 +224,7 @@ fn 同仓多删版本可并行通过门锁() {
     let envB = env.clone();
     let handleB = thread::spawn(move || {
         let mut layer = envB.newLayer();
-        layer.removeVersion(versionB)
+        commandService::removeVersion(&mut layer, versionB)
     });
     assert!(
         env.control
@@ -254,7 +255,7 @@ fn 备份持锁时删版本与删仓库都被阻塞() {
     let envBackup = env.clone();
     let backupHandle = thread::spawn(move || {
         let mut layer = envBackup.newLayer();
-        layer.backUpRepo(repoId)
+        commandService::backUpRepo(&mut layer, repoId)
     });
     assert!(
         env.control
@@ -267,7 +268,7 @@ fn 备份持锁时删版本与删仓库都被阻塞() {
     let (removeVersionDone, removeVersionResult) = mpsc::channel();
     let removeVersionHandle = thread::spawn(move || {
         let mut layer = envRemoveVersion.newLayer();
-        let outcome = layer.removeVersion(version);
+        let outcome = commandService::removeVersion(&mut layer, version);
         let _ = removeVersionDone.send(());
         outcome
     });
@@ -289,7 +290,7 @@ fn 备份持锁时删版本与删仓库都被阻塞() {
     let (removeRepoDone, removeRepoResult) = mpsc::channel();
     let removeRepoHandle = thread::spawn(move || {
         let mut layer = envRemoveRepo.newLayer();
-        let outcome = layer.removeRepo(repoId);
+        let outcome = commandService::removeRepo(&mut layer, repoId);
         let _ = removeRepoDone.send(());
         outcome
     });
@@ -339,7 +340,7 @@ fn 还原持锁阻断同库异版删除与删仓库但允许备份() {
     let restoreOutForThread = restoreOut.clone();
     let restoreHandle = thread::spawn(move || {
         let mut layer = envRestore.newLayer();
-        let outcome = layer.restoreVersionTo(versionA, &restoreOutForThread);
+        let outcome = commandService::restoreVersionTo(&mut layer, versionA, &restoreOutForThread);
         (outcome, restoreOutForThread)
     });
     assert!(
@@ -353,7 +354,7 @@ fn 还原持锁阻断同库异版删除与删仓库但允许备份() {
     let (backupDone, backupResult) = mpsc::channel();
     let backupHandle = thread::spawn(move || {
         let mut layer = envBackup.newLayer();
-        let outcome = layer.backUpRepo(repoId);
+        let outcome = commandService::backUpRepo(&mut layer, repoId);
         let _ = backupDone.send(());
         outcome
     });
@@ -369,7 +370,7 @@ fn 还原持锁阻断同库异版删除与删仓库但允许备份() {
     let (removeBDone, removeBResult) = mpsc::channel();
     let removeBHandle = thread::spawn(move || {
         let mut layer = envRemoveB.newLayer();
-        let outcome = layer.removeVersion(versionB);
+        let outcome = commandService::removeVersion(&mut layer, versionB);
         let _ = removeBDone.send(());
         outcome
     });
@@ -377,7 +378,7 @@ fn 还原持锁阻断同库异版删除与删仓库但允许备份() {
     let (removeRepoDone, removeRepoResult) = mpsc::channel();
     let removeRepoHandle = thread::spawn(move || {
         let mut layer = envRemoveRepo.newLayer();
-        let outcome = layer.removeRepo(repoId);
+        let outcome = commandService::removeRepo(&mut layer, repoId);
         let _ = removeRepoDone.send(());
         outcome
     });
@@ -435,14 +436,14 @@ fn 备份失败在事务中回滚并释放锁() {
 
     let failing = failingChunkManager::new(env.chunks.clone(), true, false);
     let mut failingLayer = env.newLayerWithChunks(failing);
-    let failure = failingLayer.backUpRepo(repoId);
+    let failure = commandService::backUpRepo(&mut failingLayer, repoId);
     assert!(matches!(failure, Err(error::illegalState(_))));
 
     assert_eq!(env.repoVersionIds(repoId).unwrap(), vec![initial]);
     assert_eq!(env.table1Keys(), HashSet::from([initial]));
 
     let mut normalLayer = env.newLayer();
-    normalLayer.removeVersion(initial).unwrap();
+    commandService::removeVersion(&mut normalLayer, initial).unwrap();
     assert!(env.repoVersionIds(repoId).unwrap().is_empty());
     assert!(env.versionIds().is_empty());
     assert!(env.chunkHashes(repoId).is_empty());
@@ -462,7 +463,7 @@ fn 清理失败在事务中回滚并释放锁() {
 
     let failing = failingChunkManager::new(env.chunks.clone(), false, true);
     let mut failingLayer = env.newLayerWithChunks(failing);
-    let failure = failingLayer.removeVersion(version);
+    let failure = commandService::removeVersion(&mut failingLayer, version);
     assert!(matches!(failure, Err(error::illegalState(_))));
 
     assert_eq!(env.repoVersionIds(repoId).unwrap(), vec![version]);
@@ -470,7 +471,7 @@ fn 清理失败在事务中回滚并释放锁() {
     assert!(!env.chunkHashes(repoId).is_empty());
 
     let mut normalLayer = env.newLayer();
-    normalLayer.removeVersion(version).unwrap();
+    commandService::removeVersion(&mut normalLayer, version).unwrap();
     assert!(env.repoVersionIds(repoId).unwrap().is_empty());
     assert!(env.chunkHashes(repoId).is_empty());
     assert!(env.table2OwnerHashes(repoId).is_empty());
@@ -491,7 +492,7 @@ fn 还原异常panic时门锁守卫自动释放锁() {
     let mut layer = env.newLayerWithChunks(panicking);
 
     let panicResult = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        layer.restoreVersionTo(version, &out)
+        commandService::restoreVersionTo(&mut layer, version, &out)
     }));
     assert!(panicResult.is_err(), "预期还原过程中发生 panic");
 
@@ -499,7 +500,7 @@ fn 还原异常panic时门锁守卫自动释放锁() {
     let (done, result) = mpsc::channel();
     let handle = thread::spawn(move || {
         let mut layer = envRemove.newLayer();
-        let outcome = layer.removeVersion(version);
+        let outcome = commandService::removeVersion(&mut layer, version);
         let _ = done.send(());
         outcome
     });
@@ -542,7 +543,7 @@ fn 多轮并发备份删版本循环收敛一致() {
             )
             .unwrap();
             let mut layer = envBackup.newLayer();
-            let versionId = layer.backUpRepo(repoId).unwrap();
+            let versionId = commandService::backUpRepo(&mut layer, repoId).unwrap();
             created.push(versionId);
             versionSender.send(versionId).unwrap();
         }
@@ -559,7 +560,7 @@ fn 多轮并发备份删版本循环收敛一致() {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("等待备份版本超时");
             let mut layer = envRemove.newLayer();
-            outcomes.push(layer.removeVersion(versionId));
+            outcomes.push(commandService::removeVersion(&mut layer, versionId));
         }
         outcomes
     });
@@ -619,7 +620,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
     /* repo2：独立内容，压力期间被删仓库。 */
     let (root2, target2, repo2Id) = createRepo(&env, "stress-mix-repo2");
     writeRandom(&target2.join("other.bin"), 2048, 999);
-    let _ = env.newLayer().backUpRepo(repo2Id).unwrap();
+    let _ = commandService::backUpRepo(&mut env.newLayer(), repo2Id).unwrap();
 
     let backupThreadCount = 4usize;
     let backupPerThread = 20usize;
@@ -640,7 +641,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 let mut created = Vec::new();
                 for _ in 0..backupPerThread {
                     let mut layer = envThread.newLayer();
-                    let versionId = layer.backUpRepo(repo1Id).unwrap();
+                    let versionId = commandService::backUpRepo(&mut layer, repo1Id).unwrap();
                     created.push(versionId);
                 }
                 stressThreadOutcome::backups(created)
@@ -665,7 +666,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 let mut outcomes = Vec::new();
                 for versionId in chunk {
                     let mut layer = envThread.newLayer();
-                    outcomes.push(layer.removeVersion(versionId));
+                    outcomes.push(commandService::removeVersion(&mut layer, versionId));
                 }
                 stressThreadOutcome::removes(outcomes)
             }),
@@ -683,7 +684,11 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 for _ in 0..restorePerThread {
                     let out = tempDir("stress-mix-restore");
                     let mut layer = envThread.newLayer();
-                    outcomes.push(layer.restoreVersionTo(keepVersion, &out));
+                    outcomes.push(commandService::restoreVersionTo(
+                        &mut layer,
+                        keepVersion,
+                        &out,
+                    ));
                     let _ = fs::remove_dir_all(&out);
                 }
                 stressThreadOutcome::restores(outcomes)
@@ -701,7 +706,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 let mut outcomes = Vec::new();
                 for _ in 0..20 {
                     let mut layer = envThread.newLayer();
-                    outcomes.push(layer.maintainRepoPathStatus(repo1Id));
+                    outcomes.push(commandService::maintainRepoPathStatus(&mut layer, repo1Id));
                 }
                 stressThreadOutcome::maintains(outcomes)
             }),
@@ -716,7 +721,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
             thread::spawn(move || {
                 barrierThread.wait();
                 let mut layer = envThread.newLayer();
-                stressThreadOutcome::removeRepo(layer.removeRepo(repo2Id))
+                stressThreadOutcome::removeRepo(commandService::removeRepo(&mut layer, repo2Id))
             }),
         ));
     }
@@ -730,7 +735,7 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 barrierThread.wait();
                 let failing = failingChunkManager::new(envThread.chunks.clone(), true, false);
                 let mut layer = envThread.newLayerWithChunks(failing);
-                stressThreadOutcome::failingBackup(layer.backUpRepo(repo1Id))
+                stressThreadOutcome::failingBackup(commandService::backUpRepo(&mut layer, repo1Id))
             }),
         ));
     }
@@ -744,7 +749,10 @@ fn 多线程全场景压力下数据一致且无死锁() {
                 barrierThread.wait();
                 let failing = failingChunkManager::new(envThread.chunks.clone(), false, true);
                 let mut layer = envThread.newLayerWithChunks(failing);
-                stressThreadOutcome::failingClean(layer.removeVersion(failCleanVersion))
+                stressThreadOutcome::failingClean(commandService::removeVersion(
+                    &mut layer,
+                    failCleanVersion,
+                ))
             }),
         ));
     }

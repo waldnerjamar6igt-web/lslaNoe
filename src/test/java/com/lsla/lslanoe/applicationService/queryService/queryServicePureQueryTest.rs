@@ -23,15 +23,17 @@ mod testSupport;
 use std::fs;
 use std::path::PathBuf;
 
-use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::error::error;
+use lslaNoe::module::Core::applicationService::commandService::{self, commandPorts};
 use lslaNoe::module::Core::applicationService::lock::repoLockManager;
-use lslaNoe::module::Core::applicationService::queryService::queryService;
+use lslaNoe::module::Core::applicationService::queryService::{
+    cmpVersionDiff, getRepo, getRepoStats, getVersion, listRepos, listVersions,
+};
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::others::metainfo::file;
 use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
 use lslaNoe::module::Core::domain::repository::repo::pathStatus;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
-use lslaNoe::error::error;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
 use lslaNoe::module::Core::Infru::system::time::duration;
 use lslaNoe::module::Core::Infru::system::time::epoch;
@@ -177,8 +179,7 @@ fn 仓库列表与详情反映状态与自动备份() {
         },
     );
 
-    let service = queryService::new(&mapper);
-    let repos = service.listRepos().unwrap();
+    let repos = listRepos(&mapper).unwrap();
     assert_eq!(repos.len(), 2);
     assert_eq!(repos[0].repoId, 10);
     assert_eq!(repos[1].repoId, 20);
@@ -189,14 +190,14 @@ fn 仓库列表与详情反映状态与自动备份() {
     assert_eq!(repos[1].targetPath, Some(PathBuf::from("/tmp/q20")));
     assert_eq!(repos[1].pathStatus, pathStatus::unreachable);
 
-    let detail20 = service.getRepo(20).unwrap();
+    let detail20 = getRepo(&mapper, 20).unwrap();
     assert_eq!(detail20.versionCount, 2);
     assert_eq!(detail20.earliestVersionTime, Some(fromEpochSecond(100)));
     assert_eq!(detail20.latestVersionTime, Some(fromEpochSecond(300)));
     assert_eq!(detail20.autoBackupInterval, Some(duration::from_secs(60)));
     assert_eq!(detail20.nextAutoBackupTime, Some(fromEpochSecond(70)));
 
-    let detail10 = service.getRepo(10).unwrap();
+    let detail10 = getRepo(&mapper, 10).unwrap();
     assert_eq!(detail10.versionCount, 0);
     assert_eq!(detail10.earliestVersionTime, None);
     assert_eq!(detail10.latestVersionTime, None);
@@ -204,7 +205,7 @@ fn 仓库列表与详情反映状态与自动备份() {
     assert_eq!(detail10.nextAutoBackupTime, None);
 
     assert!(matches!(
-        service.getRepo(99),
+        getRepo(&mapper, 99),
         Err(error::illegalArgument(_))
     ));
 }
@@ -237,8 +238,7 @@ fn 版本分页排序越界并跳过缺失版本() {
     }
     /* 102 已从版本表删除，但 repo 的 id 列表里还留着它（模拟读到稍旧数据）。 */
 
-    let service = queryService::new(&mapper);
-    let page1 = service.listVersions(1, 1, 2).unwrap();
+    let page1 = listVersions(&mapper, 1, 1, 2).unwrap();
     assert_eq!(page1.total, 5);
     assert_eq!(page1.totalPages(), 3);
     assert_eq!(
@@ -246,33 +246,33 @@ fn 版本分页排序越界并跳过缺失版本() {
         vec![105, 104]
     );
 
-    let page2 = service.listVersions(1, 2, 2).unwrap();
+    let page2 = listVersions(&mapper, 1, 2, 2).unwrap();
     assert_eq!(page2.total, 5);
     assert_eq!(
         page2.items.iter().map(|v| v.versionId).collect::<Vec<_>>(),
         vec![103]
     );
 
-    let page3 = service.listVersions(1, 3, 2).unwrap();
+    let page3 = listVersions(&mapper, 1, 3, 2).unwrap();
     assert_eq!(
         page3.items.iter().map(|v| v.versionId).collect::<Vec<_>>(),
         vec![101]
     );
 
-    let page4 = service.listVersions(1, 4, 2).unwrap();
+    let page4 = listVersions(&mapper, 1, 4, 2).unwrap();
     assert!(page4.items.is_empty());
     assert_eq!(page4.total, 5);
 
     assert!(matches!(
-        service.listVersions(1, 0, 2),
+        listVersions(&mapper, 1, 0, 2),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.listVersions(1, 1, 0),
+        listVersions(&mapper, 1, 1, 0),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.listVersions(99, 1, 10),
+        listVersions(&mapper, 99, 1, 10),
         Err(error::illegalArgument(_))
     ));
 }
@@ -359,8 +359,7 @@ fn 版本详情呈现元信息树与字节合计() {
         vec![single],
     );
 
-    let service = queryService::new(&mapper);
-    let detail = service.getVersion(200).unwrap();
+    let detail = getVersion(&mapper, 200).unwrap();
     assert_eq!(detail.summary.versionId, 200);
     assert_eq!(detail.summary.repoId, 1);
     assert_eq!(detail.totalBytes, 50);
@@ -399,14 +398,14 @@ fn 版本详情呈现元信息树与字节合计() {
     );
     assert_eq!(tree.children[0].children[0].relativePath, "a/nested");
 
-    let singleDetail = service.getVersion(201).unwrap();
+    let singleDetail = getVersion(&mapper, 201).unwrap();
     assert!(singleDetail.folderTree.is_none());
     assert_eq!(singleDetail.totalBytes, 5);
     assert_eq!(singleDetail.files.len(), 1);
     assert_eq!(singleDetail.files[0].relativePath, "");
 
     assert!(matches!(
-        service.getVersion(999),
+        getVersion(&mapper, 999),
         Err(error::illegalArgument(_))
     ));
 }
@@ -479,8 +478,7 @@ fn 仓库统计覆盖空仓重叠路径与缺失版本() {
     );
     /* 104 不存在：统计应跳过。 */
 
-    let service = queryService::new(&mapper);
-    let empty = service.getRepoStats(10).unwrap();
+    let empty = getRepoStats(&mapper, 10).unwrap();
     assert_eq!(
         (
             empty.versionCount,
@@ -492,7 +490,7 @@ fn 仓库统计覆盖空仓重叠路径与缺失版本() {
         (0, 0, 0, 0, 0)
     );
 
-    let stats = service.getRepoStats(1).unwrap();
+    let stats = getRepoStats(&mapper, 1).unwrap();
     assert_eq!(stats.repoId, 1);
     assert_eq!(stats.versionCount, 3);
     assert_eq!(stats.fileCount, 4);
@@ -501,7 +499,7 @@ fn 仓库统计覆盖空仓重叠路径与缺失版本() {
     assert_eq!(stats.multiVersionPaths, 1);
 
     assert!(matches!(
-        service.getRepoStats(99),
+        getRepoStats(&mapper, 99),
         Err(error::illegalArgument(_))
     ));
 }
@@ -513,7 +511,7 @@ fn 仓库统计覆盖空仓重叠路径与缺失版本() {
 #[test]
 fn 版本对比使用真实快照并拦截跨仓与缺失() {
     let (mapper, chunks) = testSupport::newSqlitePair("pureQuery");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -527,23 +525,21 @@ fn 版本对比使用真实快照并拦截跨仓与缺失() {
     fs::write(targetA.join("a.txt"), &content).unwrap();
     fs::create_dir(targetA.join("sub")).unwrap();
     fs::write(targetA.join("sub/b.txt"), "world!").unwrap();
-    let repoA = layer.generateRepo(&targetA).unwrap();
-    let v1 = layer.backUpRepo(repoA.getRepoId()).unwrap();
+    let repoA = commandService::generateRepo(&mut layer, &targetA).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repoA.getRepoId()).unwrap();
     let tail = content.len() - 200;
     for byte in &mut content[tail..] {
         *byte = b'b';
     }
     fs::write(targetA.join("a.txt"), &content).unwrap();
-    let v2 = layer.backUpRepo(repoA.getRepoId()).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repoA.getRepoId()).unwrap();
 
     let targetB = tempDir("pure-query-diff-b");
     fs::write(targetB.join("c.txt"), "other").unwrap();
-    let repoB = layer.generateRepo(&targetB).unwrap();
-    let vB = layer.backUpRepo(repoB.getRepoId()).unwrap();
+    let repoB = commandService::generateRepo(&mut layer, &targetB).unwrap();
+    let vB = commandService::backUpRepo(&mut layer, repoB.getRepoId()).unwrap();
 
-    let service = queryService::new(&mapper);
-
-    let diff = service.cmpVersionDiff(v1, v2).unwrap();
+    let diff = cmpVersionDiff(&mapper, v1, v2).unwrap();
     assert_eq!(diff.repoId, repoA.getRepoId());
     assert_eq!(diff.before.versionId, v1);
     assert_eq!(diff.after.versionId, v2);
@@ -555,7 +551,7 @@ fn 版本对比使用真实快照并拦截跨仓与缺失() {
     assert_eq!(changed.operation, fileOperation::contentChanged);
     assert!(changed.contentChanged);
 
-    let reverse = service.cmpVersionDiff(v2, v1).unwrap();
+    let reverse = cmpVersionDiff(&mapper, v2, v1).unwrap();
     assert_eq!(reverse.before.versionId, v2);
     assert_eq!(reverse.after.versionId, v1);
     let changedReverse = reverse
@@ -565,15 +561,15 @@ fn 版本对比使用真实快照并拦截跨仓与缺失() {
         .unwrap();
     assert_eq!(changedReverse.operation, fileOperation::contentChanged);
 
-    let same = service.cmpVersionDiff(v1, v1).unwrap();
+    let same = cmpVersionDiff(&mapper, v1, v1).unwrap();
     assert!(same.files.is_empty());
 
     assert!(matches!(
-        service.cmpVersionDiff(v1, vB),
+        cmpVersionDiff(&mapper, v1, vB),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.cmpVersionDiff(v1, 999_999_999),
+        cmpVersionDiff(&mapper, v1, 999_999_999),
         Err(error::illegalState(_))
     ));
 
@@ -589,7 +585,7 @@ fn 版本对比使用真实快照并拦截跨仓与缺失() {
 #[test]
 fn 命令变更后纯查询视图保持一致() {
     let (mapper, chunks) = testSupport::newSqlitePair("pureQuery");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -601,40 +597,38 @@ fn 命令变更后纯查询视图保持一致() {
     fs::write(target.join("a.txt"), "one").unwrap();
     fs::create_dir(target.join("sub")).unwrap();
     fs::write(target.join("sub/b.txt"), "shared").unwrap();
-    let repo = layer.generateRepo(&target).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
     let repoId = repo.getRepoId();
-    let service = queryService::new(&mapper);
 
     /* 空仓视图。 */
-    let initial = service.listRepos().unwrap();
+    let initial = listRepos(&mapper).unwrap();
     assert_eq!(initial.len(), 1);
     assert_eq!(initial[0].repoId, repoId);
     assert_eq!(initial[0].versionCount, 0);
-    let detail0 = service.getRepo(repoId).unwrap();
+    let detail0 = getRepo(&mapper, repoId).unwrap();
     assert_eq!(detail0.versionCount, 0);
     assert_eq!(detail0.earliestVersionTime, None);
     assert_eq!(detail0.latestVersionTime, None);
-    assert!(service
-        .listVersions(repoId, 1, 10)
+    assert!(listVersions(&mapper, repoId, 1, 10)
         .unwrap()
         .items
         .is_empty());
-    let stats0 = service.getRepoStats(repoId).unwrap();
+    let stats0 = getRepoStats(&mapper, repoId).unwrap();
     assert_eq!(
         (stats0.versionCount, stats0.fileCount, stats0.logicalBytes),
         (0, 0, 0)
     );
 
     /* 第一版备份后的视图。 */
-    let v1 = layer.backUpRepo(repoId).unwrap();
-    let detail1 = service.getRepo(repoId).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repoId).unwrap();
+    let detail1 = getRepo(&mapper, repoId).unwrap();
     assert_eq!(detail1.versionCount, 1);
     assert_eq!(detail1.earliestVersionTime, detail1.latestVersionTime);
     assert!(detail1.earliestVersionTime.is_some());
-    let page1 = service.listVersions(repoId, 1, 10).unwrap();
+    let page1 = listVersions(&mapper, repoId, 1, 10).unwrap();
     assert_eq!(page1.total, 1);
     assert_eq!(page1.items[0].versionId, v1);
-    let version1 = service.getVersion(v1).unwrap();
+    let version1 = getVersion(&mapper, v1).unwrap();
     assert_eq!(
         version1
             .files
@@ -644,7 +638,7 @@ fn 命令变更后纯查询视图保持一致() {
         vec!["a.txt", "sub/b.txt"]
     );
     assert_eq!(version1.totalBytes, 9);
-    let stats1 = service.getRepoStats(repoId).unwrap();
+    let stats1 = getRepoStats(&mapper, repoId).unwrap();
     assert_eq!(
         (
             stats1.versionCount,
@@ -659,18 +653,18 @@ fn 命令变更后纯查询视图保持一致() {
 
     /* 第二版备份后的视图。 */
     fs::write(target.join("a.txt"), "two").unwrap();
-    let v2 = layer.backUpRepo(repoId).unwrap();
-    let detail2 = service.getRepo(repoId).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repoId).unwrap();
+    let detail2 = getRepo(&mapper, repoId).unwrap();
     assert_eq!(detail2.versionCount, 2);
     assert!(detail2.earliestVersionTime.is_some());
     assert!(detail2.latestVersionTime.is_some());
-    let page2 = service.listVersions(repoId, 1, 10).unwrap();
+    let page2 = listVersions(&mapper, repoId, 1, 10).unwrap();
     assert_eq!(page2.total, 2);
     assert_eq!(
         page2.items.iter().map(|v| v.versionId).collect::<Vec<_>>(),
         vec![v2, v1]
     );
-    let stats2 = service.getRepoStats(repoId).unwrap();
+    let stats2 = getRepoStats(&mapper, repoId).unwrap();
     assert_eq!(
         (
             stats2.versionCount,
@@ -681,18 +675,18 @@ fn 命令变更后纯查询视图保持一致() {
         ),
         (2, 4, 18, 9, 2)
     );
-    let diff = service.cmpVersionDiff(v1, v2).unwrap();
+    let diff = cmpVersionDiff(&mapper, v1, v2).unwrap();
     assert_eq!(diff.repoId, repoId);
     assert!(!diff.files.is_empty());
 
     /* 删版本后的视图：被删版本不再可查，仓库只剩 v2。 */
-    layer.removeVersion(v1).unwrap();
-    let detail3 = service.getRepo(repoId).unwrap();
+    commandService::removeVersion(&mut layer, v1).unwrap();
+    let detail3 = getRepo(&mapper, repoId).unwrap();
     assert_eq!(detail3.versionCount, 1);
-    let page3 = service.listVersions(repoId, 1, 10).unwrap();
+    let page3 = listVersions(&mapper, repoId, 1, 10).unwrap();
     assert_eq!(page3.total, 1);
     assert_eq!(page3.items[0].versionId, v2);
-    let stats3 = service.getRepoStats(repoId).unwrap();
+    let stats3 = getRepoStats(&mapper, repoId).unwrap();
     assert_eq!(
         (
             stats3.versionCount,
@@ -703,7 +697,7 @@ fn 命令变更后纯查询视图保持一致() {
         (1, 2, 9, 0)
     );
     assert!(matches!(
-        service.getVersion(v1),
+        getVersion(&mapper, v1),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
@@ -720,23 +714,23 @@ fn 命令变更后纯查询视图保持一致() {
     ));
 
     /* 删仓库后的视图：一切查询都如实报告不存在。 */
-    layer.removeRepo(repoId).unwrap();
-    assert!(service.listRepos().unwrap().is_empty());
+    commandService::removeRepo(&mut layer, repoId).unwrap();
+    assert!(listRepos(&mapper).unwrap().is_empty());
     assert!(mapper.listVersionIds(repoId).unwrap().is_empty());
     assert!(matches!(
-        service.getRepo(repoId),
+        getRepo(&mapper, repoId),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.listVersions(repoId, 1, 10),
+        listVersions(&mapper, repoId, 1, 10),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.getRepoStats(repoId),
+        getRepoStats(&mapper, repoId),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        service.getVersion(v2),
+        getVersion(&mapper, v2),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
@@ -751,15 +745,18 @@ fn 命令变更后纯查询视图保持一致() {
     /* 失败备份回滚后，纯查询看不到幽灵版本。 */
     let badTarget = tempDir("pure-query-failed-backup");
     fs::write(badTarget.join("x.txt"), "x").unwrap();
-    let badRepo = layer.generateRepo(&badTarget).unwrap();
+    let badRepo = commandService::generateRepo(&mut layer, &badTarget).unwrap();
     fs::remove_dir_all(&badTarget).unwrap();
-    assert!(layer.backUpRepo(badRepo.getRepoId()).is_err());
+    assert!(commandService::backUpRepo(&mut layer, badRepo.getRepoId()).is_err());
     let badId = badRepo.getRepoId();
-    let badDetail = service.getRepo(badId).unwrap();
+    let badDetail = getRepo(&mapper, badId).unwrap();
     assert_eq!(badDetail.versionCount, 0);
     assert_eq!(badDetail.earliestVersionTime, None);
-    assert!(service.listVersions(badId, 1, 10).unwrap().items.is_empty());
-    let badStats = service.getRepoStats(badId).unwrap();
+    assert!(listVersions(&mapper, badId, 1, 10)
+        .unwrap()
+        .items
+        .is_empty());
+    let badStats = getRepoStats(&mapper, badId).unwrap();
     assert_eq!(
         (
             badStats.versionCount,
@@ -771,10 +768,10 @@ fn 命令变更后纯查询视图保持一致() {
     assert_eq!(testSupport::countVersions(&mapper), 0);
 
     /* 纯查询调用不产生任何写侧调用日志。 */
-    let _ = service.listRepos().unwrap();
-    let _ = service.getRepo(badId).unwrap();
-    let _ = service.listVersions(badId, 1, 10).unwrap();
-    let _ = service.getRepoStats(badId).unwrap();
+    let _ = listRepos(&mapper).unwrap();
+    let _ = getRepo(&mapper, badId).unwrap();
+    let _ = listVersions(&mapper, badId, 1, 10).unwrap();
+    let _ = getRepoStats(&mapper, badId).unwrap();
 
     let _ = fs::remove_dir_all(&target);
 }

@@ -4,5 +4,4 @@
 //    是无状态纯函数工具 , 供领域上下文与内容比较使用 .
 
 #[path = "chunkHashes.rs"]
-mod chunkHashesModule;
-pub use chunkHashesModule::chunkHashes;
+pub mod chunkHashes;

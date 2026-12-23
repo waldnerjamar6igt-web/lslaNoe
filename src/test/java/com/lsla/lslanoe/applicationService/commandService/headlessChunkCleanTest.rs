@@ -20,14 +20,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::error::error;
+use lslaNoe::module::Core::applicationService::commandService::{self, commandPorts};
 use lslaNoe::module::Core::applicationService::lock::repoLockManager;
 use lslaNoe::module::Core::domain::mapper::chunkManager;
 use lslaNoe::module::Core::domain::mapper::commandMapper;
 use lslaNoe::module::Core::domain::repository::repo::pathStatus;
 use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::module::Core::domain::repository::repo::repoFactory;
-use lslaNoe::error::error;
 use lslaNoe::module::Core::Infru::system::time::now;
 use testSupport::{repoRow, sqliteChunkManager, sqliteMapper, versionRow};
 
@@ -130,7 +130,7 @@ fn 删版本时同事务清理表2与chunk文件() {
         &[(100, vec![]), (101, vec!["alive"])],
         &["alive", "orphan-1", "orphan-2"],
     );
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -138,7 +138,7 @@ fn 删版本时同事务清理表2与chunk文件() {
         testSupport::tempDir("headless-chunks"),
     );
 
-    layer.removeVersion(100).unwrap();
+    commandService::removeVersion(&mut layer, 100).unwrap();
     assert!(!testSupport::hasVersion(&mapper, 100));
     assert!(testSupport::hasVersion(&mapper, 101));
     assert_eq!(

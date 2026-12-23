@@ -24,7 +24,7 @@
 //    全部字段都是 final 的 record 分量 .
 //
 // 职责和边界 :
-//    1. 只承载数据 ; 计数口径写死在 VersionDiffEngine 一处 .
+//    1. 只承载数据 ; 计数口径写死在 cmpDiff 一处 .
 //    2. 边界 : bytes 是**文件大小** , 不是 chunk 字节数 ; chunk 侧的账见 ChunkDelta .
 //
 // 一致性 :

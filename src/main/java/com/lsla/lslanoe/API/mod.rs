@@ -49,21 +49,18 @@ mod apiBootstrapModule;
 pub use apiBootstrapModule::openDefaultApi;
 
 #[path = "commandParser.rs"]
-mod commandParserModule;
-pub use commandParserModule::commandParser;
+pub mod commandParser;
 
 #[path = "apiPresenter.rs"]
-mod apiPresenterModule;
-pub use apiPresenterModule::apiPresenter;
+pub mod apiPresenter;
 
 // 统一重导出核心读侧模型与外部装配所需端口，调用方通过 crate::API 使用。
-pub use crate::module::Core::applicationService::commandService::commandService;
+pub use crate::module::Core::applicationService::commandService::commandPorts;
 pub use crate::module::Core::applicationService::lock::lockManager;
 pub use crate::module::Core::applicationService::lock::repoLockManager;
 pub use crate::module::Core::applicationService::queryService::fileSummary;
 pub use crate::module::Core::applicationService::queryService::folderNodeView;
 pub use crate::module::Core::applicationService::queryService::page;
-pub use crate::module::Core::applicationService::queryService::queryService;
 pub use crate::module::Core::applicationService::queryService::repoDetail;
 pub use crate::module::Core::applicationService::queryService::repoStats;
 pub use crate::module::Core::applicationService::queryService::repoSummary;

@@ -82,11 +82,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::error::result;
+use lslaNoe::module::Core::applicationService::commandService::{self, commandPorts};
 use lslaNoe::module::Core::applicationService::lock::repoLockManager;
 use lslaNoe::module::Core::domain::mapper::chunkManager;
 use lslaNoe::module::Core::domain::repository::repo::repo;
-use lslaNoe::error::result;
 use testSupport::sqliteChunkManager;
 
 /* 职责实现 :
@@ -103,15 +103,15 @@ fn 多文件并发备份不丢引用也不丢块() {
     }
 
     let (mapper, chunks) = testSupport::newSqlitePair("concurrent");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = layer.generateRepo(&target).unwrap();
-    let versionId = layer.backUpRepo(repo.getRepoId()).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
 
     let files = testSupport::versionFiles(&mapper, versionId);
     let mut perFileUnion: HashSet<String> = HashSet::new();
@@ -147,15 +147,15 @@ fn 相同内容被多线程重复切出时只登记一次() {
     }
 
     let (mapper, chunks) = testSupport::newSqlitePair("concurrent");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = layer.generateRepo(&target).unwrap();
-    let versionId = layer.backUpRepo(repo.getRepoId()).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
 
     let files = testSupport::versionFiles(&mapper, versionId);
     assert_eq!(files.len(), 8);
@@ -188,19 +188,19 @@ fn 两轮备份的台账互不污染() {
     testSupport::writeRandom(&two, 200 * 1024, 2);
 
     let (mapper, chunks) = testSupport::newSqlitePair("concurrent");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = layer.generateRepo(&target).unwrap();
-    let v1 = layer.backUpRepo(repo.getRepoId()).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
     let v1Hashes = testSupport::table1OfVersion(&mapper, v1);
 
     fs::remove_file(&two).unwrap();
-    let v2 = layer.backUpRepo(repo.getRepoId()).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
     let v2Hashes = testSupport::table1OfVersion(&mapper, v2);
 
     assert_ne!(v1Hashes, v2Hashes);
@@ -227,15 +227,15 @@ fn 备份将insertChunk交给并行线程执行() {
         inner: innerChunks,
         insertThreadIds: Mutex::new(HashSet::new()),
     });
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper,
         chunks.clone(),
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = layer.generateRepo(&target).unwrap();
-    layer.backUpRepo(repo.getRepoId()).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
 
     let insertThreads = chunks.insertThreadIds.lock().unwrap().clone();
     let caseThread = format!("{:?}", std::thread::current().id());

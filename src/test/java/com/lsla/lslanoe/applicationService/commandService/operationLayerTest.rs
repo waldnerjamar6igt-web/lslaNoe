@@ -167,7 +167,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::error::error;
+use lslaNoe::error::result;
+use lslaNoe::module::Core::applicationService::commandService::{self, commandPorts};
 use lslaNoe::module::Core::applicationService::lock::lockManager;
 use lslaNoe::module::Core::applicationService::lock::repoLockManager;
 use lslaNoe::module::Core::domain::mapper::chunkManager;
@@ -176,8 +178,6 @@ use lslaNoe::module::Core::domain::repository::repo::pathStatus;
 use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::module::Core::domain::repository::repo::repoType;
 use lslaNoe::module::Core::domain::repository::version::versionFactory;
-use lslaNoe::error::error;
-use lslaNoe::error::result;
 use lslaNoe::module::Core::Infru::system::time::now;
 use testSupport::{repoRow, sqliteChunkManager, versionRow};
 
@@ -187,7 +187,7 @@ use testSupport::{repoRow, sqliteChunkManager, versionRow};
 #[test]
 fn 装配四个协作者() {
     let (mapper, chunks) = testSupport::newSqlitePair("operation");
-    let _layer = commandService::new(
+    let _layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks,
@@ -203,7 +203,7 @@ fn 装配四个协作者() {
 fn 创建repo的流程在事务内按序完成() {
     let target = testSupport::tempDir("generate-repo");
     let (mapper, chunks) = testSupport::newSqlitePair("operation");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -211,7 +211,7 @@ fn 创建repo的流程在事务内按序完成() {
         testSupport::tempDir("operation-chunks"),
     );
 
-    let repo = layer.generateRepo(&target).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
 
     assert_eq!(repo.getTargetPath(), Some(target.as_path()));
     assert_eq!(repo.getRepoType(), Some(repoType::directory));
@@ -227,7 +227,7 @@ fn 备份repo的流程在事务内按序完成() {
     let root = testSupport::tempDir("backup-repo");
     fs::write(root.join("a.txt"), "content").unwrap();
     let (mapper, chunks) = testSupport::newSqlitePair("operation");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -235,8 +235,8 @@ fn 备份repo的流程在事务内按序完成() {
         testSupport::tempDir("operation-chunks"),
     );
 
-    let repo = layer.generateRepo(&root).unwrap();
-    let versionId = layer.backUpRepo(repo.getRepoId()).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &root).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
 
     assert!(testSupport::hasVersion(&mapper, versionId));
     fs::remove_dir_all(&root).unwrap();
@@ -263,7 +263,7 @@ fn 目标路径不存在时抛错且不落库() {
     let gone = testSupport::tempDir("generate-repo-gone");
     fs::remove_dir_all(&gone).unwrap();
     let (mapper, chunks) = testSupport::newSqlitePair("operation");
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -271,7 +271,7 @@ fn 目标路径不存在时抛错且不落库() {
         testSupport::tempDir("operation-chunks"),
     );
 
-    match layer.generateRepo(&gone) {
+    match commandService::generateRepo(&mut layer, &gone) {
         Err(error::backupPathUnreachable(e)) => assert_eq!(e.getRepoId(), 1),
         other => panic!("应抛 BackupPathUnreachableException: {other:?}"),
     }
@@ -349,14 +349,14 @@ fn 删版本时同事务走装载判定清表删chunk() {
     chunks.writeChunk(7, "alive", b"a").unwrap();
     chunks.writeChunk(7, "orphan", b"o").unwrap();
 
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
         repoLockManager::new(),
         testSupport::tempDir("operation-chunks"),
     );
-    layer.removeVersion(100).unwrap();
+    commandService::removeVersion(&mut layer, 100).unwrap();
     assert!(!testSupport::hasVersion(&mapper, 100));
     assert!(testSupport::hasVersion(&mapper, 101));
     assert_eq!(
@@ -416,7 +416,7 @@ fn 还原用例把版本内容写回目标位置() {
             files: backedUp.getFiles().unwrap().to_vec(),
         },
     );
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks.clone(),
@@ -424,7 +424,7 @@ fn 还原用例把版本内容写回目标位置() {
         testSupport::tempDir("operation-chunks"),
     );
     let out = testSupport::tempDir("restore-out");
-    layer.restoreVersionTo(versionId, &out).unwrap();
+    commandService::restoreVersionTo(&mut layer, versionId, &out).unwrap();
 
     assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "hello");
     assert_eq!(fs::read_to_string(out.join("sub/b.txt")).unwrap(), "world!");
@@ -485,17 +485,17 @@ fn 备份失败时表1表2与chunk一并回滚复原() {
     let chunks = Arc::new(insertFailsAfterWrite {
         inner: inner.clone(),
     });
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks,
         repoLockManager::new(),
         testSupport::tempDir("operation-chunks"),
     );
-    let repo = layer.generateRepo(&root).unwrap();
+    let repo = commandService::generateRepo(&mut layer, &root).unwrap();
     let repoId = repo.getRepoId();
 
-    let outcome = layer.backUpRepo(repoId);
+    let outcome = commandService::backUpRepo(&mut layer, repoId);
     assert!(matches!(outcome, Err(error::illegalState(_))));
     assert_eq!(testSupport::countVersions(&mapper), 0);
     assert!(testSupport::table1Keys(&mapper).is_empty());
@@ -582,7 +582,7 @@ fn 删版本清理失败时表1表2与chunk一并回滚复原() {
     let chunks = Arc::new(cleanFailsAfterWrite {
         inner: inner.clone(),
     });
-    let mut layer = commandService::new(
+    let mut layer = commandPorts::new(
         mapper.clone(),
         mapper.clone(),
         chunks,
@@ -591,7 +591,7 @@ fn 删版本清理失败时表1表2与chunk一并回滚复原() {
     );
 
     assert!(matches!(
-        layer.removeVersion(100),
+        commandService::removeVersion(&mut layer, 100),
         Err(error::illegalState(_))
     ));
     assert!(testSupport::hasVersion(&mapper, 100));

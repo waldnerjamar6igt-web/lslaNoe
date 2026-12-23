@@ -124,12 +124,16 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use lslaNoe::error::error;
+use lslaNoe::error::result;
 use lslaNoe::module::Core::applicationService::queryService::page;
-use lslaNoe::module::Core::applicationService::queryService::queryFormatter;
-use lslaNoe::module::Core::applicationService::queryService::queryService;
 use lslaNoe::module::Core::applicationService::queryService::repoStats;
 use lslaNoe::module::Core::applicationService::queryService::versionSummary;
 use lslaNoe::module::Core::applicationService::queryService::versionVO;
+use lslaNoe::module::Core::applicationService::queryService::{
+    cmpVersionDiff, formatRepoStats, formatVersions, getRepo, getRepoStats, getVersion, listRepos,
+    listVersions,
+};
 use lslaNoe::module::Core::domain::mapper::autoBackupView;
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::others::metainfo::file;
@@ -139,8 +143,6 @@ use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::module::Core::domain::repository::version::version;
 use lslaNoe::module::Core::domain::repository::version::versionFactory;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
-use lslaNoe::error::error;
-use lslaNoe::error::result;
 use lslaNoe::module::Core::Infru::mapper::sqliteMapper;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
 use lslaNoe::module::Core::Infru::system::time::duration;
@@ -242,7 +244,7 @@ fn 列仓库按id升序且不装载版本() {
     seedRepoRecord(&engine, 30, &[1000, 1001, 1002]);
     seedRepoRecord(&engine, 10, &[1000]);
     seedRepoRecord(&engine, 20, &[]);
-    let out = queryService::new(engine.clone()).listRepos().unwrap();
+    let out = listRepos(&engine).unwrap();
 
     let ids: Vec<i64> = out.iter().map(|r| r.repoId).collect();
     let counts: Vec<i32> = out.iter().map(|r| r.versionCount).collect();
@@ -261,11 +263,10 @@ fn 列版本分页且由新到旧() {
     for id in 101..=105i64 {
         seedIdentityRecord(&engine, 1, id, fromEpochSecond(id));
     }
-    let layer = queryService::new(engine.clone());
 
-    let first = layer.listVersions(1, 1, 2).unwrap();
-    let second = layer.listVersions(1, 2, 2).unwrap();
-    let third = layer.listVersions(1, 3, 2).unwrap();
+    let first = listVersions(&engine, 1, 1, 2).unwrap();
+    let second = listVersions(&engine, 1, 2, 2).unwrap();
+    let third = listVersions(&engine, 1, 3, 2).unwrap();
 
     let ids =
         |p: &page<versionSummary>| -> Vec<i64> { p.items.iter().map(|v| v.versionId).collect() };
@@ -288,9 +289,7 @@ fn 分页只装载本页版本() {
     for id in 101..=105i64 {
         seedIdentityRecord(&engine, 1, id, fromEpochSecond(id));
     }
-    queryService::new(engine.clone())
-        .listVersions(1, 2, 2)
-        .unwrap();
+    listVersions(&engine, 1, 2, 2).unwrap();
     assert_eq!(engine.calls.borrow().identityCalls, vec![103, 102]);
 }
 
@@ -302,9 +301,7 @@ fn 取不到的版本如实跳过() {
     let engine = recordingEngine::new("queryService");
     seedRepoRecord(&engine, 1, &[101, 102]);
     seedIdentityRecord(&engine, 1, 102, epoch());
-    let page = queryService::new(engine.clone())
-        .listVersions(1, 1, 10)
-        .unwrap();
+    let page = listVersions(&engine, 1, 1, 10).unwrap();
     let ids: Vec<i64> = page.items.iter().map(|v| v.versionId).collect();
     assert_eq!(ids, vec![102]);
     assert_eq!(page.total, 2);
@@ -322,7 +319,7 @@ fn 版本详情排成树与文件表() {
     seedRepoRecord(&engine, 1, &[100, 101]);
     seedMetaRecord(&engine, 100, Some(root), vec![big, small]);
 
-    let detail = queryService::new(engine.clone()).getVersion(100).unwrap();
+    let detail = getVersion(&engine, 100).unwrap();
     let paths: Vec<String> = detail
         .files
         .iter()
@@ -341,7 +338,7 @@ fn 版本详情排成树与文件表() {
     assert_eq!(tree.children[0].children[0].relativePath, "src/a");
 
     seedMetaRecord(&engine, 101, None, vec![file("", 7)]);
-    let single = queryService::new(engine.clone()).getVersion(101).unwrap();
+    let single = getVersion(&engine, 101).unwrap();
     assert!(single.folderTree.is_none());
     assert_eq!(single.totalBytes, 7);
 }
@@ -355,7 +352,7 @@ fn 仓库统计按逻辑量求和() {
     seedRepoRecord(&engine, 1, &[100, 101, 102]);
     seedMetaRecord(&engine, 100, None, vec![file("x", 100), file("y", 50)]);
     seedMetaRecord(&engine, 101, None, vec![file("x", 100)]);
-    let stats = queryService::new(engine.clone()).getRepoStats(1).unwrap();
+    let stats = getRepoStats(&engine, 1).unwrap();
     assert_eq!(stats.versionCount, 2);
     assert_eq!(stats.fileCount, 3);
     assert_eq!(stats.logicalBytes, 250);
@@ -368,18 +365,21 @@ fn 仓库统计按逻辑量求和() {
 */
 #[test]
 fn 不存在的仓库与版本明确报错() {
-    let layer = queryService::new(recordingEngine::new("queryService"));
-    assert!(matches!(layer.getRepo(9), Err(error::illegalArgument(_))));
+    let engine = recordingEngine::new("queryService");
     assert!(matches!(
-        layer.getVersion(9),
+        getRepo(&engine, 9),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        layer.getRepoStats(9),
+        getVersion(&engine, 9),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        layer.listVersions(9, 1, 10),
+        getRepoStats(&engine, 9),
+        Err(error::illegalArgument(_))
+    ));
+    assert!(matches!(
+        listVersions(&engine, 9, 1, 10),
         Err(error::illegalArgument(_))
     ));
 }
@@ -389,13 +389,13 @@ fn 不存在的仓库与版本明确报错() {
 */
 #[test]
 fn 非法分页参数被拦下() {
-    let layer = queryService::new(recordingEngine::new("queryService"));
+    let engine = recordingEngine::new("queryService");
     assert!(matches!(
-        layer.listVersions(1, 0, 10),
+        listVersions(&engine, 1, 0, 10),
         Err(error::illegalArgument(_))
     ));
     assert!(matches!(
-        layer.listVersions(1, 1, 0),
+        listVersions(&engine, 1, 1, 0),
         Err(error::illegalArgument(_))
     ));
 }
@@ -409,7 +409,7 @@ fn 仓库详情只碰两端版本且自动备份可为空() {
     seedRepoRecord(&engine, 1, &[101, 102, 103]);
     seedIdentityRecord(&engine, 1, 101, fromEpochSecond(100));
     seedIdentityRecord(&engine, 1, 103, fromEpochSecond(300));
-    let detail = queryService::new(engine.clone()).getRepo(1).unwrap();
+    let detail = getRepo(&engine, 1).unwrap();
 
     assert_eq!(detail.latestVersionTime, Some(fromEpochSecond(300)));
     assert_eq!(detail.earliestVersionTime, Some(fromEpochSecond(100)));
@@ -437,7 +437,7 @@ fn 自动备份设置透出() {
             nextBackupTime: fromEpochSecond(1810),
         },
     );
-    let detail = queryService::new(engine.clone()).getRepo(1).unwrap();
+    let detail = getRepo(&engine, 1).unwrap();
     assert_eq!(
         detail.autoBackupInterval,
         Some(duration::from_secs(30 * 60))
@@ -458,13 +458,13 @@ fn 格式化只返回行且声明逻辑量() {
         largestVersionBytes: 150,
         multiVersionPaths: 1,
     };
-    let lines = queryFormatter::formatRepoStats(&stats);
+    let lines = formatRepoStats(&stats);
     assert!(!lines.is_empty());
     assert!(lines.iter().any(|l| l.contains("逻辑量")));
     assert!(lines.iter().any(|l| l.contains("chunk")));
 
     let empty: page<versionSummary> = page::new(1, 10, 0, vec![]);
-    assert!(queryFormatter::formatVersions(&empty)
+    assert!(formatVersions(&empty)
         .iter()
         .any(|l| l.contains("没有版本")));
 }
@@ -477,15 +477,18 @@ fn 引擎交回档位不够的版本时当场说清() {
     let engine = recordingEngine::new("queryService").withShallowMetaInfo(100);
     seedRepoRecord(&engine, 1, &[100]);
     seedIdentityRecord(&engine, 1, 100, epoch());
-    let layer = queryService::new(engine.clone());
-    match layer.getVersion(100) {
+
+    match getVersion(&engine, 100) {
         Err(error::illegalState(msg)) => {
             assert!(msg.contains("META_INFO"));
             assert!(msg.contains("QueryMapper.getVersionMetaInfo"));
         }
         other => panic!("应报档位错误: {other:?}"),
     }
-    assert!(matches!(layer.getRepoStats(1), Err(error::illegalState(_))));
+    assert!(matches!(
+        getRepoStats(&engine, 1),
+        Err(error::illegalState(_))
+    ));
 }
 
 /* 职责实现 :
@@ -512,9 +515,7 @@ fn 对比先验同仓再按前后次序取快照() {
             },
         );
     }
-    let diff = queryService::new(engine.clone())
-        .cmpVersionDiff(100, 101)
-        .unwrap();
+    let diff = cmpVersionDiff(&engine, 100, 101).unwrap();
 
     assert_eq!(engine.calls.borrow().sameRepoChecks, vec!["100:101"]);
     assert_eq!(engine.calls.borrow().snapshotsRequested, vec![100, 101]);
@@ -534,9 +535,9 @@ fn 跨仓对比在取快照之前就被拦下() {
     seedRepoRecord(&engine, 2, &[200]);
     seedIdentityRecord(&engine, 1, 100, epoch());
     seedIdentityRecord(&engine, 2, 200, epoch());
-    let layer = queryService::new(engine.clone());
+
     assert!(matches!(
-        layer.cmpVersionDiff(100, 200),
+        cmpVersionDiff(&engine, 100, 200),
         Err(error::illegalArgument(_))
     ));
     assert!(engine.calls.borrow().snapshotsRequested.is_empty());

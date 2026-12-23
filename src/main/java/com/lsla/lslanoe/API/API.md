@@ -319,12 +319,10 @@ pub type apiResult<t> = Result<t, apiError>;
 
 ## 9. 文本呈现 `apiPresenter`
 
-`apiPresenter` 是纯静态工具，不写终端，返回 `Vec<String>`，CLI 与 Shell 可逐行打印：
+`apiPresenter` 是模块级自由函数集合，不写终端，返回 `Vec<String>`，CLI 与 Shell 可逐行打印：
 
 ```rust
-pub struct apiPresenter;
-
-impl apiPresenter {
+pub mod apiPresenter {
     pub fn render(response: &apiResponse) -> Vec<String>;
     pub fn renderResult(result: &apiResult<apiResponse>) -> Vec<String>;
     pub fn renderError(error: &apiError) -> Vec<String>;
