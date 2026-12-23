@@ -4,3 +4,4 @@
 //        applicationService / domain / Infru ( 不含 eventQueue ) .
 
 pub mod Core;
+pub mod autoBackup;

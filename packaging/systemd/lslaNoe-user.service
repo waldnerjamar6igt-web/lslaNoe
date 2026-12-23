@@ -1,0 +1,13 @@
+[Unit]
+Description=lslaNoe user-session scheduled backup daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/lslaNoe daemon
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
