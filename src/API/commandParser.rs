@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use crate::module::autoBackup::api::autoCli;
+
 use super::apiError;
 use super::apiRequest;
 use super::apiResult;
@@ -32,7 +34,8 @@ pub fn parseShellLine(line: &str) -> apiResult<apiRequest> {
 pub fn usageLines() -> Vec<String> {
     vec![
         "lslaNoe API 指令帮助".to_string(),
-        "  repo generate <targetPath>                  创建仓库并指向目标路径".to_string(),
+        "  repo generate <targetPath> [--interval <minutes>] [--no-auto]  创建仓库并指向目标路径"
+            .to_string(),
         "  repo backUp <repoId>                        备份指定仓库，生成新版本".to_string(),
         "  repo restore <versionId> <targetPath>       把指定版本还原到目标路径".to_string(),
         "  repo removeVersion <versionId>              删除指定版本及无头 chunk".to_string(),
@@ -45,6 +48,18 @@ pub fn usageLines() -> Vec<String> {
         "  repo stats <repoId>                         查看仓库逻辑体量统计".to_string(),
         "  version detail <versionId>                  查看版本内容详情".to_string(),
         "  version diff <beforeVersionId> <afterVersionId>  对比同一仓库的两个版本".to_string(),
+        "  auto status [repoId] [--page N] [--size M]  查看自动备份状态".to_string(),
+        "  auto enable <repoId>                        启用自动备份".to_string(),
+        "  auto disable <repoId>                       停用自动备份".to_string(),
+        "  auto set-interval <repoId> <minutes>        设置单仓库间隔（20..43200 分钟）"
+            .to_string(),
+        "  auto reset-interval <repoId>                清除单仓库间隔，恢复跟随全局默认"
+            .to_string(),
+        "  auto set-global-interval <minutes>          设置全局默认间隔（20..43200 分钟）"
+            .to_string(),
+        "  auto help                                   显示自动备份命令帮助".to_string(),
+        "  repo generate 选项: --interval <minutes> 初始间隔；--no-auto 创建时不开启自动备份"
+            .to_string(),
         "  help                                        显示本帮助".to_string(),
         "说明：Shell 指令支持单引号、双引号与反斜杠转义；路径含空格时请加引号。".to_string(),
     ]
@@ -61,6 +76,7 @@ fn parseTokens(tokens: &[String]) -> apiResult<apiRequest> {
     match head {
         "repo" => parseRepo(&tokens[1..]),
         "version" => parseVersion(&tokens[1..]),
+        "auto" => parseAuto(tokens),
         _ => Err(apiError::parseOf(format!(
             "未知命令 : {head} ( 可用命令见 help )"
         ))),
@@ -74,11 +90,7 @@ fn parseRepo(tokens: &[String]) -> apiResult<apiRequest> {
     let action = tokens[0].as_str();
     let rest = &tokens[1..];
     match action {
-        "generate" => {
-            requireLen(rest, 1, "repo generate <targetPath>")?;
-            let targetPath = parsePath(&rest[0], "targetPath")?;
-            Ok(apiRequest::generateRepo { targetPath })
-        }
+        "generate" => parseGenerate(rest),
         "backUp" => {
             requireLen(rest, 1, "repo backUp <repoId>")?;
             let repoId = parseId(&rest[0], "repoId")?;
@@ -145,6 +157,27 @@ fn parseRepo(tokens: &[String]) -> apiResult<apiRequest> {
             "未知 repo 子命令 : {action} ( 可用子命令见 help )"
         ))),
     }
+}
+
+fn parseAuto(tokens: &[String]) -> apiResult<apiRequest> {
+    let command =
+        autoCli::parseAutoCommand(tokens).map_err(|error| apiError::parseOf(error.to_string()))?;
+    Ok(apiRequest::autoCommand { command })
+}
+
+fn parseGenerate(rest: &[String]) -> apiResult<apiRequest> {
+    let mut args = Vec::with_capacity(rest.len() + 2);
+    args.push("repo".to_string());
+    args.push("generate".to_string());
+    args.extend(rest.iter().cloned());
+    let (cleanArgs, intervalSecs, autoEnabled) = autoCli::parseGenerateOptions(&args)
+        .map_err(|error| apiError::parseOf(error.to_string()))?;
+    let targetPath = parsePath(&cleanArgs[2], "targetPath")?;
+    Ok(apiRequest::generateRepo {
+        targetPath,
+        intervalSecs,
+        autoEnabled,
+    })
 }
 
 fn parseVersion(tokens: &[String]) -> apiResult<apiRequest> {

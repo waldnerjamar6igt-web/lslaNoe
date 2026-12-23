@@ -38,7 +38,7 @@
 
 - **同进程**：会话状态（cwd、变量、导出集合、别名、历史、最近退出状态）由 `shellSession` 在当前进程内维护，不依赖外部常驻进程。
 - **统一执行点**：任何可能产生副作用的简单命令，都必须在 `shellExecutor::executeSimple` 中经过 `shellPolicy::authorize` 恰好一次；放行后才允许读/写文件、调用外部进程、调用核心 API 或修改会话状态。
-- **不绕过核心**：所有 lslaNoe 业务指令委托 `apiOperations::execute`，门锁、事务与领域规则仍归核心 `commandService` / `queryService`。
+- **不绕过核心**：所有 lslaNoe 业务指令委托 `apiOperations::execute`，门锁、事务与领域规则仍归核心 `commandService` / `queryService` 及自动备份模块。
 - **纯解析/纯展开**：词法分析、语法分析与变量展开不访问文件系统、不执行命令替换、不做通配符匹配。
 - **可随时响应**：`shellCancelToken` 可在另一线程触发，执行器在列表项、条件链分支与管道阶段之间协作式中断；默认 OS 外部执行器每 5ms 轮询并终止子进程。
 - **零外部依赖**：Shell crate 自身仅依赖核心 crate `lslaNoe`，未引入额外第三方库。
@@ -65,7 +65,7 @@ Sehll/
 ├── shellBuiltins.rs            内建命令
 ├── shellExecutor.rs            执行器（唯一策略调用点、管道/条件链/列表）
 ├── shellEngine.rs              引擎门面与公开 API
-├── shellEngineTest.rs          12 项集成测试
+├── shellEngineTest.rs          13 项集成测试
 └── README.md                   本文档
 ```
 
@@ -86,7 +86,7 @@ Sehll/
    - **简单命令**：
      1. 别名展开（仅允许替换为单条简单命令，递归检测与深度上限 32）；
      2. 赋值右侧/命令词/重定向目标展开（纯只读）；
-     3. 归类：内建、API 指令（`repo` / `version` 经核心 `commandParser` 解析）、外部命令、仅赋值、仅重定向；
+     3. 归类：内建、API 指令（`repo` / `version` / `auto` 经核心 `commandParser` 解析）、外部命令、仅赋值、仅重定向；
      4. **唯一安全策略判定** `shellPolicy::authorize`；
      5. 放行后准备重定向（读输入、预创建/截断输出文件）；
      6. 分发：内建 / `apiOperations::execute` + `apiPresenter` / 外部 runner / 会话赋值；
@@ -154,6 +154,8 @@ Sehll/
 | `read [-r] <NAME...>` | 从 stdin 读取一行，按空白赋值；最后一个变量接收剩余字段 |
 | `exit [code]` | 请求结束当前会话；缺省使用 `lastStatus`；退出码按 `& 0xff` 归一化 |
 | `help` | 显示 Shell 内建说明 + 核心 API 指令帮助 |
+
+API 指令由核心 `commandParser` 解析并委托 `apiOperations::execute`：覆盖 `repo ...`、`version ...`、`auto ...`；其中 `repo generate` 支持 `--interval <minutes>` 与 `--no-auto`，`auto` 支持状态查询、启停、单仓库/全局间隔设置与 `auto help`。
 
 ### 4.3 明确不支持
 
@@ -351,10 +353,11 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 ```
 
-当前测试：`12 passed, 0 failed`，覆盖：
+当前测试：`13 passed, 0 failed`，覆盖：
 
 - 词法/语法、引号/转义、重定向解析与不支持语法拒绝；
 - API 委托、API 错误映射与解析错误不触发副作用；
+- 自动备份 `auto ...` 命令与 `repo generate --interval/--no-auto` 经 API 派发；
 - 变量/赋值/无引号字段拆分、`$?`、`$$`、临时环境与持久化赋值；
 - `;`、`&&`、`||`、`!`、管道与同进程 `read` 状态共享；
 - 重定向策略拒绝、文件写入/追加、输入重定向、`2>`、`2>&1`、顺序敏感复制、仅重定向命令、错误路径；

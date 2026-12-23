@@ -294,7 +294,7 @@ impl<'a, A: apiOperations> executionContext<'a, A> {
                 shellCommandKind::builtin {
                     name: first.clone(),
                 }
-            } else if first == "repo" || first == "version" {
+            } else if matches!(first.as_str(), "repo" | "version" | "auto") {
                 match commandParser::parseCliArgs(&words) {
                     Ok(request) => shellCommandKind::api { request },
                     Err(error) => {

@@ -28,8 +28,19 @@ fn describeRequest(request: &apiRequest) -> String {
     match request {
         apiRequest::help => "help".to_string(),
         apiRequest::listRepos => "listRepos".to_string(),
-        apiRequest::generateRepo { targetPath } => {
-            format!("generateRepo({})", targetPath.display())
+        apiRequest::generateRepo {
+            targetPath,
+            intervalSecs,
+            autoEnabled,
+        } => {
+            if intervalSecs.is_none() && *autoEnabled {
+                format!("generateRepo({})", targetPath.display())
+            } else {
+                format!(
+                    "generateRepo({},intervalSecs={intervalSecs:?},autoEnabled={autoEnabled})",
+                    targetPath.display()
+                )
+            }
         }
         apiRequest::backUpRepo { repoId } => format!("backUpRepo({repoId})"),
         apiRequest::restoreVersionTo {
@@ -51,6 +62,7 @@ fn describeRequest(request: &apiRequest) -> String {
             versionIdBefore,
             versionIdAfter,
         } => format!("cmpVersionDiff({versionIdBefore},{versionIdAfter})"),
+        apiRequest::autoCommand { command } => format!("autoCommand({command:?})"),
     }
 }
 
@@ -353,6 +365,44 @@ fn executesBuiltinsAndApiWithDefaultPolicy() {
     assert!(help.succeeded());
     assert!(help.stdoutText().contains("内建命令"));
     assert!(help.stdoutText().contains("repo generate"));
+    assert!(help.stdoutText().contains("auto status"));
+    cleanup(&dir);
+}
+
+#[test]
+fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
+    let dir = tempDir("autoApi");
+    let api = fakeApi::new();
+    let runner = fakeRunner::new();
+    let mut engine = newEngine(
+        api.clone(),
+        shellPolicyConfig::default(),
+        runner.clone(),
+        &dir,
+    );
+
+    let result = engine.executeLine(
+        "auto status 1; auto set-global-interval 30; repo generate /tmp/repo --interval 20 --no-auto",
+    );
+    assert!(result.succeeded(), "stderr={}", result.stderrText());
+    assert!(runner.invocations().is_empty());
+    let requests = api.requests();
+    assert!(requests.iter().any(|request| {
+        request == "autoCommand(Status { repoId: Some(1), page: 1, size: 20 })"
+    }));
+    assert!(requests
+        .iter()
+        .any(|request| request == "autoCommand(SetGlobalInterval { minutes: 30 })"));
+    assert!(requests
+        .iter()
+        .any(|request| request
+            == "generateRepo(/tmp/repo,intervalSecs=Some(1200),autoEnabled=false)"));
+
+    let requestCount = api.requests().len();
+    let invalidAuto = engine.executeLine("auto unknown");
+    assert_eq!(invalidAuto.exitCode, 2);
+    assert!(invalidAuto.stderrText().contains("parseError"));
+    assert_eq!(api.requests().len(), requestCount);
     cleanup(&dir);
 }
 

@@ -5,15 +5,19 @@
 
 use std::path::PathBuf;
 
+use crate::module::autoBackup::api::autoCli::AutoCommand;
+
 /* 全部可执行操作。字段名保持小驼峰，与核心用例参数一一对应。 */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum apiRequest {
     /* 元命令：返回指令帮助。 */
     help,
 
-    /* 写用例一：创建仓库，指向 targetPath。 */
+    /* 写用例一：创建仓库并指向 targetPath；intervalSecs 为 None 时跟随全局默认间隔。 */
     generateRepo {
         targetPath: PathBuf,
+        intervalSecs: Option<i64>,
+        autoEnabled: bool,
     },
 
     /* 写用例二：备份指定仓库，生成新版本。 */
@@ -71,5 +75,10 @@ pub enum apiRequest {
     cmpVersionDiff {
         versionIdBefore: i64,
         versionIdAfter: i64,
+    },
+
+    /* 自动备份命令组：状态查询、启停与间隔设置。 */
+    autoCommand {
+        command: AutoCommand,
     },
 }

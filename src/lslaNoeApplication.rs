@@ -4,11 +4,9 @@
 */
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::module::autoBackup::api::autoCli;
-use crate::module::autoBackup::applicationService::{daemonRunner, scheduleService};
+use crate::module::autoBackup::applicationService::daemonRunner;
 use crate::module::autoBackup::openDefaultAutoBackupRuntime;
-use crate::module::Core::Infru::system::time;
-use crate::API::{apiPresenter, apiResponse};
+use crate::API::apiPresenter;
 
 static stopRequested: AtomicBool = AtomicBool::new(false);
 
@@ -26,7 +24,8 @@ fn installStopSignalHandlers() -> bool {
 }
 
 /* 职责实现 :
-应用启动入口：初始化日志，按 XDG / FHS 解析路径并装配 SQLite，执行 CLI 请求并呈现结果。
+应用启动入口：初始化日志，按 XDG / FHS 解析路径并装配 Core 与自动备份运行时，
+所有业务指令（含 auto 与 repo generate 选项）统一交给 API 层执行并呈现结果。
 `daemon` / `--daemon` 为 systemd 守护进程模式，由 start 脚本调用并保持进程存活至收到终止信号。
 返回进程退出码：0 表示成功，非 0 表示初始化失败或业务失败。 */
 pub fn run(args: &[String]) -> i32 {
@@ -36,12 +35,6 @@ pub fn run(args: &[String]) -> i32 {
     /* 原实现：SpringApplication.run(LslaNoeApplication.class, args)。 */
     crate::module::Core::Infru::system::logging::initialize();
     log::debug!("lslaNoeApplication 启动: args={args:?}");
-    if args.first().map(String::as_str) == Some("auto") {
-        return runAutoCli(args);
-    }
-    if args.len() >= 2 && args[0] == "repo" && args[1] == "generate" {
-        return runGenerateWithAutoBackup(args);
-    }
     let mut api = match crate::API::openDefaultApi() {
         Ok(api) => api,
         Err(error) => {
@@ -64,115 +57,6 @@ pub fn run(args: &[String]) -> i32 {
             println!("{line}");
         }
         0
-    }
-}
-
-fn runAutoCli(args: &[String]) -> i32 {
-    let command = match autoCli::parseAutoCommand(args) {
-        Ok(command) => command,
-        Err(error) => {
-            eprintln!("[参数错误] {error}");
-            return 1;
-        }
-    };
-    let mut runtime = match openDefaultAutoBackupRuntime() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("[错误] {error}");
-            return 1;
-        }
-    };
-    let nowMs = time::now().timestamp_millis();
-    if let Err(error) =
-        scheduleService::ensureRegisteredRepos(&runtime.store, &mut runtime.gateway, nowMs)
-    {
-        eprintln!("[错误] {error}");
-        return 1;
-    }
-    match autoCli::runAutoCommand(
-        command,
-        &runtime.store,
-        &mut runtime.gateway,
-        &runtime.lockPath,
-    ) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
-            0
-        }
-        Err(error) => {
-            eprintln!("[错误] {error}");
-            1
-        }
-    }
-}
-
-fn runGenerateWithAutoBackup(args: &[String]) -> i32 {
-    let (cleanArgs, intervalSecsOpt, enabledOpt) = match autoCli::parseGenerateOptions(args) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            eprintln!("[参数错误] {error}");
-            return 1;
-        }
-    };
-    let mut api = match crate::API::openDefaultApi() {
-        Ok(api) => api,
-        Err(error) => {
-            for line in apiPresenter::renderError(&error) {
-                eprintln!("{line}");
-            }
-            return 1;
-        }
-    };
-    let response = match api.executeCliArgs(&cleanArgs) {
-        Ok(response) => response,
-        Err(error) => {
-            for line in apiPresenter::renderError(&error) {
-                eprintln!("{line}");
-            }
-            return 1;
-        }
-    };
-    for line in apiPresenter::render(&response) {
-        println!("{line}");
-    }
-    let apiResponse::repoCreated(created) = response else {
-        return 0;
-    };
-    let mut runtime = match openDefaultAutoBackupRuntime() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("[错误] {error}");
-            return 1;
-        }
-    };
-    let nowMs = time::now().timestamp_millis();
-    let summary = match scheduleService::onRepoCreated(
-        &runtime.store,
-        &mut runtime.gateway,
-        created.repoId,
-        intervalSecsOpt,
-        Some(enabledOpt),
-        nowMs,
-    ) {
-        Ok(summary) => summary,
-        Err(error) => {
-            eprintln!("[错误] {error}");
-            return 1;
-        }
-    };
-    match autoCli::formatRunSummary(&summary, &runtime.store, created.repoId) {
-        Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
-            0
-        }
-        Err(error) => {
-            eprintln!("[错误] {error}");
-            1
-        }
     }
 }
 

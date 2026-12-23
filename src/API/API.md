@@ -2,7 +2,7 @@
 
 版本：`0.1.2`
 位置：`src/API/`（core crate 内模块 `lslaNoe::API`）
-定位：**只做对外操作抽象与适配**，不修改核心 `domain` / `applicationService` 的业务逻辑，不重新实现业务规则；除 `lib.rs` 增加 `pub mod API;` 接线外不触碰其他核心文件。
+定位：**只做对外操作抽象与适配**，不修改核心 `domain` / `applicationService` 与 `autoBackup` 的业务逻辑，不重新实现业务规则。
 
 ---
 
@@ -13,23 +13,22 @@ CLI 前端项目 / Shell 指令调用方
               │
               ▼
         lslaNoe::API（API 抽象层）
-   ┌──────────┼───────────┬────────────┐
-   │          │           │            │
-解析器      统一请求/响应   统一执行入口   统一呈现/错误码
-commandParser  apiRequest   apiService    apiPresenter
+   ┌──────────┼───────────┬────────────┬──────────────┐
+   │          │           │            │              │
+解析器      统一请求/响应   统一执行入口   统一呈现/错误码   自动备份适配
+commandParser  apiRequest   apiService    apiPresenter   autoCommand
               apiResponse   apiOperations apiError
    │
-   ▼
-applicationService（业务编排：commandService / queryService）
-   │
-   ▼
-domain（纯业务逻辑：repo / version / file / versionDiffEngine）
+   ├──► applicationService（业务编排：commandService / queryService）
+   │       └──► domain（纯业务逻辑：repo / version / file / versionDiffEngine）
+   └──► module::autoBackup（autoCli / scheduleService / statusQuery）──► Core 白名单用例
 ```
 
 核心边界：
 
 - `domain`：纯业务逻辑；
 - `applicationService`：用例编排、门锁与事务边界；
+- `autoBackup`：独立自动备份模块，负责 `ab_*` 表、计划启停/间隔、定时执行、状态查询与守护进程；API 只委托其用例与格式化，不复制业务规则；
 - `API`：面向 CLI 前端与 Shell 指令的抽象层，负责请求/响应、参数解析、错误收敛、文本呈现；
 - API 层不新增业务判定，不直接操作锁或事务，不修改核心组件。
 
@@ -45,11 +44,11 @@ src/API/
 ├── apiRequest.rs               统一请求枚举
 ├── apiResponse.rs              统一响应枚举与写结果记录
 ├── apiOperations.rs            前端可依赖的抽象操作 trait
-├── apiService.rs               标准实现（委托 commandService/queryService）
-├── apiBootstrap.rs             默认运行时装配（appPaths + sqliteRuntime + openDefaultApi）
+├── apiService.rs               标准实现（委托 commandService/queryService 与 autoBackup）
+├── apiBootstrap.rs             默认运行时装配（appPaths + sqliteRuntime + 自动备份运行时 + openDefaultApi）
 ├── commandParser.rs            CLI 参数与 Shell 单行指令解析
 ├── apiPresenter.rs              文本行呈现
-└── apiLayerTest.rs             双入口、调度、错误码、呈现测试（#[cfg(test)]）
+└── apiLayerTest.rs             双入口、调度、错误码、呈现与自动备份集成测试（#[cfg(test)]）
 ```
 
 命名遵循核心项目约定：文件名、类型名、方法名均为小驼峰，不使用下划线。
@@ -90,11 +89,12 @@ impl<m: commandMapper, q: queryMapper + Clone, c: chunkManager, l: lockManager>
 - `tempChunkRoot` 由装配层按 XDG / FHS 解析后传入（普通用户 `$XDG_CACHE_HOME/lslaNoe/temp`，系统模式 `/var/cache/lslaNoe/temp`）；领域层与 commandService 不自行读取系统路径。
 - `queryMapper` 需要实现 `Clone`：`commandService` 与 `queryService` 各持一份只读端口副本，两份必须指向同一份底层存储视图（共享状态的轻量克隆）。
 - `withRepoLock` 使用核心默认进程内门锁 `repoLockManager`；如需自定义锁实现，使用 `new`。
-- 如已有装配好的服务，可用 `apiService::fromServices(commandService, queryService)`，不要求 `queryMapper: Clone`。
+- 如已有装配好的服务，可用 `apiService::fromServices(commandPorts, queryMapper)`，不要求 `queryMapper: Clone`。
+- `withAutoBackupRuntime(runtime: AutoBackupRuntime)` 注入自动备份运行时（`store` / `gateway` / `lockPath`）；默认装配 `openDefaultApi()` 已自动打开并注入（与 Core 共用同一数据目录和 `lslaNoe.db`，自动备份使用自有 `ab_*` 表）。自定义装配未注入时，`auto` 命令返回 `illegalState`，`generateRepo` 不附加自动备份摘要。
 
 ### 默认运行时装配（CLI 推荐入口）
 
-`openDefaultApi()` 统一解析 XDG / FHS 路径并装配 SQLite、日志与默认门锁，软件本体与持久化数据分离：
+`openDefaultApi()` 统一解析 XDG / FHS 路径并装配 SQLite、日志、默认门锁与自动备份默认运行时，软件本体与持久化数据分离：
 
 ```rust
 use lslaNoe::API::{openDefaultApi, apiPresenter};
@@ -169,7 +169,7 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 操作 | Shell / CLI 参数形式 |
 |---|---|
 | 帮助 | `help`（或 CLI：`--help` / `-h` / 无参数） |
-| 创建仓库 | `repo generate <targetPath>` |
+| 创建仓库 | `repo generate <targetPath> [--interval <minutes>] [--no-auto]` |
 | 备份仓库 | `repo backUp <repoId>` |
 | 还原版本 | `repo restore <versionId> <targetPath>` |
 | 删除版本 | `repo removeVersion <versionId>` |
@@ -181,8 +181,15 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 仓库统计 | `repo stats <repoId>` |
 | 版本详情 | `version detail <versionId>` |
 | 版本对比 | `version diff <beforeVersionId> <afterVersionId>` |
+| 自动备份状态 | `auto status [repoId] [--page N] [--size M]` |
+| 启用自动备份 | `auto enable <repoId>` |
+| 停用自动备份 | `auto disable <repoId>` |
+| 设置单仓库间隔 | `auto set-interval <repoId> <minutes>`（20..43200 分钟） |
+| 恢复默认间隔 | `auto reset-interval <repoId>` |
+| 设置全局默认间隔 | `auto set-global-interval <minutes>`（20..43200 分钟） |
+| 自动备份帮助 | `auto help`（`auto` / `auto --help` / `auto -h` 等价） |
 
-整数参数非法、参数个数不符、未知命令/子命令均返回 `parseError`；页码正数等业务校验仍由 `queryService` 完成并返回 `illegalArgument`。
+`repo generate` 默认启用自动备份并立即尝试首次基线备份；`--interval` 指定初始单独间隔，`--no-auto` 仍执行基线备份但开关保持停用。整数参数非法、参数个数不符、未知命令/子命令与 `repo generate` / `auto` 参数校验失败（如间隔不在 20..43200 分钟、`auto status` 同时给出 `repoId` 与 `--page/--size`）均返回 `parseError`；页码正数等业务校验由 `queryService` / `statusQuery` 完成并返回 `illegalArgument`。
 
 ---
 
@@ -191,7 +198,11 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 ```rust
 pub enum apiRequest {
     help,
-    generateRepo { targetPath: PathBuf },
+    generateRepo {
+        targetPath: PathBuf,
+        intervalSecs: Option<i64>,
+        autoEnabled: bool,
+    },
     backUpRepo { repoId: i64 },
     restoreVersionTo { versionId: i64, targetPath: PathBuf },
     removeVersion { versionId: i64 },
@@ -203,8 +214,12 @@ pub enum apiRequest {
     getVersion { versionId: i64 },
     getRepoStats { repoId: i64 },
     cmpVersionDiff { versionIdBefore: i64, versionIdAfter: i64 },
+    autoCommand { command: AutoCommand },
 }
 ```
+
+- `generateRepo.intervalSecs` 为 `None` 表示跟随全局默认间隔；`autoEnabled` 对应 `--no-auto` 的反值。
+- `AutoCommand` 由 `lslaNoe::API` 重导出，解析细节复用 `module::autoBackup::api::autoCli`；`auto help` 在响应中映射为 `apiResponse::help`。
 
 ## 6. 统一响应模型 `apiResponse`
 
@@ -223,6 +238,7 @@ pub enum apiResponse {
     versionFetched(versionDetail),
     repoStatsFetched(repoStats),
     versionDiffed(versionDiff),
+    autoCommandResult(Vec<String>),
 }
 ```
 
@@ -230,7 +246,7 @@ pub enum apiResponse {
 
 | 类型 | 字段 |
 |---|---|
-| `repoCreatedResult` | `repoId: i64`, `targetPath: Option<PathBuf>`, `pathStatus: pathStatus`, `generateTime: instant` |
+| `repoCreatedResult` | `repoId: i64`, `targetPath: Option<PathBuf>`, `pathStatus: pathStatus`, `generateTime: instant`, `autoBackupLines: Vec<String>` |
 | `versionBackedUpResult` | `repoId: i64`, `versionId: i64` |
 | `versionRestoredResult` | `versionId: i64`, `targetPath: PathBuf` |
 | `versionRemovedResult` | `versionId: i64` |
@@ -251,7 +267,8 @@ pub enum apiResponse {
 
 | 方法 | 返回 |
 |---|---|
-| `generateRepo(&mut self, targetPath: &Path)` | `apiResult<repoCreatedResult>` |
+| `generateRepo(&mut self, targetPath: &Path)` | `apiResult<repoCreatedResult>`（等价于默认启用自动备份、跟随全局间隔） |
+| `generateRepoWithOptions(&mut self, targetPath: &Path, intervalSecs: Option<i64>, autoEnabled: bool)` | `apiResult<repoCreatedResult>` |
 | `backUpRepo(&mut self, repoId: i64)` | `apiResult<versionBackedUpResult>` |
 | `restoreVersionTo(&mut self, versionId: i64, targetPath: &Path)` | `apiResult<versionRestoredResult>` |
 | `removeVersion(&mut self, versionId: i64)` | `apiResult<versionRemovedResult>` |
@@ -263,6 +280,7 @@ pub enum apiResponse {
 | `getVersion(&self, versionId: i64)` | `apiResult<versionDetail>` |
 | `getRepoStats(&self, repoId: i64)` | `apiResult<repoStats>` |
 | `cmpVersionDiff(&self, versionIdBefore: i64, versionIdAfter: i64)` | `apiResult<versionDiff>` |
+| `runAutoCommand(&mut self, command: AutoCommand)` | `apiResult<Vec<String>>`（需要已装配 `AutoBackupRuntime`，`AutoCommand::Help` 除外） |
 
 统一入口与便捷入口：
 
@@ -313,7 +331,7 @@ pub type apiResult<t> = Result<t, apiError>;
 | `other` | `other` | 核心 `error::other` |
 | `parseError` | `parseError` | API 层命令解析失败 |
 
-错误实现 `Display`、`std::error::Error`，可通过 `error.code.name()` 做稳定分支，通过 `error.message` 展示。
+自动备份模块的错误同样通过 `error -> apiError` 映射；命令行解析失败统一为 `parseError`。错误实现 `Display`、`std::error::Error`，可通过 `error.code.name()` 做稳定分支，通过 `error.message` 展示。
 
 ---
 
@@ -329,8 +347,8 @@ pub mod apiPresenter {
 }
 ```
 
-- 写用例输出简洁结果行；
-- 查询用例复用 `queryService::queryFormatter`，保持与核心一致的呈现口径；
+- 写用例输出简洁结果行；`repoCreated` 的 `autoBackupLines` 追加在创建结果行之后；
+- 查询用例复用 `queryService::queryFormatter`，自动备份命令复用 `autoCli` 的格式化结果，保持与各自模块一致的呈现口径；
 - 版本对比输出总账、chunk 总账、逐文件/逐目录变化与 notes；
 - 失败输出 `错误 [<code>]: <message>`；
 - 调用方也可以**不调用** `apiPresenter`，直接读取 `apiResponse` 的结构化字段自行渲染。
@@ -342,7 +360,7 @@ pub mod apiPresenter {
 - `apiService` 的写方法需要 `&mut self`，读方法需要 `&self`；多个线程共享时由调用方用互斥锁保护或按连接/会话隔离实例。
 - 写用例的门锁等待、事务提交/回滚、异常释放锁等语义完全由核心 `commandService` 保留，API 层不重复实现也不绕过。
 - 读用例无锁、无事务，属于某一刻的视图，与核心 `queryService` 一致。
-- API 层不缓存结果、不持有业务状态。
+- API 层不缓存结果；默认装配持有的自动备份运行时仅用于委托自动备份用例，业务规则与事务仍由 Core / autoBackup 组件负责。
 
 ---
 

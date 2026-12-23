@@ -23,13 +23,15 @@ pub fn render(response: &apiResponse) -> Vec<String> {
                 .as_ref()
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "(未初始化)".to_string());
-            vec![format!(
+            let mut lines = vec![format!(
                 "仓库已创建 : repoId={}, targetPath={}, pathStatus={}, generateTime={}",
                 created.repoId,
                 targetPath,
                 created.pathStatus.name(),
                 formatLocal(created.generateTime)
-            )]
+            )];
+            lines.extend(created.autoBackupLines.iter().cloned());
+            lines
         }
         apiResponse::versionBackedUp(backedUp) => vec![format!(
             "备份完成 : repoId={}, versionId={}",
@@ -56,6 +58,7 @@ pub fn render(response: &apiResponse) -> Vec<String> {
         apiResponse::versionFetched(detail) => formatVersionDetail(detail),
         apiResponse::repoStatsFetched(stats) => formatRepoStats(stats),
         apiResponse::versionDiffed(diff) => formatVersionDiff(diff),
+        apiResponse::autoCommandResult(lines) => lines.clone(),
     }
 }
 

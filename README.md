@@ -11,7 +11,10 @@
   - 普通用户默认遵循 XDG：数据 `$XDG_DATA_HOME/lslaNoe`（默认 `~/.local/share/lslaNoe`，数据库文件 `lslaNoe.db` 及其 WAL/SHM 同目录）；配置 `$XDG_CONFIG_HOME/lslaNoe/config.toml`（默认 `~/.config/lslaNoe`）；状态与日志 `$XDG_STATE_HOME/lslaNoe`（日志 `logs/lslaNoe.log`）；缓存与临时 chunk `$XDG_CACHE_HOME/lslaNoe/temp`（默认 `~/.cache/lslaNoe/temp`）。
   - 系统模式（`LSLA_PROFILE=system`）遵循 FHS：数据 `/var/lib/lslaNoe/lslaNoe.db`、配置 `/etc/lslaNoe/config.toml`、日志 `/var/log/lslaNoe/lslaNoe.log`、临时 chunk `/var/cache/lslaNoe/temp`、运行时 `/run/lslaNoe`。
   - 显式覆盖优先：`LSLA_DATA_DIR`、`LSLA_CONFIG_DIR`、`LSLA_STATE_DIR`、`LSLA_CACHE_DIR`、`LSLA_LOG_DIR`（均为应用级目录，必须绝对路径）；`LSLA_LOG_MODE` / `LSLA_LOG_FILE` / `LSLA_LOG_LEVEL` / `LSLA_LOG_SAMPLE` 保留；按 XDG 规范，相对路径的 XDG 变量被忽略并回退默认值。
-  - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 注入 `paths.tempChunkRoot` 构造服务。
+  - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 装配 Core 服务与自动备份默认运行时（自有 `ab_*` 表与守护锁路径）→ 注入 `paths.tempChunkRoot` 构造服务。
+- **统一 API 层（`src/API/`）**：CLI 与 `Sehll` 共用 `apiRequest` / `apiResponse` / `apiPresenter`；覆盖 Core 备份/查询用例与自动备份命令（`auto *`、`repo generate --interval/--no-auto`）。
+- **内嵌 Shell（`src/Sehll/`）**：同进程解析与执行引擎，业务指令经 `apiOperations` 委托 API 层并统一经过 `shellPolicy::authorize`；支持 `repo` / `version` / `auto` 指令。
+- **自动备份模块（`module/autoBackup/`）**：独立 5 张 `ab_*` 表、flock 单实例守护、定时/补跑/冲突延迟/路径可达联动；`lslaNoe daemon` 驱动单循环守护。
 - **Mapper（commandMapper / queryMapper）**：
   - `domain/mapper` 为接口定义：只声明领域业务层需要的持久化操作，不包含具体数据库实现；
   - 具体实现位于 `Infru/mapper`：`sqliteStore` 管理单个 SQLite 数据库文件（元数据与 chunk 内容同库；连接参数含 `foreign_keys = ON`、`journal_mode = WAL`、`synchronous = FULL`、`busy_timeout = 5s`；数据库身份 `application_id = 0x4C534C41`、结构版本 `user_version = 1`）；`sqliteMapper` 实现 `commandMapper` / `queryMapper`，`sqliteChunkManager` 实现 `chunkManager`；schema v1 含 `repos`、`repo_version_refs`、`versions`、`version_files`、`file_chunks`、`folder_nodes`、`version_chunk_refs`（表1）、`chunk_identities`（表2）、`chunks`；Core schema v1 不含自动备份表，旧库中残留的 `auto_backup` 表 Core 不读写；
@@ -67,28 +70,20 @@
 ## 目录结构（按职责收敛的分包）
 
 - `src/` —— 主代码
-  - `lslaNoeApplication.rs`、`lib.rs`、`main.rs`
-  - `error.rs` —— 全工程统一错误模型
-  - `Infru/` —— 基础设施层（与计算机系统和数据库底层交互的组件）
-    - `system/`：`appPaths.rs`、`logging.rs`、`pathUtil.rs`、`posix.rs`、`time.rs` —— 系统底层组件（appPaths 负责 XDG / FHS 路径解析）
-    - `hash/`：`chunkHashes.rs` —— SHA-256 内容哈希工具
-    - `mapper/`：`sqliteSchema.rs`、`sqliteCodec.rs`、`sqliteStore.rs`、`sqliteChunkManager.rs`、`sqliteMapper.rs`、`sqliteRuntime.rs` —— `domain/mapper` 接口的 SQLite 具体实现与按 appPaths 的运行时装配
-  - `applicationService/`
-    - `commandService/`：`commandService.rs`
-    - `lock/`：`lockManager.rs`、`lockRequest.rs`、`repoLockManager.rs`、`lockGuard.rs`
-    - `queryService/`：`queryService.rs`、`queryFormatter.rs`、`fileVO.rs`、`folderNodeVO.rs`、`versionVO.rs`
-    - `others/` —— 支撑编排组件
-      - `repoManageEngine/`：`repoManageEngine.rs`
-  - `domain/`
-    - `mapper/`：`commandMapper.rs`、`queryMapper.rs`、`chunkManager.rs` —— 只定义持久化接口，具体实现见 `Infru/mapper`
-    - `repository/`
-      - `repo/`：`backupPathUnreachableException.rs`、`pathStatus.rs`、`pathStatusChange.rs`、`repo.rs`、`repoFactory.rs`
-      - `version/`：`version.rs`、`versionFactory.rs`
-      - `others/` —— 支撑仓库模型组件
-        - `metainfo/`：`chunkBoundaryDetector.rs`、`file.rs`、`fileIdGenerator.rs`、`folderStructure.rs`、`rollingHashBoundaryDetector.rs`、`targetTreeScanner.rs`、`voteCounter.rs`
-    - `versionDiffEngine/`：`versionDiffEngine.rs`
-      - `others/` —— 差异结果模型与变更类型
-        - `chunkDelta.rs`、`contentChange.rs`、`diffSummary.rs`、`fileDiff.rs`、`folderDiff.rs`、`metadataChange.rs`、`versionDiff.rs`
+  - `lslaNoeApplication.rs`、`lib.rs`、`main.rs`、`error.rs`
+  - `API/` —— 统一 API 层（文档见 `API/API.md`、`API/useCase.md`）
+  - `Sehll/` —— 内嵌 Shell 引擎（独立 crate，文档见 `Sehll/README.md`）
+  - `Infru/eventQueue/` —— 事件队列基础设施
+  - `module/`
+    - `Core/` —— 备份核心
+      - `Infru/`：`system/`、`hash/`、`mapper/`（SQLite 具体实现与运行时装配）
+      - `applicationService/`：`commandService/`、`lock/`、`queryService/`、`others/repoManageEngine/`
+      - `domain/`：`mapper/`、`repository/{repo,version,others/metainfo}/`、`versionDiffEngine/`
+    - `autoBackup/` —— 独立自动备份模块
+      - `api/autoCli.rs`
+      - `applicationService/`：`coreGateway`、`scheduleService`、`executor`、`statusQuery`、`daemonRunner`
+      - `domain/`：`model`、`rule`
+      - `Infru/sqlite/`：`schema`、`store`、`daemonLock`
 - `tests/` —— 测试代码，对应调整后的主代码分包
   - `lslaNoeApplicationTests.rs`
   - `applicationService/commandService/`：`concurrentBackUpTest.rs`、`headlessChunkCleanTest.rs`、`operationLayerTest.rs`、`serialUseCaseFlowTest.rs`、`stressCommandServiceTest.rs`、`stressSupport.rs`
@@ -129,7 +124,7 @@ sudo apt install ./target/package/lsla-noe_0.1.2_amd64.deb
 ```
 
 - 安装内容：
-  - `/usr/bin/lslaNoe`：CLI 可执行文件（已接入 `API::openDefaultApi()`，支持 `--help` 与全部 API 命令）；
+  - `/usr/bin/lslaNoe`：CLI 可执行文件（已接入 `API::openDefaultApi()`，支持 `--help` 与全部 API 命令，含 `auto` 自动备份命令）；
   - `/usr/libexec/lslaNoe/start`：systemd 启动脚本，写入 `/run/lslaNoe/lslaNoe.pid` 后 `exec lslaNoe daemon`；
   - `/usr/libexec/lslaNoe/stop`：systemd 终结脚本，优先使用 systemd 传入的 `MAINPID`，否则读取 PID 文件，发送 `SIGTERM`，超时后 `SIGKILL` 并清理 PID 文件；
   - `/usr/lib/systemd/system/lslaNoe.service`：守护服务单元，`Type=simple`、`Restart=always`，通过 `ExecStartPost` 等待 PID 文件就绪，由 `start` / `stop` 脚本管理生命周期；
@@ -137,7 +132,7 @@ sudo apt install ./target/package/lsla-noe_0.1.2_amd64.deb
   - `/usr/share/doc/lsla-noe/`：README 与 copyright。
 - `postinst` 会自动执行 `systemctl daemon-reload` 并 `systemctl enable --now lslaNoe.service`；升级时自动重启服务；`prerm` 在卸载或升级前停止/禁用服务。若安装环境没有运行 systemd（如容器或 chroot），安装脚本会跳过自动启动，可在宿主环境手动执行 `sudo systemctl enable --now lslaNoe.service`。
 - 安装后创建系统用户 `lslaNoe` 与 FHS 目录：`/var/lib/lslaNoe`、`/var/log/lslaNoe`、`/var/cache/lslaNoe`、`/etc/lslaNoe`、`/run/lslaNoe`。
-- 守护模式：`lslaNoe daemon`（内部模式）初始化日志、路径与 SQLite 后保持进程存活，收到 `SIGTERM` / `SIGINT` 时正常退出；当前循环暂不执行定期任务，后续自动备份与自动维护可接入该循环。
+- 守护模式：`lslaNoe daemon`（systemd 服务模式）初始化日志、路径与 SQLite，运行自动备份单循环守护（flock 单实例、心跳、定期路径巡检、优雅退出）；收到 `SIGTERM` / `SIGINT` 时正常退出。未运行时 `auto status` 会显示后台未运行，配置仍可查询/修改。
 - 常用管理命令：`systemctl status lslaNoe.service`、`systemctl start|stop|restart lslaNoe.service`、`systemctl enable --now lslaNoe.service`、`journalctl -u lslaNoe.service -f`。
 - 普通用户直接运行 `lslaNoe` 使用 XDG 路径；系统模式通过 `LSLA_PROFILE=system` 或 systemd 单元使用 FHS 路径。
 - 兼容性：在 Ubuntu 26.04 上构建并验证，二进制 GLIBC 符号上限为 2.34，deb 声明依赖 `libc6 (>= 2.34)`、`libgcc-s1`、`adduser`，按 glibc 要求面向 Ubuntu 22.04 及以上 amd64；SQLite 使用 bundled 静态内置。

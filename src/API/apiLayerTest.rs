@@ -7,12 +7,19 @@ use std::sync::Mutex;
 
 use crate::error::error;
 use crate::error::result;
+use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
+use crate::module::autoBackup::constants::LOCK_FILE_NAME;
+use crate::module::autoBackup::AutoBackupRuntime;
+use crate::module::autoBackup::Infru::sqlite::schema;
+use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::applicationService::queryService::versionVO;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
 use crate::module::Core::domain::mapper::queryMapper;
 use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::domain::repository::version::version;
+use crate::module::Core::Infru::mapper::sqliteRuntime;
+use crate::module::Core::Infru::system::appPaths::{appPaths, pathProfile};
 use crate::module::Core::Infru::system::time::epoch;
 
 use super::apiError;
@@ -25,6 +32,7 @@ use super::apiService;
 use super::commandParser;
 use super::pathStatus;
 use super::repoCreatedResult;
+use super::AutoCommand;
 
 fn args(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| part.to_string()).collect()
@@ -181,7 +189,9 @@ fn cliAndShellParseToSameRequest() {
     assert_eq!(
         cli,
         apiRequest::generateRepo {
-            targetPath: PathBuf::from("/tmp/a")
+            targetPath: PathBuf::from("/tmp/a"),
+            intervalSecs: None,
+            autoEnabled: true,
         }
     );
 
@@ -189,7 +199,9 @@ fn cliAndShellParseToSameRequest() {
     assert_eq!(
         shell,
         apiRequest::generateRepo {
-            targetPath: PathBuf::from("/tmp/my data")
+            targetPath: PathBuf::from("/tmp/my data"),
+            intervalSecs: None,
+            autoEnabled: true,
         }
     );
 
@@ -235,6 +247,30 @@ fn cliAndShellParseToSameRequest() {
             versionIdAfter: 9
         }
     );
+    assert_eq!(
+        commandParser::parseShellLine("repo generate /tmp/a --interval 30 --no-auto").unwrap(),
+        apiRequest::generateRepo {
+            targetPath: PathBuf::from("/tmp/a"),
+            intervalSecs: Some(1800),
+            autoEnabled: false,
+        }
+    );
+    assert_eq!(
+        commandParser::parseShellLine("auto status 3").unwrap(),
+        apiRequest::autoCommand {
+            command: AutoCommand::Status {
+                repoId: Some(3),
+                page: 1,
+                size: 20,
+            },
+        }
+    );
+    assert_eq!(
+        commandParser::parseShellLine("auto set-global-interval 45").unwrap(),
+        apiRequest::autoCommand {
+            command: AutoCommand::SetGlobalInterval { minutes: 45 },
+        }
+    );
 }
 
 #[test]
@@ -256,6 +292,13 @@ fn parserRejectsInvalidCommandsWithParseError() {
 
     let badHelp = commandParser::parseCliArgs(&args(&["help", "extra"])).unwrap_err();
     assert_eq!(badHelp.code, apiErrorCode::parseError);
+
+    let badAuto = commandParser::parseShellLine("auto set-global-interval 19").unwrap_err();
+    assert_eq!(badAuto.code, apiErrorCode::parseError);
+
+    let badGenerate =
+        commandParser::parseShellLine("repo generate /tmp/a --interval 19").unwrap_err();
+    assert_eq!(badGenerate.code, apiErrorCode::parseError);
 }
 
 #[test]
@@ -268,10 +311,16 @@ fn presenterRendersResponsesAndErrors() {
         targetPath: Some(PathBuf::from("/tmp/repo")),
         pathStatus: pathStatus::reachable,
         generateTime: epoch(),
+        autoBackupLines: vec!["自动备份基线: 成功 (版本 1)".to_string()],
     };
     let lines = apiPresenter::render(&apiResponse::repoCreated(created));
     assert!(lines[0].contains("repoId=5"));
     assert!(lines[0].contains("targetPath=/tmp/repo"));
+    assert_eq!(lines[1], "自动备份基线: 成功 (版本 1)");
+    let autoLines = apiPresenter::render(&apiResponse::autoCommandResult(vec![
+        "自动备份已启用".to_string()
+    ]));
+    assert_eq!(autoLines, vec!["自动备份已启用".to_string()]);
 
     let emptyRepos = apiPresenter::render(&apiResponse::reposListed(Vec::new()));
     assert!(emptyRepos
@@ -329,6 +378,11 @@ fn serviceDispatchesBothEntrypointsAndMapsErrors() {
     assert_eq!(restoreError.code, apiErrorCode::illegalArgument);
     assert!(restoreError.message.contains("模拟版本缺失"));
 
+    let autoHelp = service.executeShellLine("auto help").unwrap();
+    assert!(matches!(autoHelp, apiResponse::help(_)));
+    let autoError = service.executeShellLine("auto status").unwrap_err();
+    assert_eq!(autoError.code, apiErrorCode::illegalState);
+
     let operations: &mut dyn apiOperations = &mut service;
     let traitHelp = operations.executeCliArgs(&args(&["help"])).unwrap();
     assert!(matches!(traitHelp, apiResponse::help(_)));
@@ -337,4 +391,93 @@ fn serviceDispatchesBothEntrypointsAndMapsErrors() {
         traitShell,
         apiResponse::reposListed(ref items) if items.is_empty()
     ));
+}
+
+#[test]
+fn autoBackupRuntimeIntegratesGenerateAndAutoCommands() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("lslaNoe-api-auto-{}-{nanos}", std::process::id()));
+    let paths = appPaths {
+        profile: pathProfile::user,
+        dataDir: root.join("data"),
+        configDir: root.join("config"),
+        stateDir: root.join("state"),
+        cacheDir: root.join("cache"),
+        runtimeDir: None,
+        dbPath: root.join("data").join("lslaNoe.db"),
+        configPath: root.join("config").join("config.toml"),
+        logDir: root.join("logs"),
+        logPath: root.join("logs").join("lslaNoe.log"),
+        tempChunkRoot: root.join("cache").join("temp"),
+    };
+    std::fs::create_dir_all(root.join("target")).unwrap();
+    std::fs::write(root.join("target").join("a.txt"), b"hello").unwrap();
+    std::fs::create_dir_all(&paths.stateDir).unwrap();
+
+    let runtime = sqliteRuntime::open(&paths).unwrap();
+    let store = AutoBackupStore::open(&paths.dbPath).unwrap();
+    schema::initialize(store.connection()).unwrap();
+    let gateway = CoreGateway::new(&runtime, paths.tempChunkRoot.clone());
+    let autoRuntime = AutoBackupRuntime {
+        store,
+        gateway,
+        lockPath: paths.stateDir.join(LOCK_FILE_NAME),
+    };
+    let mut service = apiService::withRepoLock(
+        runtime.mapper.clone(),
+        runtime.mapper,
+        runtime.chunkManager,
+        paths.tempChunkRoot.clone(),
+    )
+    .withAutoBackupRuntime(autoRuntime);
+
+    let target = root.join("target");
+    let response = service
+        .executeCliArgs(&args(&[
+            "repo",
+            "generate",
+            target.to_str().unwrap(),
+            "--interval",
+            "30",
+            "--no-auto",
+        ]))
+        .unwrap();
+    let created = match &response {
+        apiResponse::repoCreated(created) => created,
+        other => panic!("unexpected response: {other:?}"),
+    };
+    assert_eq!(created.repoId, 1);
+    assert!(created
+        .autoBackupLines
+        .iter()
+        .any(|line| line.contains("自动备份基线: 成功")));
+    assert!(created
+        .autoBackupLines
+        .iter()
+        .any(|line| line.contains("开关=停用")));
+
+    let statusLines = apiPresenter::render(&service.executeShellLine("auto status 1").unwrap());
+    assert!(statusLines.iter().any(|line| line.contains("repoId=1")));
+    assert!(statusLines
+        .iter()
+        .any(|line| line.contains("单独间隔 30 分钟")));
+    assert!(statusLines.iter().any(|line| line.contains("开关: 停用")));
+
+    let enabledLines = apiPresenter::render(&service.executeShellLine("auto enable 1").unwrap());
+    assert!(enabledLines
+        .iter()
+        .any(|line| line.contains("自动备份已启用")));
+    let disabledLines = apiPresenter::render(
+        &service
+            .executeCliArgs(&args(&["auto", "disable", "1"]))
+            .unwrap(),
+    );
+    assert!(disabledLines
+        .iter()
+        .any(|line| line.contains("自动备份已停用")));
+    let _ = std::fs::remove_dir_all(&root);
 }

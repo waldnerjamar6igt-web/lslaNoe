@@ -7,14 +7,15 @@
 //   三，CLI 参数与 Shell 单行命令的统一解析（commandParser）；
 //   四，统一执行入口与面向两种前端的抽象契约（apiOperations / apiService）；
 //   五，统一文本呈现（apiPresenter），前端可直接打印，也可读取结构化响应自行渲染；
-//   六，默认运行时装配（apiBootstrap / openDefaultApi），按 XDG / FHS 解析路径并打开 SQLite。
+//   六，默认运行时装配（apiBootstrap / openDefaultApi），按 XDG / FHS 解析路径并打开 SQLite 与自动备份运行时。
 
 //! lslaNoe API 抽象操作层。
 //!
 //! API 层只做适配与抽象，不承载业务规则：
 //! - 写用例委托给 applicationService::commandService；
 //! - 查询用例委托给 applicationService::queryService；
-//! - 领域对象、门锁、事务边界仍归核心原有组件。
+//! - 自动备份命令委托给 module::autoBackup（autoCli / scheduleService / statusQuery）；
+//! - 领域对象、门锁、事务边界仍归核心与自动备份组件。
 
 #[path = "apiError.rs"]
 mod apiErrorModule;
@@ -24,6 +25,8 @@ pub use apiErrorModule::apiResult;
 
 #[path = "apiRequest.rs"]
 mod apiRequestModule;
+pub use crate::module::autoBackup::api::autoCli::AutoCommand;
+pub use crate::module::autoBackup::AutoBackupRuntime;
 pub use apiRequestModule::apiRequest;
 
 #[path = "apiResponse.rs"]

@@ -24,6 +24,7 @@ pub struct repoCreatedResult {
     pub targetPath: Option<PathBuf>,
     pub pathStatus: pathStatus,
     pub generateTime: instant,
+    pub autoBackupLines: Vec<String>,
 }
 
 /* 备份仓库的响应。 */
@@ -77,4 +78,5 @@ pub enum apiResponse {
     versionFetched(versionDetail),
     repoStatsFetched(repoStats),
     versionDiffed(versionDiff),
+    autoCommandResult(Vec<String>),
 }
