@@ -120,7 +120,7 @@ cargo fmt
 
 ```sh
 ./packaging/buildDeb.sh
-sudo apt install ./target/package/lsla-noe_0.1.2_amd64.deb
+sudo apt install ./target/package/lsla-noe_0.2.0_amd64.deb
 ```
 
 - 安装内容：
