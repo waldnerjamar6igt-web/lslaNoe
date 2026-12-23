@@ -1,6 +1,6 @@
 // API 层：lslaNoe 对外统一操作抽象，服务于 CLI 前端与 Shell 指令调用。
 //
-// 本模块位于 core crate 的 API 包（src/main/java/com/lsla/lslanoe/API/），
+// 本模块位于 core crate 的 API 包（src/API/），
 // 不修改核心 domain / applicationService 的业务逻辑。核心保持纯业务逻辑与业务编排，本层负责：
 //   一，统一请求 / 响应模型（apiRequest / apiResponse）；
 //   二，统一错误出口（apiError，把核心 error 收敛为稳定错误码）；

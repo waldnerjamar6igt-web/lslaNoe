@@ -1,6 +1,6 @@
 # Sehll —— lslaNoe 内嵌 Shell 解析与执行引擎
 
-位置：`src/main/java/com/lsla/lslanoe/Sehll/`
+位置：`src/Sehll/`
 定位：运行在核心进程内的 Shell 解析、会话状态与执行引擎，服务于内嵌交互终端、脚本化调用与统一安全策略收口。
 
 > 目录名保持项目既有拼写 `Sehll`。
@@ -280,7 +280,7 @@ pub trait externalCommandRunner: Send + Sync {
 
 ```toml
 [dependencies]
-lslaNoeShell = { path = "src/main/java/com/lsla/lslanoe/Sehll" }
+lslaNoeShell = { path = "src/Sehll" }
 ```
 
 ### 8.2 作为核心 crate 模块挂载
@@ -345,7 +345,7 @@ loop {
 ## 10. 构建与测试
 
 ```bash
-cd src/main/java/com/lsla/lslanoe/Sehll
+cd src/Sehll
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check

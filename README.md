@@ -66,7 +66,7 @@
 
 ## 目录结构（按职责收敛的分包）
 
-- `src/main/java/com/lsla/lslanoe/` —— 主代码
+- `src/` —— 主代码
   - `lslaNoeApplication.rs`、`lib.rs`、`main.rs`
   - `error.rs` —— 全工程统一错误模型
   - `Infru/` —— 基础设施层（与计算机系统和数据库底层交互的组件）
@@ -89,7 +89,7 @@
     - `versionDiffEngine/`：`versionDiffEngine.rs`
       - `others/` —— 差异结果模型与变更类型
         - `chunkDelta.rs`、`contentChange.rs`、`diffSummary.rs`、`fileDiff.rs`、`folderDiff.rs`、`metadataChange.rs`、`versionDiff.rs`
-- `src/test/java/com/lsla/lslanoe/` —— 测试代码，对应调整后的主代码分包
+- `tests/` —— 测试代码，对应调整后的主代码分包
   - `lslaNoeApplicationTests.rs`
   - `applicationService/commandService/`：`concurrentBackUpTest.rs`、`headlessChunkCleanTest.rs`、`operationLayerTest.rs`、`serialUseCaseFlowTest.rs`、`stressCommandServiceTest.rs`、`stressSupport.rs`
   - `applicationService/queryService/`：`queryServiceTest.rs`、`queryServicePureQueryTest.rs`

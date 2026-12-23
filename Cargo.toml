@@ -12,11 +12,11 @@ rust-version = "1.94"
 
 [lib]
 name = "lslaNoe"
-path = "src/main/java/com/lsla/lslanoe/lib.rs"
+path = "src/lib.rs"
 
 [[bin]]
 name = "lslaNoe"
-path = "src/main/java/com/lsla/lslanoe/main.rs"
+path = "src/main.rs"
 
 
 
@@ -33,67 +33,67 @@ path = "src/main/java/com/lsla/lslanoe/main.rs"
 
 [[test]]
 name = "concurrentBackUpTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/concurrentBackUpTest.rs"
+path = "tests/applicationService/commandService/concurrentBackUpTest.rs"
 
 [[test]]
 name = "fileIdentityRecognitionTest"
-path = "src/test/java/com/lsla/lslanoe/domain/repository/others/metainfo/fileIdentityRecognitionTest.rs"
+path = "tests/domain/repository/others/metainfo/fileIdentityRecognitionTest.rs"
 
 [[test]]
 name = "fileIdentityVoteTest"
-path = "src/test/java/com/lsla/lslanoe/domain/repository/others/metainfo/fileIdentityVoteTest.rs"
+path = "tests/domain/repository/others/metainfo/fileIdentityVoteTest.rs"
 
 [[test]]
 name = "headlessChunkCleanTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/headlessChunkCleanTest.rs"
+path = "tests/applicationService/commandService/headlessChunkCleanTest.rs"
 
 [[test]]
 name = "lslaNoeApplicationTests"
-path = "src/test/java/com/lsla/lslanoe/lslaNoeApplicationTests.rs"
+path = "tests/lslaNoeApplicationTests.rs"
 
 [[test]]
 name = "operationLayerTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/operationLayerTest.rs"
+path = "tests/applicationService/commandService/operationLayerTest.rs"
 
 [[test]]
 name = "pathStatusMaintainTest"
-path = "src/test/java/com/lsla/lslanoe/domain/repository/pathStatusMaintainTest.rs"
+path = "tests/domain/repository/pathStatusMaintainTest.rs"
 
 [[test]]
 name = "queryMapperTest"
-path = "src/test/java/com/lsla/lslanoe/domain/mapper/queryMapperTest.rs"
+path = "tests/domain/mapper/queryMapperTest.rs"
 
 [[test]]
 name = "queryServicePureQueryTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/queryService/queryServicePureQueryTest.rs"
+path = "tests/applicationService/queryService/queryServicePureQueryTest.rs"
 
 [[test]]
 name = "queryServiceTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/queryService/queryServiceTest.rs"
+path = "tests/applicationService/queryService/queryServiceTest.rs"
 
 [[test]]
 name = "serialUseCaseFlowTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/serialUseCaseFlowTest.rs"
+path = "tests/applicationService/commandService/serialUseCaseFlowTest.rs"
 
 [[test]]
 name = "stressCommandServiceTest"
-path = "src/test/java/com/lsla/lslanoe/applicationService/commandService/stressCommandServiceTest.rs"
+path = "tests/applicationService/commandService/stressCommandServiceTest.rs"
 
 [[test]]
 name = "versionBackUpSignatureTest"
-path = "src/test/java/com/lsla/lslanoe/domain/repository/versionBackUpSignatureTest.rs"
+path = "tests/domain/repository/versionBackUpSignatureTest.rs"
 
 [[test]]
 name = "versionDiffComplexScenarioTest"
-path = "src/test/java/com/lsla/lslanoe/domain/versionDiffEngine/versionDiffComplexScenarioTest.rs"
+path = "tests/domain/versionDiffEngine/versionDiffComplexScenarioTest.rs"
 
 [[test]]
 name = "versionDiffEngineTest"
-path = "src/test/java/com/lsla/lslanoe/domain/versionDiffEngine/versionDiffEngineTest.rs"
+path = "tests/domain/versionDiffEngine/versionDiffEngineTest.rs"
 
 [[test]]
 name = "versionLoadScopeTest"
-path = "src/test/java/com/lsla/lslanoe/domain/repository/versionLoadScopeTest.rs"
+path = "tests/domain/repository/versionLoadScopeTest.rs"
 
 [dependencies]
 sha2 = "0.10"

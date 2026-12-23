@@ -8,4 +8,4 @@ name = "lslaNoeShell"
 path = "lib.rs"
 
 [dependencies]
-lslaNoe = { path = "../../../../../../.." }
+lslaNoe = { path = "../.." }

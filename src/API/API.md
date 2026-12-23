@@ -1,7 +1,7 @@
 # lslaNoe API 抽象操作层文档
 
 版本：`0.1.2`
-位置：`src/main/java/com/lsla/lslanoe/API/`（core crate 内模块 `lslaNoe::API`）
+位置：`src/API/`（core crate 内模块 `lslaNoe::API`）
 定位：**只做对外操作抽象与适配**，不修改核心 `domain` / `applicationService` 的业务逻辑，不重新实现业务规则；除 `lib.rs` 增加 `pub mod API;` 接线外不触碰其他核心文件。
 
 ---
@@ -38,7 +38,7 @@ domain（纯业务逻辑：repo / version / file / versionDiffEngine）
 ## 2. 目录结构
 
 ```text
-src/main/java/com/lsla/lslanoe/API/
+src/API/
 ├── API.md                      本文档
 ├── mod.rs                      模块导出、核心类型/端口重导出、测试挂载
 ├── apiError.rs                 稳定错误码与统一错误
