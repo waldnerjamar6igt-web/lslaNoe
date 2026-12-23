@@ -1,5 +1,5 @@
 // 基础设施层持久化具体实现：commandMapper / queryMapper 的 SQLite 版（Infru::mapper）。
-// 元信息（repo / version / 文件元信息 / 文件夹树 / 表1 / 表2 / autoBackup）
+// 元信息（repo / version / 文件元信息 / 文件夹树 / 表1 / 表2）
 // 全部存放在 SQLite 数据库中；通过共享的 Arc<sqliteStore> 与 sqliteChunkManager
 // 共用同一个连接与事务，因此 rollback 会同时恢复元数据与 chunk 内容。
 // 本文件只实现 domain::mapper 定义的接口，不承载业务编排或锁规则。
@@ -14,7 +14,6 @@ use crate::error::{error, result};
 use crate::module::Core::applicationService::queryService::fileVO;
 use crate::module::Core::applicationService::queryService::folderNodeVO;
 use crate::module::Core::applicationService::queryService::versionVO;
-use crate::module::Core::domain::mapper::autoBackupView;
 use crate::module::Core::domain::mapper::commandMapper;
 use crate::module::Core::domain::mapper::queryMapper;
 use crate::module::Core::domain::repository::others::metainfo::file;
@@ -794,8 +793,6 @@ impl commandMapper for sqliteMapper {
                 params![repoId],
             )
             .map_err(|e| sqliteError("删除 repo 版本引用失败", e))?;
-            conn.execute("DELETE FROM auto_backup WHERE repo_id = ?1", params![repoId])
-                .map_err(|e| sqliteError("删除 auto_backup 失败", e))?;
             conn.execute("DELETE FROM repos WHERE repo_id = ?1", params![repoId])
                 .map_err(|e| sqliteError("删除 repo 失败", e))?;
             log::debug!("sqliteMapper removeRepo: repoId={repoId}");
@@ -988,44 +985,6 @@ impl queryMapper for sqliteMapper {
                 files,
                 folderVO,
             ))
-        })
-    }
-
-    fn getAutoBackup(&self, repoId: i64) -> result<Option<autoBackupView>> {
-        self.store.withConnection(|conn| {
-            let row = conn
-                .query_row(
-                    "SELECT repo_id, interval_secs, interval_nanos, last_backup_time, next_backup_time FROM auto_backup WHERE repo_id = ?1",
-                    params![repoId],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| sqliteError("查询 auto_backup 失败", e))?;
-            let Some((repoId, intervalSecs, intervalNanos, lastBackupTime, nextBackupTime)) = row
-            else {
-                return Ok(None);
-            };
-            if intervalSecs < 0 || !(0..=999_999_999).contains(&intervalNanos) {
-                return Err(error::dbOf(format!(
-                    "auto_backup 时间间隔非法: repoId={repoId}"
-                )));
-            }
-            let lastBackupTime = codec::decodeInstant(&lastBackupTime)?;
-            let nextBackupTime = codec::decodeInstant(&nextBackupTime)?;
-            Ok(Some(autoBackupView {
-                repoId,
-                interval: time::duration::new(intervalSecs as u64, intervalNanos as u32),
-                lastBackupTime,
-                nextBackupTime,
-            }))
         })
     }
 

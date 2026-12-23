@@ -8,7 +8,6 @@ use std::sync::Mutex;
 use crate::error::error;
 use crate::error::result;
 use crate::module::Core::applicationService::queryService::versionVO;
-use crate::module::Core::domain::mapper::autoBackupView;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
 use crate::module::Core::domain::mapper::queryMapper;
@@ -131,10 +130,6 @@ impl queryMapper for fakeQueryMapper {
 
     fn getVersionVoForDiff(&self, _versionId: i64) -> result<versionVO> {
         Err(error::illegalArgumentOf("模拟快照缺失"))
-    }
-
-    fn getAutoBackup(&self, _repoId: i64) -> result<Option<autoBackupView>> {
-        Ok(None)
     }
 
     fn getRepoIdForVersion(&self, _versionId: i64) -> result<i64> {

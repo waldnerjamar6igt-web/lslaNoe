@@ -32,8 +32,7 @@
 //    4. **按 id 取一个版本的两种档位** : 身份与元信息 .
 //       两档分开 , 与 Mapper 的显式装载同一条思路 :
 //       列清单只需身份 , 呈现内容才需元信息 .
-//    5. **取自动备份设置** : 供"它多久自动备份一次" .
-//    6. **取一份可比对的版本快照** , 以及**判定两版同仓** :
+//    5. **取一份可比对的版本快照** , 以及**判定两版同仓** :
 //       供"这两版差在哪" —— 对比是纯读 , 故它归本端口 , 而不归写侧 .
 //       快照是**自足的只读模型** ( VersionVO ) :
 //       装载完即与 Version 实例脱钩 , 比对只依赖它 , 不再回头读库 .
@@ -57,19 +56,6 @@
 //    原子性 : **单次调用是原子的 ; 多次调用之间不是** .
 //             故"列 repo → 再取它的版本"这两步之间 , 数据可能已经变了 ;
 //             本端口不提供跨调用的快照 , QueryService 也不假装有 .
-//
-// 组件释意 :
-//        一个 repo 的自动备份设置 , 只读形态 .
-//
-//
-// 影射的数据 :
-//        自动备份间隔 , 上次备份时刻 , 下次备份时刻 .
-//
-//
-// 一致性 :
-//        竞写 : 读到的是快照 , 可能已被改过 .
-//        原子性 : 单行读取原子 .
-//
 //
 // 职责 : 列出库里全部 repo .
 //       输入 : 无 .
@@ -108,11 +94,6 @@
 //       输出 : 该版本的全貌 ( 结构 + 每个文件的身份与 chunk 顺序表 ) .
 //       一致性 : 单次读取原子 ; 与另一次读取不构成快照 .
 //
-// 职责 : 取一个 repo 的自动备份设置 .
-//       输入 : repoId .
-//       输出 : 该设置 ; 未设置时为空 .
-//       一致性 : 单次查询原子 .
-//
 // 职责 : 查一个版本所属的 repoId , 供 CommandService 在取锁前确定锁键 .
 //       输入 : versionId .
 //       输出 : 该版本所属 repoId ; 不存在时失败 .
@@ -123,21 +104,6 @@ use crate::error::result;
 use crate::module::Core::applicationService::queryService::versionVO;
 use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::domain::repository::version::version;
-use crate::module::Core::Infru::system::time::duration;
-use crate::module::Core::Infru::system::time::instant;
-
-/* 组件释意 :
-    一个 repo 的自动备份设置，只读形态。
-    影射的数据：自动备份间隔，上次备份时刻，下次备份时刻。
-*/
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct autoBackupView {
-    pub repoId: i64,
-    pub interval: duration,
-    pub lastBackupTime: instant,
-    pub nextBackupTime: instant,
-}
-
 /* 组件释意 :
     **读侧的持久化端口**。
     它只回答"库里现在有什么"，一个字节也不写，一份缓存也不留。
@@ -167,9 +133,6 @@ pub trait queryMapper {
     /* 职责 : 取一份**自足的**版本快照，供对比使用。 */
     fn getVersionVoForDiff(&self, versionId: i64) -> result<versionVO>;
 
-    /* 职责 : 取一个 repo 的自动备份设置；未设置时为空。 */
-    fn getAutoBackup(&self, repoId: i64) -> result<Option<autoBackupView>>;
-
     /* 职责 : 查一个版本所属的 repoId，供 CommandService 在取锁前确定锁键。
     不存在时失败；纯只读查询，不参与取锁或还锁。 */
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64>;
@@ -197,9 +160,6 @@ impl<t: queryMapper + ?Sized> queryMapper for &t {
     }
     fn getVersionVoForDiff(&self, versionId: i64) -> result<versionVO> {
         (**self).getVersionVoForDiff(versionId)
-    }
-    fn getAutoBackup(&self, repoId: i64) -> result<Option<autoBackupView>> {
-        (**self).getAutoBackup(repoId)
     }
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64> {
         (**self).getRepoIdForVersion(versionId)

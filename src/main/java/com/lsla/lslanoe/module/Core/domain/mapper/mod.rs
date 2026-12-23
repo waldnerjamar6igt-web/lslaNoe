@@ -29,7 +29,6 @@ mod commandMapperModule;
 pub use commandMapperModule::commandMapper;
 #[path = "queryMapper.rs"]
 mod queryMapperModule;
-pub use queryMapperModule::autoBackupView;
 pub use queryMapperModule::queryMapper;
 
 //    **ChunkManager** 与 Mapper 同包收口 :

@@ -22,7 +22,6 @@ use std::time::Duration;
 use rusqlite::{params, Connection};
 
 use lslaNoe::module::Core::applicationService::queryService::fileVO;
-use lslaNoe::module::Core::domain::mapper::autoBackupView;
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::others::metainfo::file;
 use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
@@ -273,21 +272,6 @@ pub fn removeVersionRow(mapper: &sqliteMapper, versionId: i64) {
     .unwrap();
 }
 
-pub fn setAutoBackup(mapper: &sqliteMapper, view: autoBackupView) {
-    let conn = openDb(mapper);
-    conn.execute(
-        "INSERT INTO auto_backup (repo_id, interval_secs, interval_nanos, last_backup_time, next_backup_time) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(repo_id) DO UPDATE SET interval_secs = excluded.interval_secs, interval_nanos = excluded.interval_nanos, last_backup_time = excluded.last_backup_time, next_backup_time = excluded.next_backup_time",
-        params![
-            view.repoId,
-            view.interval.as_secs() as i64,
-            view.interval.subsec_nanos() as i64,
-            time::instantToString(view.lastBackupTime),
-            time::instantToString(view.nextBackupTime),
-        ],
-    )
-    .unwrap();
-}
-
 pub fn countRepos(mapper: &sqliteMapper) -> usize {
     mapper.listRepos().unwrap().len()
 }
@@ -420,10 +404,6 @@ pub fn seedChunkIdentity(mapper: &sqliteMapper, repoId: i64, chunkHash: &str, in
 
 pub fn versionFiles(mapper: &sqliteMapper, versionId: i64) -> Vec<fileVO> {
     mapper.getVersionVoForDiff(versionId).unwrap().files
-}
-
-pub fn autoBackupOf(mapper: &sqliteMapper, repoId: i64) -> Option<autoBackupView> {
-    mapper.getAutoBackup(repoId).unwrap()
 }
 
 /* ------------------------------------------------------------------ */

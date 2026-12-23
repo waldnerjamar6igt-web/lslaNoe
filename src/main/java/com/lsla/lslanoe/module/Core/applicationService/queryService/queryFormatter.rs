@@ -66,7 +66,6 @@ use crate::module::Core::applicationService::queryService::repoSummary;
 use crate::module::Core::applicationService::queryService::versionDetail;
 use crate::module::Core::applicationService::queryService::versionSummary;
 use crate::module::Core::Infru::system::pathUtil::lastSegmentOrRoot;
-use crate::module::Core::Infru::system::time::duration;
 use crate::module::Core::Infru::system::time::formatLocal;
 use crate::module::Core::Infru::system::time::instant;
 
@@ -113,14 +112,6 @@ pub fn formatRepoDetail(detail: &repoDetail) -> Vec<String> {
         time(detail.earliestVersionTime)
     ));
     lines.push(format!("最晚备份    : {}", time(detail.latestVersionTime)));
-    lines.push(format!(
-        "自动备份间隔: {}",
-        match detail.autoBackupInterval {
-            None => "(未设置)".to_string(),
-            Some(d) => formatDurationJava(d),
-        }
-    ));
-    lines.push(format!("下次自动备份: {}", time(detail.nextAutoBackupTime)));
     lines
 }
 
@@ -237,33 +228,4 @@ fn time(instant: Option<instant>) -> String {
         None => "-".to_string(),
         Some(t) => formatLocal(t),
     }
-}
-
-/* 对应 Java Duration.to_string() 的常用形态（PTnHnMnS）。 */
-fn formatDurationJava(d: duration) -> String {
-    let total = d.as_secs();
-    let hours = total / 3600;
-    let minutes = (total % 3600) / 60;
-    let seconds = total % 60;
-    let nanos = d.subsec_nanos();
-    if total == 0 && nanos == 0 {
-        return "PT0S".to_string();
-    }
-    let mut out = String::from("PT");
-    if hours > 0 {
-        out.push_str(&format!("{hours}H"));
-    }
-    if minutes > 0 {
-        out.push_str(&format!("{minutes}M"));
-    }
-    if seconds > 0 || nanos > 0 || (hours == 0 && minutes == 0) {
-        if nanos == 0 {
-            out.push_str(&format!("{seconds}S"));
-        } else {
-            let frac = format!("{:09}", nanos);
-            let frac = frac.trim_end_matches('0');
-            out.push_str(&format!("{seconds}.{frac}S"));
-        }
-    }
-    out
 }

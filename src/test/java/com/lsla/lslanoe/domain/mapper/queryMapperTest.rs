@@ -8,7 +8,7 @@
 //
 // 组件释意 :
 //    直接验证 queryMapper 纯查询端口的契约 :
-//      - 全部九个只读方法在存在 / 缺失 / 空库 / 跨仓等情况下的行为 ;
+//      - 全部八个只读方法在存在 / 缺失 / 空库 / 跨仓等情况下的行为 ;
 //      - 两种装载档位 : getVersionIdentity 只给身份 , getVersionMetaInfo 给元信息但剥离 chunk 表 ;
 //      - getVersionVoForDiff 给自足只读快照 ;
 //      - 返回值与内部存储脱钩 , 查询本身不写状态 , 也不产生任何写侧调用 ;
@@ -23,15 +23,13 @@ mod testSupport;
 
 use std::path::{Path, PathBuf};
 
-use lslaNoe::module::Core::domain::mapper::autoBackupView;
+use lslaNoe::error::error;
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::others::metainfo::file;
 use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
 use lslaNoe::module::Core::domain::repository::repo::pathStatus;
 use lslaNoe::module::Core::domain::repository::version::loadScope;
-use lslaNoe::error::error;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
-use lslaNoe::module::Core::Infru::system::time::duration;
 use lslaNoe::module::Core::Infru::system::time::epoch;
 use lslaNoe::module::Core::Infru::system::time::fromEpochSecond;
 use lslaNoe::module::Core::Infru::system::time::instant;
@@ -603,34 +601,6 @@ fn 对比快照返回完整VO且缺失报错() {
 }
 
 /* 职责实现 :
-    自动备份设置存在时完整返回, 未设置或仓库不存在时为空 ; 不修改存储 .
-*/
-#[test]
-fn 自动备份设置存在与缺失() {
-    let mapper = testSupport::newSqliteMapper("queryMapper");
-    assert!(mapper.getAutoBackup(1).unwrap().is_none());
-
-    let first = autoBackupView {
-        repoId: 3,
-        interval: duration::from_secs(60),
-        lastBackupTime: fromEpochSecond(100),
-        nextBackupTime: fromEpochSecond(160),
-    };
-    testSupport::setAutoBackup(&mapper, first);
-    assert_eq!(mapper.getAutoBackup(3).unwrap(), Some(first));
-    assert!(mapper.getAutoBackup(4).unwrap().is_none());
-
-    let updated = autoBackupView {
-        repoId: 3,
-        interval: duration::from_secs(120),
-        lastBackupTime: fromEpochSecond(200),
-        nextBackupTime: fromEpochSecond(320),
-    };
-    testSupport::setAutoBackup(&mapper, updated);
-    assert_eq!(mapper.getAutoBackup(3).unwrap(), Some(updated));
-}
-
-/* 职责实现 :
     按 versionId 解析所属 repoId ; 不要求 repo 行存在 ;
     版本不存在时按契约失败 .
 */
@@ -694,16 +664,6 @@ fn 引用转发实现覆盖全部查询方法() {
         Some(tree),
         vec![file],
     );
-    testSupport::setAutoBackup(
-        &mapper,
-        autoBackupView {
-            repoId: 1,
-            interval: duration::from_secs(30),
-            lastBackupTime: fromEpochSecond(5),
-            nextBackupTime: fromEpochSecond(35),
-        },
-    );
-
     let borrowed = &mapper;
     assert_eq!(borrowed.listRepos().unwrap().len(), 1);
     assert_eq!(borrowed.getRepo(1).unwrap().unwrap().getRepoId(), 1);
@@ -726,12 +686,11 @@ fn 引用转发实现覆盖全部查询方法() {
     );
     assert!(borrowed.requireFromSameRepo(100, 100).is_ok());
     assert_eq!(borrowed.getVersionVoForDiff(100).unwrap().versionId, 100);
-    assert!(borrowed.getAutoBackup(1).unwrap().is_some());
     assert_eq!(borrowed.getRepoIdForVersion(100).unwrap(), 1);
 }
 
 /* 职责实现 :
-    全部纯查询方法走一遍后，内部 repo/version/pathStatus/autoBackup 不变，
+    全部纯查询方法走一遍后，内部 repo/version/pathStatus 不变，
     且 mapper 不产生任何 commandMapper 调用日志 .
 */
 #[test]
@@ -765,20 +724,11 @@ fn 纯查询不修改内存状态也不产生写调用() {
         None,
         vec![file],
     );
-    let auto = autoBackupView {
-        repoId: 2,
-        interval: duration::from_secs(45),
-        lastBackupTime: fromEpochSecond(23),
-        nextBackupTime: fromEpochSecond(68),
-    };
-    testSupport::setAutoBackup(&mapper, auto);
-
     let before = (
         testSupport::countRepos(&mapper),
         testSupport::countVersions(&mapper),
         testSupport::repoVersionIds(&mapper, 2).unwrap(),
         testSupport::pathStatusOf(&mapper, 2),
-        testSupport::autoBackupOf(&mapper, 2),
     );
 
     assert_eq!(mapper.listRepos().unwrap().len(), 1);
@@ -788,7 +738,6 @@ fn 纯查询不修改内存状态也不产生写调用() {
     assert!(mapper.getVersionMetaInfo(201).unwrap().is_some());
     assert!(mapper.requireFromSameRepo(201, 201).is_ok());
     assert!(mapper.getVersionVoForDiff(201).is_ok());
-    assert!(mapper.getAutoBackup(2).unwrap().is_some());
     assert_eq!(mapper.getRepoIdForVersion(201).unwrap(), 2);
 
     let after = (
@@ -796,7 +745,6 @@ fn 纯查询不修改内存状态也不产生写调用() {
         testSupport::countVersions(&mapper),
         testSupport::repoVersionIds(&mapper, 2).unwrap(),
         testSupport::pathStatusOf(&mapper, 2),
-        testSupport::autoBackupOf(&mapper, 2),
     );
     assert_eq!(before, after);
 }

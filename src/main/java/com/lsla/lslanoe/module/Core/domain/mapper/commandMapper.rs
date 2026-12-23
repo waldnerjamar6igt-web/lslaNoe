@@ -1,7 +1,7 @@
 // 写侧持久化端口（commandMapper）。
 // 只操作数据库中的元信息与引用关系：
 //   repo 行、version 行、文件/文件夹元信息、表1（chunkHash-versionId）、
-//   表2（chunkHash-intnlFileId）、pathStatus 与自动备份设置，以及事务边界。
+//   表2（chunkHash-intnlFileId）、pathStatus，以及事务边界。
 //
 // 职责边界：
 //   - 不直接读写或删除 chunk 内容（chunk 存储于 SQLite，由 ChunkManager 操作并加入同一事务），
@@ -70,7 +70,7 @@ pub trait commandMapper {
     fn removeVersion(&mut self, versionId: i64) -> result<i64>;
 
     /* 职责实现 :
-    **删掉一个 repo 的库内数据**（版本数据、表2、自动备份设置、
+    **删掉一个 repo 的库内数据**（版本数据、表2、
     pathStatus 行、repo 行自身）；chunk 内容由 ChunkManager.removeRepoChunks
     在同一事务中删除。 */
     fn removeRepo(&mut self, repoId: i64) -> result<()>;

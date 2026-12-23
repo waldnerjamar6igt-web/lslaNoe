@@ -63,11 +63,7 @@
 //
 //
 // 职责实现 :
-//        验证仓库详情只取两端的身份 , 且自动备份取不到时如实为空 .
-//
-//
-// 职责实现 :
-//        验证取得到自动备份设置时如实透出 .
+//        验证仓库详情只取两端的身份 .
 //
 //
 // 职责实现 :
@@ -134,7 +130,6 @@ use lslaNoe::module::Core::applicationService::queryService::{
     cmpVersionDiff, formatRepoStats, formatVersions, getRepo, getRepoStats, getVersion, listRepos,
     listVersions,
 };
-use lslaNoe::module::Core::domain::mapper::autoBackupView;
 use lslaNoe::module::Core::domain::mapper::queryMapper;
 use lslaNoe::module::Core::domain::repository::others::metainfo::file;
 use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
@@ -145,7 +140,6 @@ use lslaNoe::module::Core::domain::repository::version::versionFactory;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
 use lslaNoe::module::Core::Infru::mapper::sqliteMapper;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
-use lslaNoe::module::Core::Infru::system::time::duration;
 use lslaNoe::module::Core::Infru::system::time::epoch;
 use lslaNoe::module::Core::Infru::system::time::fromEpochSecond;
 use lslaNoe::module::Core::Infru::system::time::instant;
@@ -224,10 +218,6 @@ impl queryMapper for recordingEngine {
     fn getVersionVoForDiff(&self, versionId: i64) -> result<versionVO> {
         self.calls.borrow_mut().snapshotsRequested.push(versionId);
         self.inner.getVersionVoForDiff(versionId)
-    }
-
-    fn getAutoBackup(&self, repoId: i64) -> result<Option<autoBackupView>> {
-        self.inner.getAutoBackup(repoId)
     }
 
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64> {
@@ -401,10 +391,10 @@ fn 非法分页参数被拦下() {
 }
 
 /* 职责实现 :
-    验证仓库详情只取两端的身份，且自动备份取不到时如实为空。
+    验证仓库详情只取两端的身份。
 */
 #[test]
-fn 仓库详情只碰两端版本且自动备份可为空() {
+fn 仓库详情只碰两端版本() {
     let engine = recordingEngine::new("queryService");
     seedRepoRecord(&engine, 1, &[101, 102, 103]);
     seedIdentityRecord(&engine, 1, 101, fromEpochSecond(100));
@@ -416,33 +406,6 @@ fn 仓库详情只碰两端版本且自动备份可为空() {
     let calls = &engine.calls.borrow().identityCalls;
     assert_eq!(calls.len(), 2);
     assert!(calls.contains(&101) && calls.contains(&103));
-    assert!(detail.autoBackupInterval.is_none());
-    assert!(detail.nextAutoBackupTime.is_none());
-}
-
-/* 职责实现 :
-    验证取得到自动备份设置时如实透出。
-*/
-#[test]
-fn 自动备份设置透出() {
-    let engine = recordingEngine::new("queryService");
-    seedRepoRecord(&engine, 1, &[101]);
-    seedIdentityRecord(&engine, 1, 101, epoch());
-    testSupport::setAutoBackup(
-        engine.mapper(),
-        autoBackupView {
-            repoId: 1,
-            interval: duration::from_secs(30 * 60),
-            lastBackupTime: fromEpochSecond(10),
-            nextBackupTime: fromEpochSecond(1810),
-        },
-    );
-    let detail = getRepo(&engine, 1).unwrap();
-    assert_eq!(
-        detail.autoBackupInterval,
-        Some(duration::from_secs(30 * 60))
-    );
-    assert_eq!(detail.nextAutoBackupTime, Some(fromEpochSecond(1810)));
 }
 
 /* 职责实现 :

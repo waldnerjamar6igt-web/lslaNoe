@@ -5,9 +5,8 @@
 //        二 , **queryService/**   —— 读那一路 : 向 QueryMapper 要数据 → 整理 → 返回记录 .
 //    门锁机制收口在独立包 :
 //        三 , **lock/** —— 锁请求 / 锁端口 / 进程内实现 / 锁守卫 ; 只由 CommandService 显式调用 .
-//    另有两条**按时间驱动**的组件包 :
-//        四 , **others/autoMaintenance/**  —— 定期组件 ( 自动备份者 / 自动维护者 ) ;
-//        五 , **others/repoManageEngine/** —— Repo 实例的生命周期 ( 启动装载 / 提供引用 / 摘除 ) .
+//    另有独立组件包 :
+//        四 , **others/repoManageEngine/** —— Repo 实例的生命周期 ( 启动装载 / 提供引用 / 摘除 ) .
 //    原话 : "将原来的 queryLayer 和 operationLayer 分别改名为 queryService 和 commandService
 //            放置在 applicationService 包下" .
 //

@@ -14,8 +14,8 @@
   - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 注入 `paths.tempChunkRoot` 构造服务。
 - **Mapper（commandMapper / queryMapper）**：
   - `domain/mapper` 为接口定义：只声明领域业务层需要的持久化操作，不包含具体数据库实现；
-  - 具体实现位于 `Infru/mapper`：`sqliteStore` 管理单个 SQLite 数据库文件（元数据与 chunk 内容同库；连接参数含 `foreign_keys = ON`、`journal_mode = WAL`、`synchronous = FULL`、`busy_timeout = 5s`；数据库身份 `application_id = 0x4C534C41`、结构版本 `user_version = 1`）；`sqliteMapper` 实现 `commandMapper` / `queryMapper`，`sqliteChunkManager` 实现 `chunkManager`；schema v1 含 `repos`、`repo_version_refs`、`versions`、`version_files`、`file_chunks`、`folder_nodes`、`version_chunk_refs`（表1）、`chunk_identities`（表2）、`chunks`、`auto_backup`；
-  - 负责数据库内的元信息与引用关系：repo 行、version 行、文件/文件夹元信息、表1（chunkHash-versionId）、表2（chunkHash-intnlFileId）、pathStatus、自动备份设置，并提供显式事务原语 `beginTransaction` / `commitTransaction` / `rollbackTransaction`。
+  - 具体实现位于 `Infru/mapper`：`sqliteStore` 管理单个 SQLite 数据库文件（元数据与 chunk 内容同库；连接参数含 `foreign_keys = ON`、`journal_mode = WAL`、`synchronous = FULL`、`busy_timeout = 5s`；数据库身份 `application_id = 0x4C534C41`、结构版本 `user_version = 1`）；`sqliteMapper` 实现 `commandMapper` / `queryMapper`，`sqliteChunkManager` 实现 `chunkManager`；schema v1 含 `repos`、`repo_version_refs`、`versions`、`version_files`、`file_chunks`、`folder_nodes`、`version_chunk_refs`（表1）、`chunk_identities`（表2）、`chunks`；Core schema v1 不含自动备份表，旧库中残留的 `auto_backup` 表 Core 不读写；
+  - 负责数据库内的元信息与引用关系：repo 行、version 行、文件/文件夹元信息、表1（chunkHash-versionId）、表2（chunkHash-intnlFileId）、pathStatus，并提供显式事务原语 `beginTransaction` / `commitTransaction` / `rollbackTransaction`。
   - `queryMapper.getRepoIdForVersion(versionId)` 是纯只读查询，仅供 `commandService` 在按版本取锁前解析 `repoId` 锁键；不参与取锁或还锁。
   - 不持有、不直接读写也不删除任何 chunk 内容（chunk 存储于 SQLite，由 ChunkManager 在同一事务中操作）。
   - 是 `Repo` 与 `Version` 的唯一装配入口，但业务对象不持有 Mapper。
@@ -60,10 +60,9 @@
   - 单行 JSON 结构：固定字段 `ts`（RFC3339 UTC）、`level`、`thread`、`traceId`、`spanId`、`parentSpanId`、`depth`、`useCase`、`flowPath`、`event`、`message`、`durationMs`、`fields`、`truncated`；`flowPath` 用 `用例 > 流程` 表达层级，`fields` 为结构化键值，敏感字段掩码、超长字段与消息截断。
   - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
   - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；panic 由根出口补记 ERROR 后继续展开；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
-  - 范围：`autoBackup` 相关模块不在本轮日志接入范围内。
 - **测试支撑（全部使用 SQLite）**：`testSupport.rs` 通过 `sqliteStore::open` 为每个测试创建独立临时数据库与独立临时 chunk 根目录，`newSqlitePair` 让 `sqliteMapper` 与 `sqliteChunkManager` 共享同一个 `Arc<sqliteStore>`，因此回滚会同时恢复表1/表2、版本/repo 元数据与 SQLite 中的 chunk 内容；测试数据库通过 `sqlite_sequence` 将版本自增起点置于进程内唯一区间，避免并行测试版本号冲突；所有测试统一装配真实 `repoLockManager`（`noLock` 已移除）；回归用例覆盖备份失败以及 `removeVersion` 清理失败后表1、表2、chunk 与版本元数据的完整复原。`Infru/system/appPathsTest.rs` 覆盖 XDG 默认/自定义、FHS 系统模式、显式覆盖与非法路径；`sqlitePersistenceTest.rs` 额外验证 appPaths 装配下数据库位于数据目录、临时 chunk 位于缓存目录且不落项目目录。
 - **压力与并发模拟测试**：`stressSupport.rs` 使用真实 SQLite 持久化实现封装出线程安全 `stressMapper` / `stressChunkManager`，并提供单写事务门、调用暂停与事件观测点；`stressCommandServiceTest.rs` 以多线程共享真实门锁与 SQLite 存储，覆盖同仓多备份并行、同仓多删版本并行、备份阻塞删版本/删仓库、还原阻断同库任意删版本/删仓库但允许备份、备份/清理失败回滚并释放锁、panic 守卫自动释放锁、多轮备份-删版本循环收敛以及全场景混合压力一致性。
-- **queryMapper 纯查询测试**：`queryMapperTest.rs` 直接覆盖 `queryMapper` 全部九个只读方法（身份档/元信息档、同仓校验、对比快照、自动备份、repoId 解析、引用转发、只读无副作用与返回值脱钩）；`queryServicePureQueryTest.rs` 用真实 SQLite `sqliteMapper` 驱动 `queryService` 的仓库、分页、版本详情、统计、版本对比及命令变更后的纯查询视图一致性。
+- **queryMapper 纯查询测试**：`queryMapperTest.rs` 直接覆盖 `queryMapper` 全部八个只读方法（身份档/元信息档、同仓校验、对比快照、repoId 解析、引用转发、只读无副作用与返回值脱钩）；`queryServicePureQueryTest.rs` 用真实 SQLite `sqliteMapper` 驱动 `queryService` 的仓库、分页、版本详情、统计、版本对比及命令变更后的纯查询视图一致性。
 
 ## 目录结构（按职责收敛的分包）
 
@@ -79,7 +78,6 @@
     - `lock/`：`lockManager.rs`、`lockRequest.rs`、`repoLockManager.rs`、`lockGuard.rs`
     - `queryService/`：`queryService.rs`、`queryFormatter.rs`、`fileVO.rs`、`folderNodeVO.rs`、`versionVO.rs`
     - `others/` —— 支撑编排组件
-      - `autoMaintenance/`：`autoRepoBackUper.rs`、`autoRepoMaintainer.rs`
       - `repoManageEngine/`：`repoManageEngine.rs`
   - `domain/`
     - `mapper/`：`commandMapper.rs`、`queryMapper.rs`、`chunkManager.rs` —— 只定义持久化接口，具体实现见 `Infru/mapper`

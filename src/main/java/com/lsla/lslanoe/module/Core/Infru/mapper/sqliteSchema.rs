@@ -89,14 +89,6 @@ CREATE TABLE chunks (
     PRIMARY KEY (repo_id, chunk_hash)
 );
 
-CREATE TABLE auto_backup (
-    repo_id          INTEGER PRIMARY KEY,
-    interval_secs    INTEGER NOT NULL,
-    interval_nanos   INTEGER NOT NULL,
-    last_backup_time TEXT NOT NULL,
-    next_backup_time TEXT NOT NULL
-);
-
 CREATE INDEX idx_repo_version_refs_position ON repo_version_refs(repo_id, position);
 CREATE INDEX idx_versions_repo ON versions(repo_id);
 CREATE INDEX idx_file_chunks_hash ON file_chunks(chunk_hash);

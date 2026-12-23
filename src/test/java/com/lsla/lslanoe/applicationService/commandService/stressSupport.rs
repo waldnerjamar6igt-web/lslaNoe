@@ -466,13 +466,6 @@ impl queryMapper for stressMapper {
         self.inner.getVersionVoForDiff(versionId)
     }
 
-    fn getAutoBackup(
-        &self,
-        repoId: i64,
-    ) -> result<Option<lslaNoe::module::Core::domain::mapper::autoBackupView>> {
-        self.inner.getAutoBackup(repoId)
-    }
-
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64> {
         self.log("getRepoIdForVersion");
         self.inner.getRepoIdForVersion(versionId)

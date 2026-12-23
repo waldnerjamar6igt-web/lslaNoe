@@ -21,8 +21,7 @@
 //       备份与还原由 Version 自己完成 , 无需经由本组件 .
 //    3. 本组件不持有 chunk 机制的任何部件 ; 也不碰 chunk 侧的任何数据 ——
 //       那要么归 CommandMapper 的持久化接口 , 要么归 CommandService 的用例 .
-//    4. 本组件不实现定期自动备份 , 那属于 autoBackUper .
-//    5. **本组件不构造 Repo** :
+//    4. **本组件不构造 Repo** :
 //       Repo 的实例只经由 CommandMapper 产出 , 本组件只是取来并持有 ,
 //       绝不自行造出一个 .
 //       原话 : "repo和version都必须通过mapper组件来实例化" .
@@ -169,8 +168,7 @@ use crate::module::Core::domain::repository::repo::repo;
     1. 本组件只负责 Repo 的**生命周期**：创建，实例化，提供引用，销毁。
     2. 本组件**不转发**备份与还原动作。
     3. 本组件不持有 chunk 机制的任何部件；也不碰 chunk 侧的任何数据。
-    4. 本组件不实现定期自动备份，那属于 AutoRepoBackUper。
-    5. **本组件不构造 Repo**：Repo 的实例只经由 CommandMapper 产出，本组件只取来并持有。
+    4. **本组件不构造 Repo**：Repo 的实例只经由 CommandMapper 产出，本组件只取来并持有。
 */
 pub struct repoManageEngine<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager> {
     /* 读侧端口：启动时"取出全部 repo"是纯读，故走它，而不是走写侧。 */

@@ -8,7 +8,7 @@
 //
 // 组件释意 :
 //    用真实的 SQLite sqliteMapper 驱动 queryService 的纯查询用例 :
-//      - 仓库列表 / 仓库详情（时间跨度 + 自动备份） ;
+//      - 仓库列表 / 仓库详情（时间跨度） ;
 //      - 版本分页（排序、越界页、缺失版本跳过） ;
 //      - 版本详情（目录树排序、文件排序、字节合计、单文件版本） ;
 //      - 仓库统计（空仓、多版重叠、缺失版本跳过） ;
@@ -35,7 +35,6 @@ use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure
 use lslaNoe::module::Core::domain::repository::repo::pathStatus;
 use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
 use lslaNoe::module::Core::Infru::system::posix::permissionSet;
-use lslaNoe::module::Core::Infru::system::time::duration;
 use lslaNoe::module::Core::Infru::system::time::epoch;
 use lslaNoe::module::Core::Infru::system::time::fromEpochSecond;
 use lslaNoe::module::Core::Infru::system::time::instant;
@@ -130,10 +129,10 @@ fn seedVersion(
 
 /* 职责实现 :
     验证真实 queryMapper 驱动的仓库列表与仓库详情：
-    排序、pathStatus、空仓库时间跨度为 None、自动备份设置透出、缺失仓库报错。
+    排序、pathStatus、空仓库时间跨度为 None、缺失仓库报错。
 */
 #[test]
-fn 仓库列表与详情反映状态与自动备份() {
+fn 仓库列表与详情反映状态与时间跨度() {
     let mapper = testSupport::newSqliteMapper("pureQuery");
     seedRepo(
         &mapper,
@@ -169,16 +168,6 @@ fn 仓库列表与详情反映状态与自动备份() {
         None,
         vec![],
     );
-    testSupport::setAutoBackup(
-        &mapper,
-        lslaNoe::module::Core::domain::mapper::autoBackupView {
-            repoId: 20,
-            interval: duration::from_secs(60),
-            lastBackupTime: fromEpochSecond(10),
-            nextBackupTime: fromEpochSecond(70),
-        },
-    );
-
     let repos = listRepos(&mapper).unwrap();
     assert_eq!(repos.len(), 2);
     assert_eq!(repos[0].repoId, 10);
@@ -194,15 +183,11 @@ fn 仓库列表与详情反映状态与自动备份() {
     assert_eq!(detail20.versionCount, 2);
     assert_eq!(detail20.earliestVersionTime, Some(fromEpochSecond(100)));
     assert_eq!(detail20.latestVersionTime, Some(fromEpochSecond(300)));
-    assert_eq!(detail20.autoBackupInterval, Some(duration::from_secs(60)));
-    assert_eq!(detail20.nextAutoBackupTime, Some(fromEpochSecond(70)));
 
     let detail10 = getRepo(&mapper, 10).unwrap();
     assert_eq!(detail10.versionCount, 0);
     assert_eq!(detail10.earliestVersionTime, None);
     assert_eq!(detail10.latestVersionTime, None);
-    assert_eq!(detail10.autoBackupInterval, None);
-    assert_eq!(detail10.nextAutoBackupTime, None);
 
     assert!(matches!(
         getRepo(&mapper, 99),

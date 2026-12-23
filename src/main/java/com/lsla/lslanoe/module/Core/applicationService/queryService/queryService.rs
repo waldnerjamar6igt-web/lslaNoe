@@ -96,7 +96,7 @@
 // ------------------------------------------------------------------
 //
 // 职责实现 :
-//        给出一个仓库的详情 : 摘要 + 版本的时间跨度 + 自动备份设置 .
+//        给出一个仓库的详情 : 摘要 + 版本的时间跨度 .
 //
 //
 // 接口释意 :
@@ -104,10 +104,9 @@
 //
 //
 // 接口职责 :
-//        回答"这个仓库最近一次备份是什么时候 , 多久自动备份一次" .
+//        回答"这个仓库最早与最晚备份时刻分别是什么" .
 //        **时间跨度靠两端的身份档装载** : 只取最早与最晚两个版本 ,
 //        不把中间版本的任何内容载进内存 —— 那正是显式装载档位的用处 .
-//        自动备份设置取不到时如实返回空 , 不编造默认值 .
 //
 //
 // 一致性 :
@@ -120,11 +119,11 @@
 // 只碰两端 : 版本 id 按分配次序递增 , 故尾是最早 , 头是最晚 .
 //
 // 组件释意 :
-//        一个仓库的**详情** —— 摘要之外再加上"时间跨度"与"自动备份" .
+//        一个仓库的**详情** —— 摘要之外再加上"时间跨度" .
 //
 //
 // 影射的数据 :
-//        摘要 , 版本数 , 最早 / 最晚备份时刻 , 自动备份间隔与下次时刻 .
+//        摘要 , 版本数 , 最早 / 最晚备份时刻 .
 //
 //
 // 一致性 :
@@ -414,7 +413,6 @@ use crate::module::Core::domain::versionDiffEngine::cmpDiff;
 use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
 use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::posix::permissionSet;
-use crate::module::Core::Infru::system::time::duration;
 use crate::module::Core::Infru::system::time::instant;
 
 /* 组件释意 :
@@ -449,15 +447,13 @@ impl repoSummary {
     }
 }
 
-/* 一个仓库的**详情** —— 摘要之外再加上"时间跨度"与"自动备份"。 */
+/* 一个仓库的**详情** —— 摘要之外再加上"时间跨度"。 */
 #[derive(Debug, Clone)]
 pub struct repoDetail {
     pub summary: repoSummary,
     pub versionCount: i32,
     pub earliestVersionTime: Option<instant>,
     pub latestVersionTime: Option<instant>,
-    pub autoBackupInterval: Option<duration>,
-    pub nextAutoBackupTime: Option<instant>,
 }
 
 /* 一页查询结果。 */
@@ -622,7 +618,7 @@ pub fn listRepos<q: queryMapper>(queryMapper: &q) -> result<Vec<repoSummary>> {
 /* ------------------------------------------------------------------ */
 
 /* 职责实现 :
-    给出一个仓库的详情：摘要 + 版本的时间跨度 + 自动备份设置。
+    给出一个仓库的详情：摘要 + 版本的时间跨度（最早 / 最晚备份时刻）。
     时间跨度靠两端的身份档装载：只取最早与最晚两个版本。
 */
 pub fn getRepo<q: queryMapper>(queryMapper: &q, repoId: i64) -> result<repoDetail> {
@@ -655,14 +651,11 @@ pub fn getRepo<q: queryMapper>(queryMapper: &q, repoId: i64) -> result<repoDetai
             .map(|ver| ver.getGenerateTime()),
             None => None,
         };
-        let auto = queryMapper.getAutoBackup(repoId)?;
         Ok(repoDetail {
             summary: repoSummary::of(&repo),
             versionCount: versionIds.len() as i32,
             earliestVersionTime: earliest,
             latestVersionTime: latest,
-            autoBackupInterval: auto.map(|a| a.interval),
-            nextAutoBackupTime: auto.map(|a| a.nextBackupTime),
         })
     })
 }
