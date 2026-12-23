@@ -13,20 +13,20 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::applicationService::commandService::commandService;
-use crate::applicationService::lock::lockManager;
-use crate::applicationService::lock::repoLockManager;
-use crate::applicationService::queryService::page;
-use crate::applicationService::queryService::queryService;
-use crate::applicationService::queryService::repoDetail;
-use crate::applicationService::queryService::repoStats;
-use crate::applicationService::queryService::repoSummary;
-use crate::applicationService::queryService::versionDetail;
-use crate::applicationService::queryService::versionSummary;
-use crate::domain::mapper::chunkManager;
-use crate::domain::mapper::commandMapper;
-use crate::domain::mapper::queryMapper;
-use crate::domain::versionDiffEngine::others::versionDiff;
+use crate::module::Core::applicationService::commandService::commandService;
+use crate::module::Core::applicationService::lock::lockManager;
+use crate::module::Core::applicationService::lock::repoLockManager;
+use crate::module::Core::applicationService::queryService::page;
+use crate::module::Core::applicationService::queryService::queryService;
+use crate::module::Core::applicationService::queryService::repoDetail;
+use crate::module::Core::applicationService::queryService::repoStats;
+use crate::module::Core::applicationService::queryService::repoSummary;
+use crate::module::Core::applicationService::queryService::versionDetail;
+use crate::module::Core::applicationService::queryService::versionSummary;
+use crate::module::Core::domain::mapper::chunkManager;
+use crate::module::Core::domain::mapper::commandMapper;
+use crate::module::Core::domain::mapper::queryMapper;
+use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
 
 use super::apiError;
 use super::apiOperations;

@@ -16,17 +16,17 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection};
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::mapper::commandMapper;
-use lslaNoe::domain::mapper::queryMapper;
-use lslaNoe::domain::repository::repo::repo;
-use lslaNoe::domain::repository::version::version;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::mapper::commandMapper;
+use lslaNoe::module::Core::domain::mapper::queryMapper;
+use lslaNoe::module::Core::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::repository::version::version;
 use lslaNoe::error::error;
 use lslaNoe::error::result;
-use lslaNoe::Infru::mapper::sqliteChunkManager;
-use lslaNoe::Infru::mapper::sqliteMapper;
+use lslaNoe::module::Core::Infru::mapper::sqliteChunkManager;
+use lslaNoe::module::Core::Infru::mapper::sqliteMapper;
 
 fn lockGuard<t>(mutex: &Mutex<t>) -> MutexGuard<'_, t> {
     match mutex.lock() {
@@ -255,7 +255,7 @@ pub struct stressChunkManager {
 
 impl stressChunkManager {
     pub fn new(inner: Arc<sqliteChunkManager>, control: stressControl) -> Self {
-        lslaNoe::Infru::system::logging::initialize();
+        lslaNoe::module::Core::Infru::system::logging::initialize();
         log::debug!("stressChunkManager 装配完成");
         Self { inner, control }
     }
@@ -462,14 +462,14 @@ impl queryMapper for stressMapper {
     fn getVersionVoForDiff(
         &self,
         versionId: i64,
-    ) -> result<lslaNoe::applicationService::queryService::versionVO> {
+    ) -> result<lslaNoe::module::Core::applicationService::queryService::versionVO> {
         self.inner.getVersionVoForDiff(versionId)
     }
 
     fn getAutoBackup(
         &self,
         repoId: i64,
-    ) -> result<Option<lslaNoe::domain::mapper::autoBackupView>> {
+    ) -> result<Option<lslaNoe::module::Core::domain::mapper::autoBackupView>> {
         self.inner.getAutoBackup(repoId)
     }
 
@@ -491,7 +491,7 @@ pub struct stressEnvironment {
 
 impl stressEnvironment {
     pub fn new() -> Self {
-        lslaNoe::Infru::system::logging::initialize();
+        lslaNoe::module::Core::Infru::system::logging::initialize();
         log::debug!("stressEnvironment 初始化");
         let (mapper, innerChunks) = super::testSupport::newSqlitePair("stress");
         let control = stressControl::new();

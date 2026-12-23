@@ -42,12 +42,12 @@ mod testSupport;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::repository::repo::pathStatusChange;
-use lslaNoe::domain::repository::repo::repo;
-use lslaNoe::domain::repository::repo::repoFactory;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::repository::repo::pathStatusChange;
+use lslaNoe::module::Core::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::repository::repo::repoFactory;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::time::now;
+use lslaNoe::module::Core::Infru::system::time::now;
 
 const repoId: i64 = 7;
 

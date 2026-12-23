@@ -34,7 +34,7 @@ impl lslaNoeApplication {
             return Self::runDaemon();
         }
         /* 原实现：SpringApplication.run(LslaNoeApplication.class, args)。 */
-        crate::Infru::system::logging::initialize();
+        crate::module::Core::Infru::system::logging::initialize();
         log::debug!("lslaNoeApplication 启动: args={args:?}");
         let mut api = match crate::API::openDefaultApi() {
             Ok(api) => api,
@@ -63,7 +63,7 @@ impl lslaNoeApplication {
 
     fn runDaemon() -> i32 {
         stopRequested.store(false, Ordering::SeqCst);
-        crate::Infru::system::logging::initialize();
+        crate::module::Core::Infru::system::logging::initialize();
         log::info!("lslaNoe daemon 启动");
         let _api = match crate::API::openDefaultApi() {
             Ok(api) => api,

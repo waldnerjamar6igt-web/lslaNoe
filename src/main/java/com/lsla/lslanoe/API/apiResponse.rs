@@ -6,16 +6,16 @@
 
 use std::path::PathBuf;
 
-use crate::applicationService::queryService::page;
-use crate::applicationService::queryService::repoDetail;
-use crate::applicationService::queryService::repoStats;
-use crate::applicationService::queryService::repoSummary;
-use crate::applicationService::queryService::versionDetail;
-use crate::applicationService::queryService::versionSummary;
-use crate::domain::repository::repo::pathStatus;
-use crate::domain::repository::repo::pathStatusChange;
-use crate::domain::versionDiffEngine::others::versionDiff;
-use crate::Infru::system::time::instant;
+use crate::module::Core::applicationService::queryService::page;
+use crate::module::Core::applicationService::queryService::repoDetail;
+use crate::module::Core::applicationService::queryService::repoStats;
+use crate::module::Core::applicationService::queryService::repoSummary;
+use crate::module::Core::applicationService::queryService::versionDetail;
+use crate::module::Core::applicationService::queryService::versionSummary;
+use crate::module::Core::domain::repository::repo::pathStatus;
+use crate::module::Core::domain::repository::repo::pathStatusChange;
+use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
+use crate::module::Core::Infru::system::time::instant;
 
 /* 创建仓库的响应快照。 */
 #[derive(Debug, Clone)]

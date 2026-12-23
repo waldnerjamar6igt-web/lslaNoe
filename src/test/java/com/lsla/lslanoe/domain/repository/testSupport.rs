@@ -21,20 +21,20 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection};
 
-use lslaNoe::applicationService::queryService::fileVO;
-use lslaNoe::domain::mapper::autoBackupView;
-use lslaNoe::domain::mapper::queryMapper;
-use lslaNoe::domain::repository::others::metainfo::file;
-use lslaNoe::domain::repository::others::metainfo::folderStructure;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::Infru::system::pathUtil;
-use lslaNoe::Infru::system::posix;
-use lslaNoe::Infru::system::time;
-use lslaNoe::Infru::system::time::instant;
+use lslaNoe::module::Core::applicationService::queryService::fileVO;
+use lslaNoe::module::Core::domain::mapper::autoBackupView;
+use lslaNoe::module::Core::domain::mapper::queryMapper;
+use lslaNoe::module::Core::domain::repository::others::metainfo::file;
+use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::Infru::system::pathUtil;
+use lslaNoe::module::Core::Infru::system::posix;
+use lslaNoe::module::Core::Infru::system::time;
+use lslaNoe::module::Core::Infru::system::time::instant;
 
-pub use lslaNoe::Infru::mapper::sqliteChunkManager;
-pub use lslaNoe::Infru::mapper::sqliteMapper;
-pub use lslaNoe::Infru::mapper::sqliteStore;
+pub use lslaNoe::module::Core::Infru::mapper::sqliteChunkManager;
+pub use lslaNoe::module::Core::Infru::mapper::sqliteMapper;
+pub use lslaNoe::module::Core::Infru::mapper::sqliteStore;
 
 /* ------------------------------------------------------------------ */
 /* 临时目录与随机字节工具                                              */

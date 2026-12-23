@@ -5,16 +5,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::applicationService::queryService::versionVO;
-use crate::domain::mapper::autoBackupView;
-use crate::domain::mapper::chunkManager;
-use crate::domain::mapper::commandMapper;
-use crate::domain::mapper::queryMapper;
-use crate::domain::repository::repo::repo;
-use crate::domain::repository::version::version;
 use crate::error::error;
 use crate::error::result;
-use crate::Infru::system::time::epoch;
+use crate::module::Core::applicationService::queryService::versionVO;
+use crate::module::Core::domain::mapper::autoBackupView;
+use crate::module::Core::domain::mapper::chunkManager;
+use crate::module::Core::domain::mapper::commandMapper;
+use crate::module::Core::domain::mapper::queryMapper;
+use crate::module::Core::domain::repository::repo::repo;
+use crate::module::Core::domain::repository::version::version;
+use crate::module::Core::Infru::system::time::epoch;
 
 use super::apiError;
 use super::apiErrorCode;

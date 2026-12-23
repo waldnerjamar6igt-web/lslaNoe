@@ -7,12 +7,12 @@
 //   - 日志按 appPaths 解析结果初始化。
 // 软件本体目录不参与任何运行时可写数据落盘。
 
-use crate::applicationService::lock::repoLockManager;
-use crate::Infru::mapper::sqliteChunkManager;
-use crate::Infru::mapper::sqliteMapper;
-use crate::Infru::mapper::sqliteRuntime;
-use crate::Infru::system::appPaths::appPaths;
-use crate::Infru::system::logging;
+use crate::module::Core::applicationService::lock::repoLockManager;
+use crate::module::Core::Infru::mapper::sqliteChunkManager;
+use crate::module::Core::Infru::mapper::sqliteMapper;
+use crate::module::Core::Infru::mapper::sqliteRuntime;
+use crate::module::Core::Infru::system::appPaths::appPaths;
+use crate::module::Core::Infru::system::logging;
 
 use super::apiError;
 use super::apiResult;

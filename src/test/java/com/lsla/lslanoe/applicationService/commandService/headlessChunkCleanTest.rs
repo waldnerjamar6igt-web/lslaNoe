@@ -20,15 +20,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::mapper::commandMapper;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::repository::repo::repo;
-use lslaNoe::domain::repository::repo::repoFactory;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::mapper::commandMapper;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::repository::repo::repoFactory;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::time::now;
+use lslaNoe::module::Core::Infru::system::time::now;
 use testSupport::{repoRow, sqliteChunkManager, sqliteMapper, versionRow};
 
 fn setup(

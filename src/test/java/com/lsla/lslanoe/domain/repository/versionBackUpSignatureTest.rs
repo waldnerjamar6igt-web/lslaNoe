@@ -21,19 +21,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::repository::others::metainfo::file;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::repository::repo::repo;
-use lslaNoe::domain::repository::repo::repoFactory;
-use lslaNoe::domain::repository::repo::repoType;
-use lslaNoe::domain::repository::version::loadScope;
-use lslaNoe::domain::repository::version::version;
-use lslaNoe::domain::repository::version::versionFactory;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::repository::others::metainfo::file;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::repository::repo::repoFactory;
+use lslaNoe::module::Core::domain::repository::repo::repoType;
+use lslaNoe::module::Core::domain::repository::version::loadScope;
+use lslaNoe::module::Core::domain::repository::version::version;
+use lslaNoe::module::Core::domain::repository::version::versionFactory;
 use lslaNoe::error::error;
 use lslaNoe::error::result;
-use lslaNoe::Infru::system::posix::permissionSet;
-use lslaNoe::Infru::system::time::now;
+use lslaNoe::module::Core::Infru::system::posix::permissionSet;
+use lslaNoe::module::Core::Infru::system::time::now;
 
 /* 职责实现 :
     验证版本备份：Version.initBackUp(tempChunkRoot) 由调用方注入临时根目录，File 将仓库未知 chunk 写入 temp/<versionId>，ChunkManager.insertChunk 写入存储。

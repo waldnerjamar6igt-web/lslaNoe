@@ -286,16 +286,16 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::mapper::commandMapper;
-use lslaNoe::domain::mapper::queryMapper;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::repository::repo::pathStatusChange;
-use lslaNoe::domain::repository::repo::repoType;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::mapper::commandMapper;
+use lslaNoe::module::Core::domain::mapper::queryMapper;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::repository::repo::pathStatusChange;
+use lslaNoe::module::Core::domain::repository::repo::repoType;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::time::parseRfc3339;
+use lslaNoe::module::Core::Infru::system::time::parseRfc3339;
 use testSupport::{sqliteChunkManager, sqliteMapper};
 
 fn harness() -> (
@@ -474,7 +474,7 @@ fn 还原恢复权限与修改时间() {
     let mtime = parseRfc3339("2020-01-02T03:04:05Z");
     filetime::set_file_mtime(
         &f,
-        filetime::FileTime::from_system_time(lslaNoe::Infru::system::time::toSystemTime(mtime)),
+        filetime::FileTime::from_system_time(lslaNoe::module::Core::Infru::system::time::toSystemTime(mtime)),
     )
     .unwrap();
 
@@ -487,7 +487,7 @@ fn 还原恢复权限与修改时间() {
     let restored = out.join("run.sh");
 
     assert_eq!(testSupport::permsString(&restored), "rwxr-x---");
-    let restoredMtime = lslaNoe::Infru::system::time::fromSystemTime(
+    let restoredMtime = lslaNoe::module::Core::Infru::system::time::fromSystemTime(
         fs::metadata(&restored).unwrap().modified().unwrap(),
     );
     assert_eq!(restoredMtime, mtime);

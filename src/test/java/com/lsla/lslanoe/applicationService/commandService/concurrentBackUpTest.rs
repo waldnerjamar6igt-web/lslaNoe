@@ -82,10 +82,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::repository::repo::repo;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::error::result;
 use testSupport::sqliteChunkManager;
 

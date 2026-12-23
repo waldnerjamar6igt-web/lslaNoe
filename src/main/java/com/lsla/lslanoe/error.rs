@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::domain::repository::repo::backupPathUnreachableException;
+use crate::module::Core::domain::repository::repo::backupPathUnreachableException;
 
 /* 组件释意 :
     全工程共用的失败表达。

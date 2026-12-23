@@ -167,18 +167,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::lockManager;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::mapper::commandMapper;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::repository::repo::repo;
-use lslaNoe::domain::repository::repo::repoType;
-use lslaNoe::domain::repository::version::versionFactory;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::lockManager;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::mapper::commandMapper;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::repository::repo::repoType;
+use lslaNoe::module::Core::domain::repository::version::versionFactory;
 use lslaNoe::error::error;
 use lslaNoe::error::result;
-use lslaNoe::Infru::system::time::now;
+use lslaNoe::module::Core::Infru::system::time::now;
 use testSupport::{repoRow, sqliteChunkManager, versionRow};
 
 /* 职责实现 :

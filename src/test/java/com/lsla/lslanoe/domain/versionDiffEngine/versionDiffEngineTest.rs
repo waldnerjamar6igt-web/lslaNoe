@@ -108,21 +108,21 @@ mod testSupport;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use lslaNoe::applicationService::queryService::fileVO;
-use lslaNoe::applicationService::queryService::folderNodeVO;
-use lslaNoe::applicationService::queryService::versionVO;
-use lslaNoe::domain::versionDiffEngine::others::contentBasis;
-use lslaNoe::domain::versionDiffEngine::others::fileDiff;
-use lslaNoe::domain::versionDiffEngine::others::fileOperation;
-use lslaNoe::domain::versionDiffEngine::others::folderChangeKind;
-use lslaNoe::domain::versionDiffEngine::others::moveKind;
-use lslaNoe::domain::versionDiffEngine::others::versionDiff;
-use lslaNoe::domain::versionDiffEngine::versionDiffEngine;
+use lslaNoe::module::Core::applicationService::queryService::fileVO;
+use lslaNoe::module::Core::applicationService::queryService::folderNodeVO;
+use lslaNoe::module::Core::applicationService::queryService::versionVO;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::contentBasis;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::fileDiff;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::folderChangeKind;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::moveKind;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::versionDiff;
+use lslaNoe::module::Core::domain::versionDiffEngine::versionDiffEngine;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::posix::permissionSet;
-use lslaNoe::Infru::system::posix::posixFilePermission as P;
-use lslaNoe::Infru::system::time::instant;
-use lslaNoe::Infru::system::time::parseRfc3339;
+use lslaNoe::module::Core::Infru::system::posix::permissionSet;
+use lslaNoe::module::Core::Infru::system::posix::posixFilePermission as P;
+use lslaNoe::module::Core::Infru::system::time::instant;
+use lslaNoe::module::Core::Infru::system::time::parseRfc3339;
 
 const repo: i64 = 1;
 

@@ -29,8 +29,8 @@ use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::repository::repo::repo;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::repository::repo::repo;
 use lslaNoe::error::error;
 use lslaNoe::error::result;
 use stressSupport::{stressChunkManager, stressEnvironment};
@@ -40,7 +40,7 @@ enum stressThreadOutcome {
     backups(Vec<i64>),
     removes(Vec<result<()>>),
     restores(Vec<result<()>>),
-    maintains(Vec<result<lslaNoe::domain::repository::repo::pathStatusChange>>),
+    maintains(Vec<result<lslaNoe::module::Core::domain::repository::repo::pathStatusChange>>),
     removeRepo(result<()>),
     failingBackup(result<i64>),
     failingClean(result<()>),

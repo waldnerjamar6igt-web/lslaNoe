@@ -63,15 +63,15 @@ mod testSupport;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use lslaNoe::domain::mapper::chunkManager;
-use lslaNoe::domain::repository::others::metainfo::file;
-use lslaNoe::domain::repository::others::metainfo::folderStructure;
-use lslaNoe::domain::repository::version::loadScope;
-use lslaNoe::domain::repository::version::versionFactory;
+use lslaNoe::module::Core::domain::mapper::chunkManager;
+use lslaNoe::module::Core::domain::repository::others::metainfo::file;
+use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
+use lslaNoe::module::Core::domain::repository::version::loadScope;
+use lslaNoe::module::Core::domain::repository::version::versionFactory;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::posix::permissionSet;
-use lslaNoe::Infru::system::time::epoch;
-use lslaNoe::Infru::system::time::now;
+use lslaNoe::module::Core::Infru::system::posix::permissionSet;
+use lslaNoe::module::Core::Infru::system::time::epoch;
+use lslaNoe::module::Core::Infru::system::time::now;
 
 /* 职责实现 :
     验证身份档只装身份：没有结构，没有文件。
@@ -205,6 +205,6 @@ fn initBackUp把空壳填成还原档() {
 }
 
 #[allow(dead_code)]
-fn keep(_: &dyn chunkManager, _: HashSet<String>, _: lslaNoe::Infru::system::time::instant) {
+fn keep(_: &dyn chunkManager, _: HashSet<String>, _: lslaNoe::module::Core::Infru::system::time::instant) {
     let _ = epoch();
 }

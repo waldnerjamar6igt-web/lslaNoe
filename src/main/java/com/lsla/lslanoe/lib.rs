@@ -13,8 +13,7 @@
 
 pub mod API;
 pub mod Infru;
-pub mod applicationService;
-pub mod domain;
 pub mod error;
 #[path = "lslaNoeApplication.rs"]
 pub mod lslaNoeApplication;
+pub mod module;

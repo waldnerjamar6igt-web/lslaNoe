@@ -57,25 +57,25 @@ mod apiPresenterModule;
 pub use apiPresenterModule::apiPresenter;
 
 // 统一重导出核心读侧模型与外部装配所需端口，调用方通过 crate::API 使用。
-pub use crate::applicationService::commandService::commandService;
-pub use crate::applicationService::lock::lockManager;
-pub use crate::applicationService::lock::repoLockManager;
-pub use crate::applicationService::queryService::fileSummary;
-pub use crate::applicationService::queryService::folderNodeView;
-pub use crate::applicationService::queryService::page;
-pub use crate::applicationService::queryService::queryService;
-pub use crate::applicationService::queryService::repoDetail;
-pub use crate::applicationService::queryService::repoStats;
-pub use crate::applicationService::queryService::repoSummary;
-pub use crate::applicationService::queryService::versionDetail;
-pub use crate::applicationService::queryService::versionSummary;
-pub use crate::domain::mapper::chunkManager;
-pub use crate::domain::mapper::commandMapper;
-pub use crate::domain::mapper::queryMapper;
-pub use crate::domain::repository::repo::pathStatus;
-pub use crate::domain::repository::repo::pathStatusChange;
-pub use crate::domain::versionDiffEngine::others::versionDiff;
-pub use crate::Infru::system::time::instant;
+pub use crate::module::Core::applicationService::commandService::commandService;
+pub use crate::module::Core::applicationService::lock::lockManager;
+pub use crate::module::Core::applicationService::lock::repoLockManager;
+pub use crate::module::Core::applicationService::queryService::fileSummary;
+pub use crate::module::Core::applicationService::queryService::folderNodeView;
+pub use crate::module::Core::applicationService::queryService::page;
+pub use crate::module::Core::applicationService::queryService::queryService;
+pub use crate::module::Core::applicationService::queryService::repoDetail;
+pub use crate::module::Core::applicationService::queryService::repoStats;
+pub use crate::module::Core::applicationService::queryService::repoSummary;
+pub use crate::module::Core::applicationService::queryService::versionDetail;
+pub use crate::module::Core::applicationService::queryService::versionSummary;
+pub use crate::module::Core::domain::mapper::chunkManager;
+pub use crate::module::Core::domain::mapper::commandMapper;
+pub use crate::module::Core::domain::mapper::queryMapper;
+pub use crate::module::Core::domain::repository::repo::pathStatus;
+pub use crate::module::Core::domain::repository::repo::pathStatusChange;
+pub use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
+pub use crate::module::Core::Infru::system::time::instant;
 
 #[cfg(test)]
 #[path = "apiLayerTest.rs"]

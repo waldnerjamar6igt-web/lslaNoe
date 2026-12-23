@@ -63,9 +63,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lslaNoe::domain::repository::others::metainfo::file;
-use lslaNoe::Infru::system::posix::permissionSet;
-use lslaNoe::Infru::system::time::epoch;
+use lslaNoe::module::Core::domain::repository::others::metainfo::file;
+use lslaNoe::module::Core::Infru::system::posix::permissionSet;
+use lslaNoe::module::Core::Infru::system::time::epoch;
 
 const repoId: i64 = 1;
 const fileId: i64 = 900;

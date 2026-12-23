@@ -23,20 +23,20 @@ mod testSupport;
 use std::fs;
 use std::path::PathBuf;
 
-use lslaNoe::applicationService::commandService::commandService;
-use lslaNoe::applicationService::lock::repoLockManager;
-use lslaNoe::applicationService::queryService::queryService;
-use lslaNoe::domain::mapper::queryMapper;
-use lslaNoe::domain::repository::others::metainfo::file;
-use lslaNoe::domain::repository::others::metainfo::folderStructure;
-use lslaNoe::domain::repository::repo::pathStatus;
-use lslaNoe::domain::versionDiffEngine::others::fileOperation;
+use lslaNoe::module::Core::applicationService::commandService::commandService;
+use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+use lslaNoe::module::Core::applicationService::queryService::queryService;
+use lslaNoe::module::Core::domain::mapper::queryMapper;
+use lslaNoe::module::Core::domain::repository::others::metainfo::file;
+use lslaNoe::module::Core::domain::repository::others::metainfo::folderStructure;
+use lslaNoe::module::Core::domain::repository::repo::pathStatus;
+use lslaNoe::module::Core::domain::versionDiffEngine::others::fileOperation;
 use lslaNoe::error::error;
-use lslaNoe::Infru::system::posix::permissionSet;
-use lslaNoe::Infru::system::time::duration;
-use lslaNoe::Infru::system::time::epoch;
-use lslaNoe::Infru::system::time::fromEpochSecond;
-use lslaNoe::Infru::system::time::instant;
+use lslaNoe::module::Core::Infru::system::posix::permissionSet;
+use lslaNoe::module::Core::Infru::system::time::duration;
+use lslaNoe::module::Core::Infru::system::time::epoch;
+use lslaNoe::module::Core::Infru::system::time::fromEpochSecond;
+use lslaNoe::module::Core::Infru::system::time::instant;
 use testSupport::repoRow;
 use testSupport::sqliteMapper;
 use testSupport::tempDir;
@@ -169,7 +169,7 @@ fn 仓库列表与详情反映状态与自动备份() {
     );
     testSupport::setAutoBackup(
         &mapper,
-        lslaNoe::domain::mapper::autoBackupView {
+        lslaNoe::module::Core::domain::mapper::autoBackupView {
             repoId: 20,
             interval: duration::from_secs(60),
             lastBackupTime: fromEpochSecond(10),
