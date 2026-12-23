@@ -403,6 +403,11 @@ fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
     assert_eq!(invalidAuto.exitCode, 2);
     assert!(invalidAuto.stderrText().contains("parseError"));
     assert_eq!(api.requests().len(), requestCount);
+
+    let invalidGenerate = engine.executeLine("repo generate /tmp/repo --interval 19");
+    assert_eq!(invalidGenerate.exitCode, 2);
+    assert!(invalidGenerate.stderrText().contains("parseError"));
+    assert_eq!(api.requests().len(), requestCount);
     cleanup(&dir);
 }
 

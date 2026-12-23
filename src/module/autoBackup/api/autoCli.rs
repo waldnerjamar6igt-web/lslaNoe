@@ -7,7 +7,7 @@ use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
 use crate::module::autoBackup::applicationService::{scheduleService, statusQuery};
 use crate::module::autoBackup::constants::{MAX_INTERVAL_SECS, MIN_INTERVAL_SECS};
 use crate::module::autoBackup::domain::model::{AutoBackupStatusReport, OutcomeKind, RunSummary};
-use crate::module::autoBackup::domain::rule::resolveEffectiveInterval;
+use crate::module::autoBackup::domain::rule::{resolveEffectiveInterval, validateIntervalSecs};
 use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::Infru::system::time;
@@ -53,6 +53,14 @@ fn parseIntervalMinutes(token: &str) -> result<i64> {
         ));
     }
     Ok(minutes)
+}
+
+fn intervalSecsFromMinutes(minutes: i64) -> result<i64> {
+    let secs = minutes
+        .checked_mul(60)
+        .ok_or_else(|| error::illegalArgumentOf("自动备份间隔必须在 20 分钟到 30 天之间"))?;
+    validateIntervalSecs(secs)?;
+    Ok(secs)
 }
 
 fn parsePositiveId(token: &str, label: &str) -> result<i64> {
@@ -411,6 +419,27 @@ pub fn runAutoCommand(
     lockPath: &Path,
 ) -> result<Vec<String>> {
     let nowMs = time::now().timestamp_millis();
+    match &cmd {
+        AutoCommand::SetInterval { minutes, .. } => {
+            let _ = intervalSecsFromMinutes(*minutes)?;
+        }
+        AutoCommand::SetGlobalInterval { minutes } => {
+            let _ = intervalSecsFromMinutes(*minutes)?;
+        }
+        AutoCommand::Status {
+            repoId: Some(_),
+            page,
+            size,
+        } if *page != 1 || *size != 20 => {
+            return Err(error::illegalArgumentOf(
+                "指定 repoId 时不能同时使用 --page/--size",
+            ));
+        }
+        _ => {}
+    }
+    if !matches!(&cmd, AutoCommand::Status { .. } | AutoCommand::Help) {
+        scheduleService::ensureRegisteredRepos(store, gateway, nowMs)?;
+    }
     match cmd {
         AutoCommand::Status {
             repoId: Some(repoId),
@@ -439,7 +468,8 @@ pub fn runAutoCommand(
             Ok(vec![format!("自动备份已停用 : repoId={repoId}")])
         }
         AutoCommand::SetInterval { repoId, minutes } => {
-            scheduleService::setRepoInterval(store, gateway, repoId, minutes * 60, nowMs)?;
+            let secs = intervalSecsFromMinutes(minutes)?;
+            scheduleService::setRepoInterval(store, gateway, repoId, secs, nowMs)?;
             Ok(vec![format!(
                 "已设置自动备份间隔 : repoId={repoId}, 间隔={minutes} 分钟"
             )])
@@ -451,7 +481,8 @@ pub fn runAutoCommand(
             )])
         }
         AutoCommand::SetGlobalInterval { minutes } => {
-            scheduleService::setGlobalInterval(store, minutes * 60, nowMs)?;
+            let secs = intervalSecsFromMinutes(minutes)?;
+            scheduleService::setGlobalInterval(store, secs, nowMs)?;
             Ok(vec![format!("已设置全局默认间隔 : {minutes} 分钟")])
         }
         AutoCommand::Help => Ok(helpLines()),

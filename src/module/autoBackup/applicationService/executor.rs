@@ -107,6 +107,8 @@ fn writebackDelayMerged(
         let Some(mut record) = store.getSchedule(repoId)? else {
             return Ok(summary);
         };
+        record.delayRunAtMs = None;
+        record.delayScheduledAtMs = None;
         record.runningSinceMs = None;
         record.lastAttemptAtMs = Some(finishedAtMs);
         record.lastOutcome = Some(OutcomeKind::SkippedDelayMerged);
@@ -203,12 +205,16 @@ pub(super) fn writeback(
                         record.delayRunAtMs = None;
                         record.delayScheduledAtMs = None;
                     } else {
-                        let origNextRunAtMs = origNextRunAtMsOpt
-                            .or(record.nextRunAtMs)
-                            .unwrap_or(startedAtMs);
-                        match planDelayRunAt(startedAtMs, origNextRunAtMs) {
+                        let regularBaseMs = match origNextRunAtMsOpt {
+                            Some(atMs) if atMs > startedAtMs => atMs,
+                            _ => record
+                                .nextRunAtMs
+                                .filter(|atMs| *atMs > startedAtMs)
+                                .unwrap_or(startedAtMs + intervalSecs * 1000),
+                        };
+                        match planDelayRunAt(startedAtMs, regularBaseMs) {
                             Some(delayAtMs) => {
-                                record.nextRunAtMs = Some(origNextRunAtMs);
+                                record.nextRunAtMs = Some(regularBaseMs);
                                 record.delayRunAtMs = Some(delayAtMs);
                                 record.delayScheduledAtMs = Some(startedAtMs);
                             }
@@ -358,8 +364,17 @@ pub fn executeDueOnce(
     gateway: &mut CoreGateway,
     nowMs: i64,
 ) -> result<Option<RunSummary>> {
-    let Some(claimed) = claimDue(store, nowMs)? else {
+    if store.findEarliestDueSchedule(nowMs)?.is_none() {
         return Ok(None);
+    }
+    if store.probeWriteConflict()? {
+        return Ok(None);
+    }
+    let claimed = match claimDue(store, nowMs) {
+        Ok(Some(claimed)) => claimed,
+        Ok(None) => return Ok(None),
+        Err(err) if isConflictError(&err) => return Ok(None),
+        Err(err) => return Err(err),
     };
     let current = store.getSchedule(claimed.repoId)?;
     if !current.as_ref().is_some_and(|record| record.enabled) {

@@ -7,6 +7,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection};
 
 use crate::error::error;
+use crate::module::autoBackup::api::autoCli::{self, AutoCommand};
 use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
 use crate::module::autoBackup::applicationService::executor::{self, CaptureDecision};
 use crate::module::autoBackup::applicationService::scheduleService::{
@@ -329,30 +330,44 @@ fn onRepoCreatedNoAutoCreatesBaselineAndStaysDisabled() {
 
 #[test]
 fn onRepoCreatedUnreachableReturnsWarningWithoutBaseline() {
-    let mut fx = Fixture::new();
-    let repoId = fx.createRepo("one");
-    fs::remove_dir_all(fx.targetPath("one")).unwrap();
+    for (autoEnabledOpt, expectedPausedBySystem, expectedSnapshot) in [
+        (Some(true), true, Some(true)),
+        (None, true, Some(true)),
+        (Some(false), false, None),
+    ] {
+        let mut fx = Fixture::new();
+        let repoId = fx.createRepo("one");
+        fs::remove_dir_all(fx.targetPath("one")).unwrap();
 
-    let now = Fixture::nowMs();
-    let summary = onRepoCreated(&fx.store, &mut fx.gateway, repoId, None, Some(true), now).unwrap();
-    assert_eq!(summary.triggerKind, TriggerKind::Initial);
-    assert_eq!(summary.outcome, OutcomeKind::SkippedUnreachable);
-    assert_eq!(summary.versionId, None);
-    assert!(summary
-        .message
-        .as_deref()
-        .is_some_and(|m| m.contains("不可达")));
-    assert_eq!(fx.versionCount(repoId), 0);
-    let record = fx.schedule(repoId);
-    assert!(!record.enabled);
-    assert!(record.pausedBySystem);
-    assert_eq!(record.resumeSnapshotEnabled, Some(true));
-    assert_eq!(record.nextRunAtMs, None);
-    let runs = fx.runs(repoId);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].triggerKind, TriggerKind::Initial);
-    assert_eq!(runs[0].outcome, OutcomeKind::SkippedUnreachable);
-    assert_eq!(runs[0].versionId, None);
+        let now = Fixture::nowMs();
+        let summary = onRepoCreated(
+            &fx.store,
+            &mut fx.gateway,
+            repoId,
+            None,
+            autoEnabledOpt,
+            now,
+        )
+        .unwrap();
+        assert_eq!(summary.triggerKind, TriggerKind::Initial);
+        assert_eq!(summary.outcome, OutcomeKind::SkippedUnreachable);
+        assert_eq!(summary.versionId, None);
+        assert!(summary
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("不可达")));
+        assert_eq!(fx.versionCount(repoId), 0);
+        let record = fx.schedule(repoId);
+        assert!(!record.enabled);
+        assert_eq!(record.pausedBySystem, expectedPausedBySystem);
+        assert_eq!(record.resumeSnapshotEnabled, expectedSnapshot);
+        assert_eq!(record.nextRunAtMs, None);
+        let runs = fx.runs(repoId);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].triggerKind, TriggerKind::Initial);
+        assert_eq!(runs[0].outcome, OutcomeKind::SkippedUnreachable);
+        assert_eq!(runs[0].versionId, None);
+    }
 }
 
 #[test]
@@ -677,4 +692,113 @@ fn statusQueryIsReadOnlyAndDetectsDaemonLock() {
     ));
     assert_eq!(fx.store.listSchedules().unwrap(), before);
     assert_eq!(fx.store.getDaemonHeartbeat().unwrap(), None);
+}
+
+#[test]
+fn conflictWritebackAfterClaimSchedulesDelayAgainstFutureRegularRun() {
+    let mut fx = Fixture::new();
+    let repoId = fx.createRepo("one");
+    let now = Fixture::nowMs();
+    enableAutoBackup(&fx.store, &mut fx.gateway, repoId, now).unwrap();
+    let placeholderNextRunAtMs = now + DEFAULT_GLOBAL_INTERVAL_SECS * 1000;
+    fx.patchSchedule(repoId, Some(placeholderNextRunAtMs), None, None, Some(now));
+    let summary = executor::writeback(
+        &fx.store,
+        repoId,
+        TriggerKind::Regular,
+        now,
+        CaptureDecision::Conflict { finishedAtMs: now },
+        Some(now - 10_000),
+    )
+    .unwrap();
+    assert_eq!(summary.outcome, OutcomeKind::SkippedConflict);
+    let record = fx.schedule(repoId);
+    assert_eq!(record.nextRunAtMs, Some(placeholderNextRunAtMs));
+    assert_eq!(record.delayRunAtMs, Some(now + DEFAULT_DELAY_SECS * 1000));
+    assert_eq!(record.delayScheduledAtMs, Some(now));
+    assert_eq!(record.runningSinceMs, None);
+}
+
+#[test]
+fn externalWriteLockDefersDueRunWithoutBlockingOrError() {
+    let mut fx = Fixture::new();
+    let repoId = fx.createRepo("one");
+    let now = Fixture::nowMs();
+    enableAutoBackup(&fx.store, &mut fx.gateway, repoId, now).unwrap();
+    let dueAtMs = now - 1000;
+    fx.patchSchedule(repoId, Some(dueAtMs), None, None, None);
+
+    let external = Connection::open(&fx.paths.dbPath).unwrap();
+    external.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        executor::executeDueOnce(&fx.store, &mut fx.gateway, now).unwrap(),
+        None
+    );
+    assert!(started.elapsed().as_millis() < 1500);
+    assert_eq!(fx.versionCount(repoId), 0);
+    assert_eq!(fx.schedule(repoId).nextRunAtMs, Some(dueAtMs));
+    external.execute_batch("ROLLBACK").unwrap();
+
+    let summary = executor::executeDueOnce(&fx.store, &mut fx.gateway, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.outcome, OutcomeKind::Success);
+    assert_eq!(fx.versionCount(repoId), 1);
+    assert_eq!(fx.schedule(repoId).lastOutcome, Some(OutcomeKind::Success));
+}
+
+#[test]
+fn autoCliStatusIsReadOnlyAndWriteCommandsRegisterSchedule() {
+    let mut fx = Fixture::new();
+    let repoId = fx.createRepo("one");
+    let lockPath = fx.lockPath.clone();
+    assert!(fx.store.getSchedule(repoId).unwrap().is_none());
+
+    let statusLines = autoCli::runAutoCommand(
+        AutoCommand::Status {
+            repoId: None,
+            page: 1,
+            size: 20,
+        },
+        &fx.store,
+        &mut fx.gateway,
+        &lockPath,
+    )
+    .unwrap();
+    assert!(statusLines.join("\n").contains(&format!("repoId={repoId}")));
+    assert!(fx.store.getSchedule(repoId).unwrap().is_none());
+
+    let err = autoCli::runAutoCommand(
+        AutoCommand::SetGlobalInterval { minutes: i64::MAX },
+        &fx.store,
+        &mut fx.gateway,
+        &lockPath,
+    )
+    .unwrap_err();
+    assert!(matches!(err, error::illegalArgument(_)));
+    assert!(fx.store.getSchedule(repoId).unwrap().is_none());
+    let err = autoCli::runAutoCommand(
+        AutoCommand::Status {
+            repoId: Some(repoId),
+            page: 2,
+            size: 20,
+        },
+        &fx.store,
+        &mut fx.gateway,
+        &lockPath,
+    )
+    .unwrap_err();
+    assert!(matches!(err, error::illegalArgument(_)));
+    assert!(fx.store.getSchedule(repoId).unwrap().is_none());
+
+    let enabledLines = autoCli::runAutoCommand(
+        AutoCommand::Enable { repoId },
+        &fx.store,
+        &mut fx.gateway,
+        &lockPath,
+    )
+    .unwrap();
+    assert!(enabledLines.join("\n").contains("自动备份已启用"));
+    assert!(fx.schedule(repoId).enabled);
 }

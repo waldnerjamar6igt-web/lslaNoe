@@ -479,5 +479,22 @@ fn autoBackupRuntimeIntegratesGenerateAndAutoCommands() {
     assert!(disabledLines
         .iter()
         .any(|line| line.contains("自动备份已停用")));
+
+    let hugeMinutes = service
+        .runAutoCommand(AutoCommand::SetGlobalInterval { minutes: i64::MAX })
+        .unwrap_err();
+    assert_eq!(hugeMinutes.code, apiErrorCode::illegalArgument);
+
+    let conn = rusqlite::Connection::open(&paths.dbPath).unwrap();
+    conn.execute("DELETE FROM ab_schedule", []).unwrap();
+    drop(conn);
+    let legacyStatus = apiPresenter::render(&service.executeShellLine("auto status 1").unwrap());
+    assert!(legacyStatus.iter().any(|line| line.contains("repoId=1")));
+    assert!(legacyStatus.iter().any(|line| line.contains("开关: 停用")));
+    let conn = rusqlite::Connection::open(&paths.dbPath).unwrap();
+    let scheduleCount: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ab_schedule", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(scheduleCount, 0);
     let _ = std::fs::remove_dir_all(&root);
 }

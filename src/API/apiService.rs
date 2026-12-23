@@ -211,9 +211,6 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
                 "当前 API 服务未装配自动备份运行时",
             )
         })?;
-        let nowMs = time::now().timestamp_millis();
-        scheduleService::ensureRegisteredRepos(&runtime.store, &mut runtime.gateway, nowMs)
-            .map_err(apiError::from)?;
         autoCli::runAutoCommand(
             command,
             &runtime.store,
