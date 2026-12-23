@@ -8,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 
 use crate::error::{error, result};
+use crate::module::Core::applicationService::queryService::chunkUsageVO;
 use crate::module::Core::applicationService::queryService::fileVO;
 use crate::module::Core::applicationService::queryService::folderNodeVO;
 use crate::module::Core::applicationService::queryService::versionVO;
@@ -993,6 +994,81 @@ impl queryMapper for sqliteMapper {
             let header = queryVersionHeader(conn, versionId)?
                 .ok_or_else(|| error::illegalStateOf(format!("库里没有这个版本: {versionId}")))?;
             Ok(header.repoId)
+        })
+    }
+
+    fn listReferencedChunkHashes(
+        &self,
+        repoId: i64,
+        versionId: Option<i64>,
+    ) -> result<HashSet<String>> {
+        self.store.withConnection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT fc.chunk_hash FROM file_chunks fc JOIN versions v ON v.version_id = fc.version_id WHERE v.repo_id = ?1 AND (?2 IS NULL OR v.version_id = ?2)")
+                .map_err(|e| sqliteError("准备引用块哈希查询失败", e))?;
+            let rows = stmt
+                .query_map(params![repoId, versionId], |row| row.get::<_, String>(0))
+                .map_err(|e| sqliteError("查询引用块哈希失败", e))?;
+            let mut out = HashSet::new();
+            for row in rows {
+                out.insert(row.map_err(|e| sqliteError("读取引用块哈希行失败", e))?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn listLedgerChunkHashes(&self, repoId: i64) -> result<HashSet<String>> {
+        self.store.withConnection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT vcr.chunk_hash FROM version_chunk_refs vcr JOIN versions v ON v.version_id = vcr.version_id WHERE v.repo_id = ?1")
+                .map_err(|e| sqliteError("准备清理账本块哈希查询失败", e))?;
+            let rows = stmt
+                .query_map(params![repoId], |row| row.get::<_, String>(0))
+                .map_err(|e| sqliteError("查询清理账本块哈希失败", e))?;
+            let mut out = HashSet::new();
+            for row in rows {
+                out.insert(row.map_err(|e| sqliteError("读取清理账本块哈希行失败", e))?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn listChunkUsages(&self, repoId: i64, chunkHashes: &[String]) -> result<Vec<chunkUsageVO>> {
+        if chunkHashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.store.withConnection(|conn| {
+            let mut out = Vec::new();
+            for batch in chunkHashes.chunks(512) {
+                let placeholders = vec!["?"; batch.len()].join(", ");
+                let sql = format!("SELECT DISTINCT fc.chunk_hash, fc.version_id, vf.relative_path FROM file_chunks fc JOIN version_files vf ON vf.version_id = fc.version_id AND vf.file_index = fc.file_index JOIN versions v ON v.version_id = fc.version_id WHERE v.repo_id = ? AND fc.chunk_hash IN ({placeholders})");
+                let mut values: Vec<Value> = Vec::with_capacity(batch.len() + 1);
+                values.push(repoId.into());
+                for hash in batch {
+                    values.push(hash.clone().into());
+                }
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(|e| sqliteError("准备块引用位置查询失败", e))?;
+                let rows = stmt
+                    .query_map(params_from_iter(values), |row| {
+                        Ok(chunkUsageVO {
+                            chunkHash: row.get(0)?,
+                            versionId: row.get(1)?,
+                            relativePath: PathBuf::from(row.get::<_, String>(2)?),
+                        })
+                    })
+                    .map_err(|e| sqliteError("查询块引用位置失败", e))?;
+                for row in rows {
+                    out.push(row.map_err(|e| sqliteError("读取块引用位置行失败", e))?);
+                }
+            }
+            out.sort_by(|a, b| {
+                (&a.chunkHash, a.versionId, &a.relativePath)
+                    .cmp(&(&b.chunkHash, b.versionId, &b.relativePath))
+            });
+            out.dedup();
+            Ok(out)
         })
     }
 }

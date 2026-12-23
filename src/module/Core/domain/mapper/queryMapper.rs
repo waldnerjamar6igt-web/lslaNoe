@@ -100,7 +100,10 @@
 //       边界 : 纯只读查询 , 不取锁也不还锁 .
 //       一致性 : 单次查询原子 .
 
-use crate::error::result;
+use std::collections::HashSet;
+
+use crate::error::{error, result};
+use crate::module::Core::applicationService::queryService::chunkUsageVO;
 use crate::module::Core::applicationService::queryService::versionVO;
 use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::domain::repository::version::version;
@@ -136,6 +139,32 @@ pub trait queryMapper {
     /* 职责 : 查一个版本所属的 repoId，供 CommandService 在取锁前确定锁键。
     不存在时失败；纯只读查询，不参与取锁或还锁。 */
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64>;
+
+    /* 职责 : 列出某仓库（versionId 为 Some 时仅该版本）在 file_chunks 中实际引用的去重 chunk 哈希。 */
+    fn listReferencedChunkHashes(
+        &self,
+        repoId: i64,
+        versionId: Option<i64>,
+    ) -> result<HashSet<String>> {
+        let _ = (repoId, versionId);
+        Err(error::unsupportedOf(
+            "queryMapper 未实现 listReferencedChunkHashes",
+        ))
+    }
+
+    /* 职责 : 列出某仓库在 version_chunk_refs（清理账本）中登记的去重 chunk 哈希。 */
+    fn listLedgerChunkHashes(&self, repoId: i64) -> result<HashSet<String>> {
+        let _ = repoId;
+        Err(error::unsupportedOf(
+            "queryMapper 未实现 listLedgerChunkHashes",
+        ))
+    }
+
+    /* 职责 : 列出指定 chunk 哈希在该仓库内被文件引用的位置记录，供报告受影响文件。 */
+    fn listChunkUsages(&self, repoId: i64, chunkHashes: &[String]) -> result<Vec<chunkUsageVO>> {
+        let _ = (repoId, chunkHashes);
+        Err(error::unsupportedOf("queryMapper 未实现 listChunkUsages"))
+    }
 }
 
 /* 为 &T 转发实现 QueryMapper，使调用方可以借用同一个读端口。 */
@@ -163,5 +192,18 @@ impl<t: queryMapper + ?Sized> queryMapper for &t {
     }
     fn getRepoIdForVersion(&self, versionId: i64) -> result<i64> {
         (**self).getRepoIdForVersion(versionId)
+    }
+    fn listReferencedChunkHashes(
+        &self,
+        repoId: i64,
+        versionId: Option<i64>,
+    ) -> result<HashSet<String>> {
+        (**self).listReferencedChunkHashes(repoId, versionId)
+    }
+    fn listLedgerChunkHashes(&self, repoId: i64) -> result<HashSet<String>> {
+        (**self).listLedgerChunkHashes(repoId)
+    }
+    fn listChunkUsages(&self, repoId: i64, chunkHashes: &[String]) -> result<Vec<chunkUsageVO>> {
+        (**self).listChunkUsages(repoId, chunkHashes)
     }
 }

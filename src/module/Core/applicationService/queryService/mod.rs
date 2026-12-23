@@ -1,7 +1,8 @@
 // 包释意 :
 //    **读那一路的编排** : 纯查询请求的唯一清单 .
-//    一 , **queryService 自由函数** —— 六个查询 :
-//        listRepos / getRepo / listVersions / getVersion / getRepoStats / cmpVersionDiff .
+//    一 , **queryService 自由函数** —— 六个查询与两个校验用例 :
+//        listRepos / getRepo / listVersions / getVersion / getRepoStats / cmpVersionDiff
+//        / verifyVersion / verifyRepo .
 //        直接接收只读 **QueryMapper** 引用 , 不认识 CommandMapper .
 //    二 , **queryFormatter 自由函数** —— 把记录排成给人看的文字 ; 纯函数 , 不写终端 .
 //    三 , **VersionVO / FileVO / FolderNodeVO** —— 对比与呈现用的**只读模型** :
@@ -26,7 +27,8 @@ pub use folderNodeVOModule::folderNodeVO;
 #[path = "queryFormatter.rs"]
 mod queryFormatterModule;
 pub use queryFormatterModule::{
-    formatRepoDetail, formatRepoStats, formatRepos, formatVersionDetail, formatVersions,
+    formatRepoDetail, formatRepoStats, formatRepoVerify, formatRepos, formatVersionDetail,
+    formatVersionVerify, formatVersions,
 };
 #[path = "queryService.rs"]
 mod queryServiceModule;
@@ -34,6 +36,19 @@ pub use queryServiceModule::{
     cmpVersionDiff, fileSummary, folderNodeView, getRepo, getRepoStats, getVersion, listRepos,
     listVersions, page, repoDetail, repoStats, repoSummary, versionDetail, versionSummary,
 };
+#[path = "verifyReport.rs"]
+mod verifyReportModule;
+pub use verifyReportModule::{
+    chunkIssueKind, chunkIssueVO, chunkUsageVO, repoVerifyReport, versionVerifyReport,
+};
+#[path = "verifyEngine.rs"]
+mod verifyEngineModule;
+#[path = "verifyService.rs"]
+mod verifyServiceModule;
+pub use verifyServiceModule::{verifyRepo, verifyVersion};
+#[cfg(test)]
+#[path = "verifyTest.rs"]
+mod verifyTestModule;
 #[path = "versionVO.rs"]
 mod versionVOModule;
 pub use versionVOModule::versionVO;

@@ -58,13 +58,16 @@
 // 职责 : 只取相对路径的末段 —— 缩进已经表达了层级 ,
 //       再写一遍全路径会让树读起来像列表 .
 
+use crate::module::Core::applicationService::queryService::chunkIssueVO;
 use crate::module::Core::applicationService::queryService::folderNodeView;
 use crate::module::Core::applicationService::queryService::page;
 use crate::module::Core::applicationService::queryService::repoDetail;
 use crate::module::Core::applicationService::queryService::repoStats;
 use crate::module::Core::applicationService::queryService::repoSummary;
+use crate::module::Core::applicationService::queryService::repoVerifyReport;
 use crate::module::Core::applicationService::queryService::versionDetail;
 use crate::module::Core::applicationService::queryService::versionSummary;
+use crate::module::Core::applicationService::queryService::versionVerifyReport;
 use crate::module::Core::Infru::system::pathUtil::lastSegmentOrRoot;
 use crate::module::Core::Infru::system::time::formatLocal;
 use crate::module::Core::Infru::system::time::instant;
@@ -204,6 +207,83 @@ pub fn formatRepoStats(stats: &repoStats) -> Vec<String> {
     );
     lines.push("     那需要 chunk 侧清单 , 本查询拿不到 .".to_string());
     lines
+}
+
+/* 职责实现 :
+    把版本检验报告排成摘要行与问题清单。
+*/
+pub fn formatVersionVerify(report: &versionVerifyReport) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "版本 {} 检验{}：引用块 {}，问题块 {}，时间 {}",
+        report.versionId,
+        if report.healthy { "通过" } else { "失败" },
+        report.referencedChunkCount,
+        report.issues.len(),
+        formatLocal(report.checkedAt)
+    ));
+    pushVerifyIssues(&mut lines, &report.issues);
+    lines
+}
+
+/* 职责实现 :
+    把仓库检验报告排成摘要行、问题清单与结构风险清单。
+*/
+pub fn formatRepoVerify(report: &repoVerifyReport) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "仓库 {} 检验{}：版本 {}，引用块 {}，库存块 {}，受损版本 {:?}",
+        report.repoId,
+        if report.healthy { "通过" } else { "失败" },
+        report.checkedVersionCount,
+        report.referencedChunkCount,
+        report.storedChunkCount,
+        report.damagedVersions
+    ));
+    pushVerifyIssues(&mut lines, &report.issues);
+    if !report.orphanChunks.is_empty() {
+        lines.push(format!(
+            "孤儿块 {} 个（不影响还原，占存储空间）",
+            report.orphanChunks.len()
+        ));
+        for hash in &report.orphanChunks {
+            lines.push(format!("  {}", hash));
+        }
+    }
+    if !report.unprotectedChunks.is_empty() {
+        lines.push(format!(
+            "风险块 {} 个（文件仍在使用但未进清理账本，删除版本前请先处理）",
+            report.unprotectedChunks.len()
+        ));
+        for hash in &report.unprotectedChunks {
+            lines.push(format!("  {}", hash));
+        }
+    }
+    lines
+}
+
+fn pushVerifyIssues(lines: &mut Vec<String>, issues: &[chunkIssueVO]) {
+    for issue in issues {
+        lines.push(format!("[{:?}] chunk={}", issue.kind, issue.chunkHash));
+        let affected: Vec<String> = issue
+            .affected
+            .iter()
+            .map(|usage| {
+                format!(
+                    "v{} : {}",
+                    usage.versionId,
+                    if usage.relativePath.as_os_str().is_empty() {
+                        "(根)".to_string()
+                    } else {
+                        usage.relativePath.to_string_lossy().into_owned()
+                    }
+                )
+            })
+            .collect();
+        if !affected.is_empty() {
+            lines.push(format!("  {}", affected.join(", ")));
+        }
+    }
 }
 
 fn walk(node: &folderNodeView, depth: usize, lines: &mut Vec<String>) {
