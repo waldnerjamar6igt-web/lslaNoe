@@ -237,9 +237,9 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
     pub fn execute(&mut self, request: apiRequest) -> apiResult<apiResponse> {
         match request {
             apiRequest::help => Ok(apiResponse::help(commandParser::usageLines())),
-            apiRequest::generateRepo { targetPath } => Ok(apiResponse::repoCreated(
-                self.generateRepo(&targetPath)?,
-            )),
+            apiRequest::generateRepo { targetPath } => {
+                Ok(apiResponse::repoCreated(self.generateRepo(&targetPath)?))
+            }
             apiRequest::backUpRepo { repoId } => {
                 Ok(apiResponse::versionBackedUp(self.backUpRepo(repoId)?))
             }

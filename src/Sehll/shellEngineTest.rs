@@ -1039,9 +1039,8 @@ fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
         &dir,
     );
 
-    let result = engine.executeLine(
-        "auto status 1; auto set-global-interval 30; repo generate /tmp/repo",
-    );
+    let result =
+        engine.executeLine("auto status 1; auto set-global-interval 30; repo generate /tmp/repo");
     assert!(result.succeeded(), "stderr={}", result.stderrText());
     assert!(runner.invocations().is_empty());
     let requests = api.requests();

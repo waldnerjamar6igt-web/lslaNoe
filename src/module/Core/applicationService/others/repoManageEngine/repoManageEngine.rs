@@ -233,9 +233,10 @@ impl<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager>
     */
     pub fn createRepo(&mut self, targetPath: &Path) -> result<i64> {
         let repoId = commandService::generateRepo(&mut self.operationLayer, targetPath)?;
-        let repo = self.queryMapper.getRepo(repoId)?.ok_or_else(|| {
-            error::illegalStateOf(format!("库里没有这个 repo: {repoId}"))
-        })?;
+        let repo = self
+            .queryMapper
+            .getRepo(repoId)?
+            .ok_or_else(|| error::illegalStateOf(format!("库里没有这个 repo: {repoId}")))?;
         self.repos.insert(repoId, repo);
         Ok(repoId)
     }

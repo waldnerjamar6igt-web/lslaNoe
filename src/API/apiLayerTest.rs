@@ -517,7 +517,10 @@ fn presenterRendersResponsesAndErrors() {
         targetPath: PathBuf::from("/tmp/repo"),
     };
     let lines = apiPresenter::render(&apiResponse::repoCreated(created));
-    assert_eq!(lines, vec!["仓库已创建 : repoId=5, targetPath=/tmp/repo".to_string()]);
+    assert_eq!(
+        lines,
+        vec!["仓库已创建 : repoId=5, targetPath=/tmp/repo".to_string()]
+    );
     let autoLines = apiPresenter::render(&apiResponse::autoCommandResult(vec![
         "自动备份已启用".to_string()
     ]));
@@ -1062,11 +1065,7 @@ fn verifyIntegratesWithSqliteRuntimeAndDetectsTamperedChunks() {
     );
 
     let created = service
-        .executeCliArgs(&args(&[
-            "repo",
-            "generate",
-            target.to_str().unwrap(),
-        ]))
+        .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
     assert!(matches!(
@@ -1341,11 +1340,7 @@ fn verifyRiskReportsAndMultiRepoIsolationAreReadOnly() {
     >,
                     target: &std::path::Path| {
         let response = service
-            .executeCliArgs(&args(&[
-                "repo",
-                "generate",
-                target.to_str().unwrap(),
-            ]))
+            .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
             .unwrap();
         match response {
             apiResponse::repoCreated(created) => created.repoId,
@@ -1775,11 +1770,7 @@ fn verifyRealSqliteMultiFileDamageAndSharedChunkDedup() {
         paths.tempChunkRoot.clone(),
     );
     let created = service
-        .executeCliArgs(&args(&[
-            "repo",
-            "generate",
-            target.to_str().unwrap(),
-        ]))
+        .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
     assert!(matches!(
@@ -2033,11 +2024,7 @@ fn verifyEmptyAndNoFileVersionsThroughApi() {
         paths.tempChunkRoot.clone(),
     );
     let created = service
-        .executeCliArgs(&args(&[
-            "repo",
-            "generate",
-            target.to_str().unwrap(),
-        ]))
+        .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
     assert!(matches!(
@@ -2251,11 +2238,7 @@ fn verifyMixedDamageKindsUnreadableDedupAndMultiRepoIsolation() {
     >,
                     target: &std::path::Path| {
         let response = service
-            .executeCliArgs(&args(&[
-                "repo",
-                "generate",
-                target.to_str().unwrap(),
-            ]))
+            .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
             .unwrap();
         match response {
             apiResponse::repoCreated(created) => created.repoId,

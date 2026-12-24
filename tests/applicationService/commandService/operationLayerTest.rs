@@ -214,8 +214,8 @@ fn 创建repo的流程在事务内按序完成() {
     let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
 
     assert!(repoId > 0);
-    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repoId)
-        .unwrap();
+    let detail =
+        lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repoId).unwrap();
     assert_eq!(detail.summary.targetPath.as_deref(), Some(target.as_path()));
     assert_eq!(
         detail.summary.repoType.as_deref(),
