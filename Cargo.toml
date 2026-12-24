@@ -1,6 +1,6 @@
 [package]
 name = "lslaNoe"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["xana <xana@openSupports.com>"]
 description = "lslaNoe —— 版本化备份仓库（Java 项目迁移为 Rust）"

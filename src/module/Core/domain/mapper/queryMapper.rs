@@ -100,7 +100,8 @@
 //       边界 : 纯只读查询 , 不取锁也不还锁 .
 //       一致性 : 单次查询原子 .
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::error::{error, result};
 use crate::module::Core::applicationService::queryService::chunkUsageVO;
@@ -165,6 +166,30 @@ pub trait queryMapper {
         let _ = (repoId, chunkHashes);
         Err(error::unsupportedOf("queryMapper 未实现 listChunkUsages"))
     }
+
+    /* 职责 : 统计指定版本在 file_chunks 中引用的去重 chunk 数，按 versionId 返回。 */
+    fn countReferencedChunksByVersion(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<i64, i64>> {
+        let _ = (repoId, versionIds);
+        Err(error::unsupportedOf(
+            "queryMapper 未实现 countReferencedChunksByVersion",
+        ))
+    }
+
+    /* 职责 : 统计指定版本内每个文件 (versionId, relativePath) 引用的去重 chunk 数。 */
+    fn countReferencedChunksByFile(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<(i64, PathBuf), i64>> {
+        let _ = (repoId, versionIds);
+        Err(error::unsupportedOf(
+            "queryMapper 未实现 countReferencedChunksByFile",
+        ))
+    }
 }
 
 /* 为 &T 转发实现 QueryMapper，使调用方可以借用同一个读端口。 */
@@ -205,5 +230,19 @@ impl<t: queryMapper + ?Sized> queryMapper for &t {
     }
     fn listChunkUsages(&self, repoId: i64, chunkHashes: &[String]) -> result<Vec<chunkUsageVO>> {
         (**self).listChunkUsages(repoId, chunkHashes)
+    }
+    fn countReferencedChunksByVersion(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<i64, i64>> {
+        (**self).countReferencedChunksByVersion(repoId, versionIds)
+    }
+    fn countReferencedChunksByFile(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<(i64, PathBuf), i64>> {
+        (**self).countReferencedChunksByFile(repoId, versionIds)
     }
 }

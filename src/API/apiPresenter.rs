@@ -9,7 +9,8 @@ use super::apiResponse;
 use super::apiResult;
 use super::versionDiff;
 use crate::module::Core::applicationService::queryService::{
-    formatRepoDetail, formatRepoStats, formatRepos, formatVersionDetail, formatVersions,
+    formatRepoDetail, formatRepoStats, formatRepoVerify, formatRepos, formatVersionDetail,
+    formatVersionVerify, formatVersions,
 };
 use crate::module::Core::Infru::system::time::formatLocal;
 
@@ -58,6 +59,8 @@ pub fn render(response: &apiResponse) -> Vec<String> {
         apiResponse::versionFetched(detail) => formatVersionDetail(detail),
         apiResponse::repoStatsFetched(stats) => formatRepoStats(stats),
         apiResponse::versionDiffed(diff) => formatVersionDiff(diff),
+        apiResponse::versionVerified(report) => formatVersionVerify(report),
+        apiResponse::repoVerified(report) => formatRepoVerify(report),
         apiResponse::autoCommandResult(lines) => lines.clone(),
     }
 }

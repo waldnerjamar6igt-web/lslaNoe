@@ -98,6 +98,12 @@ pub fn verifyVersion<q: queryMapper>(
             "verifyVersion 汇总: versionId={versionId}, repoId={repoId}, referencedChunkCount={referencedChunkCount}, healthy={healthy}, issues={}",
             issues.len()
         );
+        let damagedFiles = if issues.is_empty() {
+            Vec::new()
+        } else {
+            let fileChunks = queryMapper.countReferencedChunksByFile(repoId, &[versionId])?;
+            verifyEngineModule::buildDamagedFileSummaries(&issues, versionId, &fileChunks)
+        };
         Ok(versionVerifyReport {
             versionId,
             repoId,
@@ -105,6 +111,7 @@ pub fn verifyVersion<q: queryMapper>(
             referencedChunkCount,
             healthy,
             issues,
+            damagedFiles,
         })
     })
 }
@@ -147,6 +154,18 @@ pub fn verifyRepo<q: queryMapper>(
             orphanChunks.len(),
             unprotectedChunks.len()
         );
+        let damagedVersionSummaries = if damagedVersions.is_empty() {
+            Vec::new()
+        } else {
+            let versionChunks =
+                queryMapper.countReferencedChunksByVersion(repoId, &damagedVersions)?;
+            let fileChunks = queryMapper.countReferencedChunksByFile(repoId, &damagedVersions)?;
+            verifyEngineModule::buildDamagedVersionSummaries(
+                &issues,
+                &versionChunks,
+                &fileChunks,
+            )
+        };
         Ok(repoVerifyReport {
             repoId,
             checkedAt: time::now(),
@@ -158,6 +177,7 @@ pub fn verifyRepo<q: queryMapper>(
             issues,
             orphanChunks,
             unprotectedChunks,
+            damagedVersionSummaries,
         })
     })
 }

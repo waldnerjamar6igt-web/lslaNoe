@@ -1,7 +1,7 @@
 // API 层标准实现：把统一请求转成对 applicationService 的调用。
 //
 // 写操作委托给 commandService 用例函数（门锁、事务与业务规则全部保留在核心）；
-// 读操作委托给 queryService（只读、无写权限）；
+// 读操作与只读校验用例委托给 queryService（只读、无写权限）；
 // 自动备份命令委托给 module::autoBackup 的 autoCli / scheduleService / statusQuery；
 // repo generate 默认在创建仓库后触发首次自动备份基线并注册计划；本层不重新实现任何业务判定。
 //
@@ -26,7 +26,8 @@ use crate::module::Core::applicationService::lock::lockManager;
 use crate::module::Core::applicationService::lock::repoLockManager;
 use crate::module::Core::applicationService::queryService::{
     cmpVersionDiff, getRepo, getRepoStats, getVersion, listRepos, listVersions, page, repoDetail,
-    repoStats, repoSummary, versionDetail, versionSummary,
+    repoStats, repoSummary, repoVerifyReport, verifyRepo, verifyVersion, versionDetail,
+    versionSummary, versionVerifyReport,
 };
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
@@ -257,6 +258,15 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
         cmpVersionDiff(&self.queryMapper, versionIdBefore, versionIdAfter).map_err(apiError::from)
     }
 
+    pub fn verifyVersion(&self, versionId: i64) -> apiResult<versionVerifyReport> {
+        verifyVersion(&self.queryMapper, &self.command.chunkManager, versionId)
+            .map_err(apiError::from)
+    }
+
+    pub fn verifyRepo(&self, repoId: i64) -> apiResult<repoVerifyReport> {
+        verifyRepo(&self.queryMapper, &self.command.chunkManager, repoId).map_err(apiError::from)
+    }
+
     /* ------------------------------------------------------------------ */
     /* 统一执行入口：CLI 与 Shell 共用                                      */
     /* ------------------------------------------------------------------ */
@@ -308,6 +318,12 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
             } => Ok(apiResponse::versionDiffed(
                 self.cmpVersionDiff(versionIdBefore, versionIdAfter)?,
             )),
+            apiRequest::verifyVersion { versionId } => {
+                Ok(apiResponse::versionVerified(self.verifyVersion(versionId)?))
+            }
+            apiRequest::verifyRepo { repoId } => {
+                Ok(apiResponse::repoVerified(self.verifyRepo(repoId)?))
+            }
             apiRequest::autoCommand { command } => {
                 let isHelp = matches!(&command, AutoCommand::Help);
                 let lines = self.runAutoCommand(command)?;

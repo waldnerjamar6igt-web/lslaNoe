@@ -46,8 +46,10 @@ pub fn usageLines() -> Vec<String> {
         "  repo versions <repoId> [page] [size]        分页列出仓库版本（默认 page=1,size=20）"
             .to_string(),
         "  repo stats <repoId>                         查看仓库逻辑体量统计".to_string(),
+        "  repo verify <repoId>                        检验仓库所有版本与库存块".to_string(),
         "  version detail <versionId>                  查看版本内容详情".to_string(),
         "  version diff <beforeVersionId> <afterVersionId>  对比同一仓库的两个版本".to_string(),
+        "  version verify <versionId>                  检验版本引用块完整性".to_string(),
         "  auto status [repoId] [--page N] [--size M]  查看自动备份状态".to_string(),
         "  auto enable <repoId>                        启用自动备份".to_string(),
         "  auto disable <repoId>                       停用自动备份".to_string(),
@@ -153,6 +155,11 @@ fn parseRepo(tokens: &[String]) -> apiResult<apiRequest> {
             let repoId = parseId(&rest[0], "repoId")?;
             Ok(apiRequest::getRepoStats { repoId })
         }
+        "verify" => {
+            requireLen(rest, 1, "repo verify <repoId>")?;
+            let repoId = parseId(&rest[0], "repoId")?;
+            Ok(apiRequest::verifyRepo { repoId })
+        }
         _ => Err(apiError::parseOf(format!(
             "未知 repo 子命令 : {action} ( 可用子命令见 help )"
         ))),
@@ -202,6 +209,11 @@ fn parseVersion(tokens: &[String]) -> apiResult<apiRequest> {
                 versionIdBefore,
                 versionIdAfter,
             })
+        }
+        "verify" => {
+            requireLen(rest, 1, "version verify <versionId>")?;
+            let versionId = parseId(&rest[0], "versionId")?;
+            Ok(apiRequest::verifyVersion { versionId })
         }
         _ => Err(apiError::parseOf(format!(
             "未知 version 子命令 : {action} ( 可用子命令见 help )"

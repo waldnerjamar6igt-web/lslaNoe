@@ -10,8 +10,10 @@ use crate::module::Core::applicationService::queryService::page;
 use crate::module::Core::applicationService::queryService::repoDetail;
 use crate::module::Core::applicationService::queryService::repoStats;
 use crate::module::Core::applicationService::queryService::repoSummary;
+use crate::module::Core::applicationService::queryService::repoVerifyReport;
 use crate::module::Core::applicationService::queryService::versionDetail;
 use crate::module::Core::applicationService::queryService::versionSummary;
+use crate::module::Core::applicationService::queryService::versionVerifyReport;
 use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::domain::repository::repo::pathStatusChange;
 use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
@@ -78,5 +80,7 @@ pub enum apiResponse {
     versionFetched(versionDetail),
     repoStatsFetched(repoStats),
     versionDiffed(versionDiff),
+    versionVerified(versionVerifyReport),
+    repoVerified(repoVerifyReport),
     autoCommandResult(Vec<String>),
 }

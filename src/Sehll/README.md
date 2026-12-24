@@ -65,7 +65,7 @@ Sehll/
 ├── shellBuiltins.rs            内建命令
 ├── shellExecutor.rs            执行器（唯一策略调用点、管道/条件链/列表）
 ├── shellEngine.rs              引擎门面与公开 API
-├── shellEngineTest.rs          13 项集成测试
+├── shellEngineTest.rs          14 项集成测试
 └── README.md                   本文档
 ```
 
@@ -99,6 +99,8 @@ Sehll/
 |---|---|
 | `parseError` / `illegalArgument` / `unsupported` | `2` |
 | 其他 API 错误（`illegalState` / `backupPathUnreachable` / `io` / `db` / `other`） | `1` |
+
+`repo verify <repoId>` / `version verify <versionId>` 的 `parseError`（缺少/多余参数或非整数编号）与 `illegalArgument`（`没有这个仓库 : <id>` / `没有这个版本 : <id>`）均映射为 `2`；检验报告 `healthy=false`（输出 `status: damaged` 的结构化报告）属于成功响应，仍由 `apiPresenter` 正常呈现且 Shell 退出码为 `0`。
 
 ### 3.2 Shell 自身退出码
 
@@ -155,7 +157,7 @@ Sehll/
 | `exit [code]` | 请求结束当前会话；缺省使用 `lastStatus`；退出码按 `& 0xff` 归一化 |
 | `help` | 显示 Shell 内建说明 + 核心 API 指令帮助 |
 
-API 指令由核心 `commandParser` 解析并委托 `apiOperations::execute`：覆盖 `repo ...`、`version ...`、`auto ...`；其中 `repo generate` 支持 `--interval <minutes>` 与 `--no-auto`，`auto` 支持状态查询、启停、单仓库/全局间隔设置与 `auto help`。
+API 指令由核心 `commandParser` 解析并委托 `apiOperations::execute`：覆盖 `repo ...`、`version ...`、`auto ...`；其中 `repo generate` 支持 `--interval <minutes>` 与 `--no-auto`，`auto` 支持状态查询、启停、单仓库/全局间隔设置与 `auto help`；只读校验命令 `repo verify <repoId>` 与 `version verify <versionId>` 也在其中，`help` 会拼接 `commandParser::usageLines()` 展示这两条用法。
 
 ### 4.3 明确不支持
 
@@ -252,6 +254,8 @@ shellPolicyConfig {
 - `.withExternalPrograms([...])`：开启外部命令并限定白名单；
 - `.withRedirections(true)`：允许重定向；
 - `.withDeniedBuiltins([...])` / `.withDeniedExternalPrograms([...])`：追加拒绝名单。
+
+`shellPolicyConfig::allowApiCommands` 统一允许或拒绝所有 API 指令（含 `repo verify` / `version verify`）；置为 `false` 时返回 `126` 且不会调用 API。
 
 也可自行实现 `shellPolicy`，基于 `cwd`、重定向目标、argv 与 API 请求做更细粒度路径/参数/用户权限判定。
 
@@ -353,10 +357,11 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt -- --check
 ```
 
-当前测试：`13 passed, 0 failed`，覆盖：
+当前测试：`14 passed, 0 failed`，覆盖：
 
 - 词法/语法、引号/转义、重定向解析与不支持语法拒绝；
 - API 委托、API 错误映射与解析错误不触发副作用；
+- API-backed `repo verify` / `version verify` 的路由、策略、呈现与退出码（`parseError` → `2`，`healthy=false` 报告仍退出 `0`，策略拒绝 `126`）；
 - 自动备份 `auto ...` 命令与 `repo generate --interval/--no-auto` 经 API 派发；
 - 变量/赋值/无引号字段拆分、`$?`、`$$`、临时环境与持久化赋值；
 - `;`、`&&`、`||`、`!`、管道与同进程 `read` 状态共享；

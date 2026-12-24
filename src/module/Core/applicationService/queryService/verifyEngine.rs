@@ -1,6 +1,9 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 
-use super::verifyReportModule::{chunkIssueKind, chunkIssueVO, chunkUsageVO};
+use super::verifyReportModule::{
+    chunkIssueKind, chunkIssueVO, chunkUsageVO, damagedFileSummary, damagedVersionSummary,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct chunkBadObservation {
@@ -62,4 +65,78 @@ pub fn collectDamagedVersionIds(issues: &[chunkIssueVO]) -> Vec<i64> {
         .flat_map(|i| i.affected.iter().map(|u| u.versionId))
         .collect();
     set.into_iter().collect()
+}
+
+fn collectDamagedHashesByFile(
+    issues: &[chunkIssueVO],
+    versionId: Option<i64>,
+) -> BTreeMap<(i64, PathBuf), BTreeSet<String>> {
+    let mut byFile: BTreeMap<(i64, PathBuf), BTreeSet<String>> = BTreeMap::new();
+    for issue in issues {
+        for usage in &issue.affected {
+            if versionId.is_some_and(|id| id != usage.versionId) {
+                continue;
+            }
+            byFile
+                .entry((usage.versionId, usage.relativePath.clone()))
+                .or_default()
+                .insert(issue.chunkHash.clone());
+        }
+    }
+    byFile
+}
+
+pub fn buildDamagedFileSummaries(
+    issues: &[chunkIssueVO],
+    versionId: i64,
+    fileChunks: &HashMap<(i64, PathBuf), i64>,
+) -> Vec<damagedFileSummary> {
+    collectDamagedHashesByFile(issues, Some(versionId))
+        .into_iter()
+        .map(|((versionId, relativePath), hashes)| damagedFileSummary {
+            fileChunks: fileChunks
+                .get(&(versionId, relativePath.clone()))
+                .copied()
+                .unwrap_or(0),
+            relativePath,
+            damagedChunks: hashes.len() as i64,
+        })
+        .collect()
+}
+
+pub fn buildDamagedVersionSummaries(
+    issues: &[chunkIssueVO],
+    versionChunks: &HashMap<i64, i64>,
+    fileChunks: &HashMap<(i64, PathBuf), i64>,
+) -> Vec<damagedVersionSummary> {
+    let mut byVersion: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for issue in issues {
+        for usage in &issue.affected {
+            byVersion
+                .entry(usage.versionId)
+                .or_default()
+                .insert(issue.chunkHash.clone());
+        }
+    }
+    let filesByVersion = collectDamagedHashesByFile(issues, None);
+    byVersion
+        .into_iter()
+        .map(|(versionId, hashes)| damagedVersionSummary {
+            versionId,
+            versionChunks: versionChunks.get(&versionId).copied().unwrap_or(0),
+            damagedChunks: hashes.len() as i64,
+            files: filesByVersion
+                .iter()
+                .filter(|((fileVersionId, _), _)| *fileVersionId == versionId)
+                .map(|((_, relativePath), fileHashes)| damagedFileSummary {
+                    relativePath: relativePath.clone(),
+                    fileChunks: fileChunks
+                        .get(&(versionId, relativePath.clone()))
+                        .copied()
+                        .unwrap_or(0),
+                    damagedChunks: fileHashes.len() as i64,
+                })
+                .collect(),
+        })
+        .collect()
 }

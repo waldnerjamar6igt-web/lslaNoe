@@ -1,7 +1,8 @@
 // API 层统一请求模型。
 //
 // CLI 前端（argv 数组）与 Shell 指令（单行文本）都先解析成本枚举，
-// 再交给 apiService::execute 统一执行；两种操作方式共享同一份能力清单。
+// 再交给 apiService::execute 统一执行；两种操作方式共享同一份能力清单，
+// 覆盖写用例、查询用例与只读校验用例。
 
 use std::path::PathBuf;
 
@@ -75,6 +76,16 @@ pub enum apiRequest {
     cmpVersionDiff {
         versionIdBefore: i64,
         versionIdAfter: i64,
+    },
+
+    /* 查询七：检验某个版本引用的 chunk 是否完整可读。 */
+    verifyVersion {
+        versionId: i64,
+    },
+
+    /* 查询八：检验仓库所有版本引用的 chunk 与库存结构风险。 */
+    verifyRepo {
+        repoId: i64,
     },
 
     /* 自动备份命令组：状态查询、启停与间隔设置。 */

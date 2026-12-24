@@ -39,7 +39,8 @@ pub use queryServiceModule::{
 #[path = "verifyReport.rs"]
 mod verifyReportModule;
 pub use verifyReportModule::{
-    chunkIssueKind, chunkIssueVO, chunkUsageVO, repoVerifyReport, versionVerifyReport,
+    chunkIssueKind, chunkIssueVO, chunkUsageVO, damagedFileSummary, damagedVersionSummary,
+    repoVerifyReport, versionVerifyReport,
 };
 #[path = "verifyEngine.rs"]
 mod verifyEngineModule;

@@ -1071,4 +1071,80 @@ impl queryMapper for sqliteMapper {
             Ok(out)
         })
     }
+
+    fn countReferencedChunksByVersion(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<i64, i64>> {
+        if versionIds.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.store.withConnection(|conn| {
+            let mut out = HashMap::new();
+            for batch in versionIds.chunks(512) {
+                let placeholders = vec!["?"; batch.len()].join(", ");
+                let sql = format!("SELECT fc.version_id, COUNT(DISTINCT fc.chunk_hash) FROM file_chunks fc JOIN versions v ON v.version_id = fc.version_id WHERE v.repo_id = ? AND fc.version_id IN ({placeholders}) GROUP BY fc.version_id");
+                let mut values: Vec<Value> = Vec::with_capacity(batch.len() + 1);
+                values.push(repoId.into());
+                for versionId in batch {
+                    values.push((*versionId).into());
+                }
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(|e| sqliteError("准备版本引用块统计查询失败", e))?;
+                let rows = stmt
+                    .query_map(params_from_iter(values), |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .map_err(|e| sqliteError("查询版本引用块统计失败", e))?;
+                for row in rows {
+                    let (versionId, count) =
+                        row.map_err(|e| sqliteError("读取版本引用块统计行失败", e))?;
+                    out.insert(versionId, count);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn countReferencedChunksByFile(
+        &self,
+        repoId: i64,
+        versionIds: &[i64],
+    ) -> result<HashMap<(i64, PathBuf), i64>> {
+        if versionIds.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.store.withConnection(|conn| {
+            let mut out = HashMap::new();
+            for batch in versionIds.chunks(512) {
+                let placeholders = vec!["?"; batch.len()].join(", ");
+                let sql = format!("SELECT fc.version_id, vf.relative_path, COUNT(DISTINCT fc.chunk_hash) FROM file_chunks fc JOIN version_files vf ON vf.version_id = fc.version_id AND vf.file_index = fc.file_index JOIN versions v ON v.version_id = fc.version_id WHERE v.repo_id = ? AND fc.version_id IN ({placeholders}) GROUP BY fc.version_id, vf.relative_path");
+                let mut values: Vec<Value> = Vec::with_capacity(batch.len() + 1);
+                values.push(repoId.into());
+                for versionId in batch {
+                    values.push((*versionId).into());
+                }
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(|e| sqliteError("准备文件引用块统计查询失败", e))?;
+                let rows = stmt
+                    .query_map(params_from_iter(values), |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            PathBuf::from(row.get::<_, String>(1)?),
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .map_err(|e| sqliteError("查询文件引用块统计失败", e))?;
+                for row in rows {
+                    let (versionId, relativePath, count) =
+                        row.map_err(|e| sqliteError("读取文件引用块统计行失败", e))?;
+                    out.insert((versionId, relativePath), count);
+                }
+            }
+            Ok(out)
+        })
+    }
 }

@@ -1,6 +1,6 @@
 # lslaNoe API 抽象操作层文档
 
-版本：`0.2.0`
+版本：`0.2.1`
 位置：`src/API/`（core crate 内模块 `lslaNoe::API`）
 定位：**只做对外操作抽象与适配**，不修改核心 `domain` / `applicationService` 与 `autoBackup` 的业务逻辑，不重新实现业务规则。
 
@@ -48,7 +48,7 @@ src/API/
 ├── apiBootstrap.rs             默认运行时装配（appPaths + sqliteRuntime + 自动备份运行时 + openDefaultApi）
 ├── commandParser.rs            CLI 参数与 Shell 单行指令解析
 ├── apiPresenter.rs              文本行呈现
-└── apiLayerTest.rs             双入口、调度、错误码、呈现与自动备份集成测试（#[cfg(test)]）
+└── apiLayerTest.rs             双入口、调度、错误码、呈现、只读校验与自动备份集成测试（#[cfg(test)]）
 ```
 
 命名遵循核心项目约定：文件名、类型名、方法名均为小驼峰，不使用下划线。
@@ -179,8 +179,10 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 仓库详情 | `repo detail <repoId>` |
 | 版本分页 | `repo versions <repoId> [page] [size]`（默认 `page=1,size=20`） |
 | 仓库统计 | `repo stats <repoId>` |
+| 仓库检验 | `repo verify <repoId>` |
 | 版本详情 | `version detail <versionId>` |
 | 版本对比 | `version diff <beforeVersionId> <afterVersionId>` |
+| 版本检验 | `version verify <versionId>` |
 | 自动备份状态 | `auto status [repoId] [--page N] [--size M]` |
 | 启用自动备份 | `auto enable <repoId>` |
 | 停用自动备份 | `auto disable <repoId>` |
@@ -189,7 +191,7 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 设置全局默认间隔 | `auto set-global-interval <minutes>`（20..43200 分钟） |
 | 自动备份帮助 | `auto help`（`auto` / `auto --help` / `auto -h` 等价） |
 
-`repo generate` 默认启用自动备份并立即尝试首次基线备份；`--interval` 指定初始单独间隔，`--no-auto` 仍执行基线备份但开关保持停用。整数参数非法、参数个数不符、未知命令/子命令与 `repo generate` / `auto` 参数校验失败（如间隔不在 20..43200 分钟、`auto status` 同时给出 `repoId` 与 `--page/--size`）均返回 `parseError`；页码正数等业务校验由 `queryService` / `statusQuery` 完成并返回 `illegalArgument`。
+`repo generate` 默认启用自动备份并立即尝试首次基线备份；`--interval` 指定初始单独间隔，`--no-auto` 仍执行基线备份但开关保持停用。整数参数非法、参数个数不符、未知命令/子命令与 `repo generate` / `auto` 参数校验失败（如间隔不在 20..43200 分钟、`auto status` 同时给出 `repoId` 与 `--page/--size`）均返回 `parseError`；页码正数等业务校验由 `queryService` / `statusQuery` 完成并返回 `illegalArgument`。`repo verify` / `version verify` 缺少或多余参数、非整数编号返回 `parseError`，仓库/版本不存在返回 `illegalArgument`（`没有这个仓库 : <id>` / `没有这个版本 : <id>`）；检验报告 `healthy=false` 仍属于成功响应（`Ok`），不是 `apiError`。
 
 ---
 
@@ -214,6 +216,8 @@ pub enum apiRequest {
     getVersion { versionId: i64 },
     getRepoStats { repoId: i64 },
     cmpVersionDiff { versionIdBefore: i64, versionIdAfter: i64 },
+    verifyVersion { versionId: i64 },
+    verifyRepo { repoId: i64 },
     autoCommand { command: AutoCommand },
 }
 ```
@@ -238,6 +242,8 @@ pub enum apiResponse {
     versionFetched(versionDetail),
     repoStatsFetched(repoStats),
     versionDiffed(versionDiff),
+    versionVerified(versionVerifyReport),
+    repoVerified(repoVerifyReport),
     autoCommandResult(Vec<String>),
 }
 ```
@@ -257,6 +263,7 @@ pub enum apiResponse {
 
 - `repoSummary`, `repoDetail`, `page<versionSummary>`, `versionDetail`, `repoStats`, `versionDiff`;
 - `fileSummary`, `folderNodeView`, `versionSummary`;
+- `chunkIssueKind`, `chunkIssueVO`, `chunkUsageVO`, `repoVerifyReport`, `versionVerifyReport`;
 - `pathStatus`, `pathStatusChange`, `instant`。
 
 ---
@@ -280,6 +287,8 @@ pub enum apiResponse {
 | `getVersion(&self, versionId: i64)` | `apiResult<versionDetail>` |
 | `getRepoStats(&self, repoId: i64)` | `apiResult<repoStats>` |
 | `cmpVersionDiff(&self, versionIdBefore: i64, versionIdAfter: i64)` | `apiResult<versionDiff>` |
+| `verifyVersion(&self, versionId: i64)` | `apiResult<versionVerifyReport>` |
+| `verifyRepo(&self, repoId: i64)` | `apiResult<repoVerifyReport>` |
 | `runAutoCommand(&mut self, command: AutoCommand)` | `apiResult<Vec<String>>`（需要已装配 `AutoBackupRuntime`，`AutoCommand::Help` 除外） |
 
 统一入口与便捷入口：
@@ -331,7 +340,7 @@ pub type apiResult<t> = Result<t, apiError>;
 | `other` | `other` | 核心 `error::other` |
 | `parseError` | `parseError` | API 层命令解析失败 |
 
-自动备份模块的错误同样通过 `error -> apiError` 映射；命令行解析失败统一为 `parseError`。错误实现 `Display`、`std::error::Error`，可通过 `error.code.name()` 做稳定分支，通过 `error.message` 展示。
+自动备份模块的错误同样通过 `error -> apiError` 映射；命令行解析失败统一为 `parseError`。`repo verify` / `version verify` 的仓库/版本不存在映射为 `illegalArgument`（`没有这个仓库 : <id>` / `没有这个版本 : <id>`），参数个数或整数编号非法映射为 `parseError`；检验报告 `healthy=false` 表示块损坏，但仍为成功响应（`Ok`），不是 `apiError`。错误实现 `Display`、`std::error::Error`，可通过 `error.code.name()` 做稳定分支，通过 `error.message` 展示。
 
 ---
 
@@ -350,6 +359,7 @@ pub mod apiPresenter {
 - 写用例输出简洁结果行；`repoCreated` 的 `autoBackupLines` 追加在创建结果行之后；
 - 查询用例复用 `queryService::queryFormatter`，自动备份命令复用 `autoCli` 的格式化结果，保持与各自模块一致的呈现口径；
 - 版本对比输出总账、chunk 总账、逐文件/逐目录变化与 notes；
+- `versionVerified` / `repoVerified` 直接调用 Core `formatVersionVerify` / `formatRepoVerify`，输出英文 `{}` 结构化检验报告：仓库维度包含 `repoId` / `status` / 版本总数 / 受损版本数 / `repoChunks` / `damagedChunks` 及受损版本与受损文件区块，版本维度包含 `versionId` / `repoId` / `status` / `versionChunks` / `damagedChunks` 及受损文件区块；所有 chunk 计数按 repo/version/file 去重，不显示 chunk hash、受损等级、孤儿块/未保护风险段，健康时对应区块为空 `{}`；`healthy=false` 同样走正常呈现；
 - 失败输出 `错误 [<code>]: <message>`；
 - 调用方也可以**不调用** `apiPresenter`，直接读取 `apiResponse` 的结构化字段自行渲染。
 
@@ -360,6 +370,7 @@ pub mod apiPresenter {
 - `apiService` 的写方法需要 `&mut self`，读方法需要 `&self`；多个线程共享时由调用方用互斥锁保护或按连接/会话隔离实例。
 - 写用例的门锁等待、事务提交/回滚、异常释放锁等语义完全由核心 `commandService` 保留，API 层不重复实现也不绕过。
 - 读用例无锁、无事务，属于某一刻的视图，与核心 `queryService` 一致。
+- `verifyVersion` / `verifyRepo` 同属只读校验用例，与读用例一样不取锁、不开事务、不调用写端口；`verifyVersion` 只检查该版本在 `file_chunks` 引用的去重块，`verifyRepo` 检查全仓去重引用块、孤儿块（库存但未被任何版本 `file_chunks` 引用）与未保护块（被 `file_chunks` 引用但仓库 `version_chunk_refs` 未登记）；`healthy` 仅在存在 `missing` / `hashMismatch` / `unreadable` 的 `issues` 时为 false，孤儿块/未保护块仍保留在报告字段中、不改变 `healthy` 且默认不在结构化文本中展示；空目录版本 0 文件 0 引用合法 `healthy=true`。多次端口调用之间不是同一数据库快照，并发删除可能短暂表现为缺失，不为此加锁。
 - API 层不缓存结果；默认装配持有的自动备份运行时仅用于委托自动备份用例，业务规则与事务仍由 Core / autoBackup 组件负责。
 
 ---
@@ -379,3 +390,5 @@ cargo test
 # 生成 rustdoc 文档
 cargo doc --no-deps
 ```
+
+`apiLayerTest` 覆盖 `repo verify` / `version verify` 的双入口解析、帮助清单、类型化方法与错误码，以及 SQLite 运行时的篡改块检测、只读性与报告呈现。

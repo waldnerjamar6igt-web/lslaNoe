@@ -12,7 +12,7 @@
   - 系统模式（`LSLA_PROFILE=system`）遵循 FHS：数据 `/var/lib/lslaNoe/lslaNoe.db`、配置 `/etc/lslaNoe/config.toml`、日志 `/var/log/lslaNoe/lslaNoe.log`、临时 chunk `/var/cache/lslaNoe/temp`、运行时 `/run/lslaNoe`。
   - 显式覆盖优先：`LSLA_DATA_DIR`、`LSLA_CONFIG_DIR`、`LSLA_STATE_DIR`、`LSLA_CACHE_DIR`、`LSLA_LOG_DIR`（均为应用级目录，必须绝对路径）；`LSLA_LOG_MODE` / `LSLA_LOG_FILE` / `LSLA_LOG_LEVEL` / `LSLA_LOG_SAMPLE` 保留；按 XDG 规范，相对路径的 XDG 变量被忽略并回退默认值。
   - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 装配 Core 服务与自动备份默认运行时（自有 `ab_*` 表与守护锁路径）→ 注入 `paths.tempChunkRoot` 构造服务。
-- **统一 API 层（`src/API/`）**：CLI 与 `Sehll` 共用 `apiRequest` / `apiResponse` / `apiPresenter`；覆盖 Core 备份/查询用例与自动备份命令（`auto *`、`repo generate --interval/--no-auto`）。
+- **统一 API 层（`src/API/`）**：CLI 与 `Sehll` 共用 `apiRequest` / `apiResponse` / `apiPresenter`；覆盖 Core 备份/查询/只读校验用例（`repo verify <repoId>`、`version verify <versionId>`）与自动备份命令（`auto *`、`repo generate --interval/--no-auto`）。
 - **内嵌 Shell（`src/Sehll/`）**：同进程解析与执行引擎，业务指令经 `apiOperations` 委托 API 层并统一经过 `shellPolicy::authorize`；支持 `repo` / `version` / `auto` 指令。
 - **自动备份模块（`module/autoBackup/`）**：独立 5 张 `ab_*` 表、flock 单实例守护、定时/补跑/冲突延迟/路径可达联动；`lslaNoe daemon` 驱动单循环守护。
 - **Mapper（commandMapper / queryMapper）**：
@@ -61,7 +61,7 @@
   - 测试环境（自动识别测试可执行文件或设置 `LSLA_LOG_TEST`）：输出到系统临时目录下按进程隔离的目录，不写项目根目录。
   - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）、`LSLA_LOG_SAMPLE`（仅 debug/trace 的采样分母，默认 `1` 表示全量）。
   - 单行 JSON 结构：固定字段 `ts`（RFC3339 UTC）、`level`、`thread`、`traceId`、`spanId`、`parentSpanId`、`depth`、`useCase`、`flowPath`、`event`、`message`、`durationMs`、`fields`、`truncated`；`flowPath` 用 `用例 > 流程` 表达层级，`fields` 为结构化键值，敏感字段掩码、超长字段与消息截断。
-  - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
+  - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff`、`verifyVersion`、`verifyRepo` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
   - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；panic 由根出口补记 ERROR 后继续展开；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
 - **测试支撑（全部使用 SQLite）**：`testSupport.rs` 通过 `sqliteStore::open` 为每个测试创建独立临时数据库与独立临时 chunk 根目录，`newSqlitePair` 让 `sqliteMapper` 与 `sqliteChunkManager` 共享同一个 `Arc<sqliteStore>`，因此回滚会同时恢复表1/表2、版本/repo 元数据与 SQLite 中的 chunk 内容；测试数据库通过 `sqlite_sequence` 将版本自增起点置于进程内唯一区间，避免并行测试版本号冲突；所有测试统一装配真实 `repoLockManager`（`noLock` 已移除）；回归用例覆盖备份失败以及 `removeVersion` 清理失败后表1、表2、chunk 与版本元数据的完整复原。`Infru/system/appPathsTest.rs` 覆盖 XDG 默认/自定义、FHS 系统模式、显式覆盖与非法路径；`sqlitePersistenceTest.rs` 额外验证 appPaths 装配下数据库位于数据目录、临时 chunk 位于缓存目录且不落项目目录。
 - **压力与并发模拟测试**：`stressSupport.rs` 使用真实 SQLite 持久化实现封装出线程安全 `stressMapper` / `stressChunkManager`，并提供单写事务门、调用暂停与事件观测点；`stressCommandServiceTest.rs` 以多线程共享真实门锁与 SQLite 存储，覆盖同仓多备份并行、同仓多删版本并行、备份阻塞删版本/删仓库、还原阻断同库任意删版本/删仓库但允许备份、备份/清理失败回滚并释放锁、panic 守卫自动释放锁、多轮备份-删版本循环收敛以及全场景混合压力一致性。
@@ -120,7 +120,7 @@ cargo fmt
 
 ```sh
 ./packaging/buildDeb.sh
-sudo apt install ./target/package/lsla-noe_0.2.0_amd64.deb
+sudo apt install ./target/package/lsla-noe_0.2.1_amd64.deb
 ```
 
 - 安装内容：
