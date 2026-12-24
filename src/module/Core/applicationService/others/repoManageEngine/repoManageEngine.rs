@@ -140,7 +140,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::error::result;
+use crate::error::{error, result};
 use crate::module::Core::applicationService::commandService::{self, commandPorts};
 use crate::module::Core::applicationService::lock::lockManager;
 use crate::module::Core::domain::mapper::chunkManager;
@@ -232,8 +232,10 @@ impl<q: queryMapper, m: commandMapper, c: chunkManager, l: lockManager>
         本组件只负责把造出来的实例**登记进实例表**。
     */
     pub fn createRepo(&mut self, targetPath: &Path) -> result<i64> {
-        let repo = commandService::generateRepo(&mut self.operationLayer, targetPath)?;
-        let repoId = repo.getRepoId();
+        let repoId = commandService::generateRepo(&mut self.operationLayer, targetPath)?;
+        let repo = self.queryMapper.getRepo(repoId)?.ok_or_else(|| {
+            error::illegalStateOf(format!("库里没有这个 repo: {repoId}"))
+        })?;
         self.repos.insert(repoId, repo);
         Ok(repoId)
     }

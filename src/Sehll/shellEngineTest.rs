@@ -126,19 +126,8 @@ fn describeRequest(request: &apiRequest) -> String {
     match request {
         apiRequest::help => "help".to_string(),
         apiRequest::listRepos => "listRepos".to_string(),
-        apiRequest::generateRepo {
-            targetPath,
-            intervalSecs,
-            autoEnabled,
-        } => {
-            if intervalSecs.is_none() && *autoEnabled {
-                format!("generateRepo({})", targetPath.display())
-            } else {
-                format!(
-                    "generateRepo({},intervalSecs={intervalSecs:?},autoEnabled={autoEnabled})",
-                    targetPath.display()
-                )
-            }
+        apiRequest::generateRepo { targetPath } => {
+            format!("generateRepo({})", targetPath.display())
         }
         apiRequest::backUpRepo { repoId } => format!("backUpRepo({repoId})"),
         apiRequest::restoreVersionTo {
@@ -1051,7 +1040,7 @@ fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
     );
 
     let result = engine.executeLine(
-        "auto status 1; auto set-global-interval 30; repo generate /tmp/repo --interval 20 --no-auto",
+        "auto status 1; auto set-global-interval 30; repo generate /tmp/repo",
     );
     assert!(result.succeeded(), "stderr={}", result.stderrText());
     assert!(runner.invocations().is_empty());
@@ -1064,8 +1053,7 @@ fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
         .any(|request| request == "autoCommand(SetGlobalInterval { minutes: 30 })"));
     assert!(requests
         .iter()
-        .any(|request| request
-            == "generateRepo(/tmp/repo,intervalSecs=Some(1200),autoEnabled=false)"));
+        .any(|request| request == "generateRepo(/tmp/repo)"));
 
     let requestCount = api.requests().len();
     let invalidAuto = engine.executeLine("auto unknown");
@@ -1073,10 +1061,15 @@ fn autoCommandsAndGenerateOptionsDispatchThroughApi() {
     assert!(invalidAuto.stderrText().contains("parseError"));
     assert_eq!(api.requests().len(), requestCount);
 
-    let invalidGenerate = engine.executeLine("repo generate /tmp/repo --interval 19");
-    assert_eq!(invalidGenerate.exitCode, 2);
-    assert!(invalidGenerate.stderrText().contains("parseError"));
-    assert_eq!(api.requests().len(), requestCount);
+    for invalid in [
+        "repo generate /tmp/repo --interval 19",
+        "repo generate /tmp/repo --no-auto",
+    ] {
+        let invalidGenerate = engine.executeLine(invalid);
+        assert_eq!(invalidGenerate.exitCode, 2);
+        assert!(invalidGenerate.stderrText().contains("parseError"));
+        assert_eq!(api.requests().len(), requestCount);
+    }
     cleanup(&dir);
 }
 
@@ -1719,7 +1712,7 @@ fn verifyCommandsWorkWithRealApiAndSqlite() {
     fs::create_dir_all(&target1).unwrap();
     fs::write(target1.join("shared.txt"), b"shared content").unwrap();
     let generated = engine.executeLine(&format!(
-        "repo generate {} --no-auto; repo backUp 1",
+        "repo generate {}; repo backUp 1",
         target1.display()
     ));
     assert!(generated.succeeded(), "stderr={}", generated.stderrText());
@@ -1789,7 +1782,7 @@ fn verifyCommandsWorkWithRealApiAndSqlite() {
     fs::create_dir_all(&target2).unwrap();
     fs::write(target2.join("preseed.txt"), b"pre-seed content").unwrap();
     assert!(engine
-        .executeLine(&format!("repo generate {} --no-auto", target2.display()))
+        .executeLine(&format!("repo generate {}", target2.display()))
         .succeeded());
     let sharedHash = chunkHashes::sha256(b"pre-seed content");
     runtime
@@ -1870,7 +1863,7 @@ fn verifyCommandsWorkWithRealApiAndSqlite() {
     fs::write(target3.join("a.txt"), b"identical payload").unwrap();
     fs::write(target3.join("b.txt"), b"identical payload").unwrap();
     let created3 = engine.executeLine(&format!(
-        "repo generate {} --no-auto; repo backUp 3",
+        "repo generate {}; repo backUp 3",
         target3.display()
     ));
     assert!(created3.succeeded(), "stderr={}", created3.stderrText());
@@ -2035,7 +2028,7 @@ fn verifyCommandsHandleEmptyFileUnreadableChunkAndRecovery() {
     fs::write(target1.join("empty.txt"), b"").unwrap();
     assert!(engine
         .executeLine(&format!(
-            "repo generate {} --no-auto; repo backUp 1",
+            "repo generate {}; repo backUp 1",
             target1.display()
         ))
         .succeeded());
@@ -2068,7 +2061,7 @@ fn verifyCommandsHandleEmptyFileUnreadableChunkAndRecovery() {
     fs::write(target2.join("data.txt"), payload).unwrap();
     assert!(engine
         .executeLine(&format!(
-            "repo generate {} --no-auto; repo backUp 2",
+            "repo generate {}; repo backUp 2",
             target2.display()
         ))
         .succeeded());

@@ -511,21 +511,21 @@ fn 版本对比使用真实快照并拦截跨仓与缺失() {
     fs::create_dir(targetA.join("sub")).unwrap();
     fs::write(targetA.join("sub/b.txt"), "world!").unwrap();
     let repoA = commandService::generateRepo(&mut layer, &targetA).unwrap();
-    let v1 = commandService::backUpRepo(&mut layer, repoA.getRepoId()).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repoA).unwrap();
     let tail = content.len() - 200;
     for byte in &mut content[tail..] {
         *byte = b'b';
     }
     fs::write(targetA.join("a.txt"), &content).unwrap();
-    let v2 = commandService::backUpRepo(&mut layer, repoA.getRepoId()).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repoA).unwrap();
 
     let targetB = tempDir("pure-query-diff-b");
     fs::write(targetB.join("c.txt"), "other").unwrap();
     let repoB = commandService::generateRepo(&mut layer, &targetB).unwrap();
-    let vB = commandService::backUpRepo(&mut layer, repoB.getRepoId()).unwrap();
+    let vB = commandService::backUpRepo(&mut layer, repoB).unwrap();
 
     let diff = cmpVersionDiff(&mapper, v1, v2).unwrap();
-    assert_eq!(diff.repoId, repoA.getRepoId());
+    assert_eq!(diff.repoId, repoA);
     assert_eq!(diff.before.versionId, v1);
     assert_eq!(diff.after.versionId, v2);
     let changed = diff
@@ -582,8 +582,7 @@ fn 命令变更后纯查询视图保持一致() {
     fs::write(target.join("a.txt"), "one").unwrap();
     fs::create_dir(target.join("sub")).unwrap();
     fs::write(target.join("sub/b.txt"), "shared").unwrap();
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let repoId = repo.getRepoId();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
 
     /* 空仓视图。 */
     let initial = listRepos(&mapper).unwrap();
@@ -730,10 +729,9 @@ fn 命令变更后纯查询视图保持一致() {
     /* 失败备份回滚后，纯查询看不到幽灵版本。 */
     let badTarget = tempDir("pure-query-failed-backup");
     fs::write(badTarget.join("x.txt"), "x").unwrap();
-    let badRepo = commandService::generateRepo(&mut layer, &badTarget).unwrap();
+    let badId = commandService::generateRepo(&mut layer, &badTarget).unwrap();
     fs::remove_dir_all(&badTarget).unwrap();
-    assert!(commandService::backUpRepo(&mut layer, badRepo.getRepoId()).is_err());
-    let badId = badRepo.getRepoId();
+    assert!(commandService::backUpRepo(&mut layer, badId).is_err());
     let badDetail = getRepo(&mapper, badId).unwrap();
     assert_eq!(badDetail.versionCount, 0);
     assert_eq!(badDetail.earliestVersionTime, None);

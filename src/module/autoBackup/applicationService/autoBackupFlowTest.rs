@@ -11,7 +11,7 @@ use crate::module::autoBackup::api::autoCli::{self, AutoCommand};
 use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
 use crate::module::autoBackup::applicationService::executor::{self, CaptureDecision};
 use crate::module::autoBackup::applicationService::scheduleService::{
-    clearRepoInterval, disableAutoBackup, enableAutoBackup, ensureRegisteredRepos, onRepoCreated,
+    clearRepoInterval, disableAutoBackup, enableAutoBackup, ensureRegisteredRepos,
     runPathStatusMaintenance, setGlobalInterval, setRepoInterval,
 };
 use crate::module::autoBackup::applicationService::statusQuery::{
@@ -105,9 +105,7 @@ impl Fixture {
     fn createRepo(&mut self, name: &str) -> i64 {
         self.createTarget(name);
         let target = self.targetPath(name);
-        generateRepo(&mut self.gateway.command, &target)
-            .unwrap()
-            .getRepoId()
+        generateRepo(&mut self.gateway.command, &target).unwrap()
     }
 
     fn versionCount(&self, repoId: i64) -> i64 {
@@ -272,102 +270,6 @@ fn unreachableSnapshotAndManualDisablePreventAutoResume() {
         fx.gateway.getRepoPathStatus(r2).unwrap(),
         Some(crate::module::Core::domain::repository::repo::pathStatus::reachable)
     );
-}
-
-#[test]
-fn onRepoCreatedDefaultEnablesAndCreatesBaseline() {
-    for autoEnabledOpt in [Some(true), None] {
-        let mut fx = Fixture::new();
-        let repoId = fx.createRepo("one");
-        let now = Fixture::nowMs();
-        let summary = onRepoCreated(
-            &fx.store,
-            &mut fx.gateway,
-            repoId,
-            None,
-            autoEnabledOpt,
-            now,
-        )
-        .unwrap();
-        assert_eq!(summary.triggerKind, TriggerKind::Initial);
-        assert_eq!(summary.outcome, OutcomeKind::Success);
-        assert!(summary.versionId.is_some());
-        assert_eq!(fx.versionCount(repoId), 1);
-        let record = fx.schedule(repoId);
-        assert!(record.enabled);
-        assert_eq!(record.lastOutcome, Some(OutcomeKind::Success));
-        assert_eq!(
-            record.nextRunAtMs,
-            Some(summary.finishedAtMs + DEFAULT_GLOBAL_INTERVAL_SECS * 1000)
-        );
-        let runs = fx.runs(repoId);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].triggerKind, TriggerKind::Initial);
-        assert_eq!(runs[0].outcome, OutcomeKind::Success);
-        assert_eq!(runs[0].versionId, summary.versionId);
-    }
-}
-
-#[test]
-fn onRepoCreatedNoAutoCreatesBaselineAndStaysDisabled() {
-    let mut fx = Fixture::new();
-    let repoId = fx.createRepo("one");
-    let now = Fixture::nowMs();
-    let summary =
-        onRepoCreated(&fx.store, &mut fx.gateway, repoId, None, Some(false), now).unwrap();
-    assert_eq!(summary.triggerKind, TriggerKind::Initial);
-    assert_eq!(summary.outcome, OutcomeKind::Success);
-    assert!(summary.versionId.is_some());
-    assert_eq!(fx.versionCount(repoId), 1);
-    let record = fx.schedule(repoId);
-    assert!(!record.enabled);
-    assert_eq!(record.nextRunAtMs, None);
-    let runs = fx.runs(repoId);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].triggerKind, TriggerKind::Initial);
-    assert_eq!(runs[0].versionId, summary.versionId);
-}
-
-#[test]
-fn onRepoCreatedUnreachableReturnsWarningWithoutBaseline() {
-    for (autoEnabledOpt, expectedPausedBySystem, expectedSnapshot) in [
-        (Some(true), true, Some(true)),
-        (None, true, Some(true)),
-        (Some(false), false, None),
-    ] {
-        let mut fx = Fixture::new();
-        let repoId = fx.createRepo("one");
-        fs::remove_dir_all(fx.targetPath("one")).unwrap();
-
-        let now = Fixture::nowMs();
-        let summary = onRepoCreated(
-            &fx.store,
-            &mut fx.gateway,
-            repoId,
-            None,
-            autoEnabledOpt,
-            now,
-        )
-        .unwrap();
-        assert_eq!(summary.triggerKind, TriggerKind::Initial);
-        assert_eq!(summary.outcome, OutcomeKind::SkippedUnreachable);
-        assert_eq!(summary.versionId, None);
-        assert!(summary
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("不可达")));
-        assert_eq!(fx.versionCount(repoId), 0);
-        let record = fx.schedule(repoId);
-        assert!(!record.enabled);
-        assert_eq!(record.pausedBySystem, expectedPausedBySystem);
-        assert_eq!(record.resumeSnapshotEnabled, expectedSnapshot);
-        assert_eq!(record.nextRunAtMs, None);
-        let runs = fx.runs(repoId);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].triggerKind, TriggerKind::Initial);
-        assert_eq!(runs[0].outcome, OutcomeKind::SkippedUnreachable);
-        assert_eq!(runs[0].versionId, None);
-    }
 }
 
 #[test]

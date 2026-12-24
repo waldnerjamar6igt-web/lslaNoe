@@ -90,7 +90,7 @@ impl<m: commandMapper, q: queryMapper + Clone, c: chunkManager, l: lockManager>
 - `queryMapper` 需要实现 `Clone`：`commandService` 与 `queryService` 各持一份只读端口副本，两份必须指向同一份底层存储视图（共享状态的轻量克隆）。
 - `withRepoLock` 使用核心默认进程内门锁 `repoLockManager`；如需自定义锁实现，使用 `new`。
 - 如已有装配好的服务，可用 `apiService::fromServices(commandPorts, queryMapper)`，不要求 `queryMapper: Clone`。
-- `withAutoBackupRuntime(runtime: AutoBackupRuntime)` 注入自动备份运行时（`store` / `gateway` / `lockPath`）；默认装配 `openDefaultApi()` 已自动打开并注入（与 Core 共用同一数据目录和 `lslaNoe.db`，自动备份使用自有 `ab_*` 表）。自定义装配未注入时，`auto` 命令返回 `illegalState`，`generateRepo` 不附加自动备份摘要。
+- `withAutoBackupRuntime(runtime: AutoBackupRuntime)` 注入自动备份运行时（`store` / `gateway` / `lockPath`）；默认装配 `openDefaultApi()` 已自动打开并注入（与 Core 共用同一数据目录和 `lslaNoe.db`，自动备份使用自有 `ab_*` 表）。自定义装配未注入时，`auto` 命令返回 `illegalState`；`repo generate` 不依赖自动备份运行时。
 
 ### 默认运行时装配（CLI 推荐入口）
 
@@ -169,7 +169,7 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 操作 | Shell / CLI 参数形式 |
 |---|---|
 | 帮助 | `help`（或 CLI：`--help` / `-h` / 无参数） |
-| 创建仓库 | `repo generate <targetPath> [--interval <minutes>] [--no-auto]` |
+| 创建仓库 | `repo generate <targetPath>` |
 | 备份仓库 | `repo backUp <repoId>` |
 | 还原版本 | `repo restore <versionId> <targetPath>` |
 | 删除版本 | `repo removeVersion <versionId>` |
@@ -191,7 +191,7 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 | 设置全局默认间隔 | `auto set-global-interval <minutes>`（20..43200 分钟） |
 | 自动备份帮助 | `auto help`（`auto` / `auto --help` / `auto -h` 等价） |
 
-`repo generate` 默认启用自动备份并立即尝试首次基线备份；`--interval` 指定初始单独间隔，`--no-auto` 仍执行基线备份但开关保持停用。整数参数非法、参数个数不符、未知命令/子命令与 `repo generate` / `auto` 参数校验失败（如间隔不在 20..43200 分钟、`auto status` 同时给出 `repoId` 与 `--page/--size`）均返回 `parseError`；页码正数等业务校验由 `queryService` / `statusQuery` 完成并返回 `illegalArgument`。`repo verify` / `version verify` 缺少或多余参数、非整数编号返回 `parseError`，仓库/版本不存在返回 `illegalArgument`（`没有这个仓库 : <id>` / `没有这个版本 : <id>`）；检验报告 `healthy=false` 仍属于成功响应（`Ok`），不是 `apiError`。
+`repo generate` 只创建仓库，不接受 `--interval` / `--no-auto` 等选项；创建动作不启用定时自动备份、不执行首次基线备份，也不依赖自动备份运行时。整数参数非法、参数个数不符（`repo generate` 只接受一个路径）、未知命令/子命令与 `auto` 参数校验失败（如间隔不在 20..43200 分钟、`auto status` 同时给出 `repoId` 与 `--page/--size`）均返回 `parseError`；页码正数等业务校验由 `queryService` / `statusQuery` 完成并返回 `illegalArgument`。`repo verify` / `version verify` 缺少或多余参数、非整数编号返回 `parseError`，仓库/版本不存在返回 `illegalArgument`（`没有这个仓库 : <id>` / `没有这个版本 : <id>`）；检验报告 `healthy=false` 仍属于成功响应（`Ok`），不是 `apiError`。
 
 ---
 
@@ -200,11 +200,7 @@ let result = api.executeShellLine("repo generate \"/tmp/my data\"");
 ```rust
 pub enum apiRequest {
     help,
-    generateRepo {
-        targetPath: PathBuf,
-        intervalSecs: Option<i64>,
-        autoEnabled: bool,
-    },
+    generateRepo { targetPath: PathBuf },
     backUpRepo { repoId: i64 },
     restoreVersionTo { versionId: i64, targetPath: PathBuf },
     removeVersion { versionId: i64 },
@@ -222,7 +218,7 @@ pub enum apiRequest {
 }
 ```
 
-- `generateRepo.intervalSecs` 为 `None` 表示跟随全局默认间隔；`autoEnabled` 对应 `--no-auto` 的反值。
+- `generateRepo` 只携带 `targetPath`，不包含自动备份配置；创建动作与自动备份解耦。
 - `AutoCommand` 由 `lslaNoe::API` 重导出，解析细节复用 `module::autoBackup::api::autoCli`；`auto help` 在响应中映射为 `apiResponse::help`。
 
 ## 6. 统一响应模型 `apiResponse`
@@ -252,7 +248,7 @@ pub enum apiResponse {
 
 | 类型 | 字段 |
 |---|---|
-| `repoCreatedResult` | `repoId: i64`, `targetPath: Option<PathBuf>`, `pathStatus: pathStatus`, `generateTime: instant`, `autoBackupLines: Vec<String>` |
+| `repoCreatedResult` | `repoId: i64`, `targetPath: PathBuf` |
 | `versionBackedUpResult` | `repoId: i64`, `versionId: i64` |
 | `versionRestoredResult` | `versionId: i64`, `targetPath: PathBuf` |
 | `versionRemovedResult` | `versionId: i64` |
@@ -274,8 +270,7 @@ pub enum apiResponse {
 
 | 方法 | 返回 |
 |---|---|
-| `generateRepo(&mut self, targetPath: &Path)` | `apiResult<repoCreatedResult>`（等价于默认启用自动备份、跟随全局间隔） |
-| `generateRepoWithOptions(&mut self, targetPath: &Path, intervalSecs: Option<i64>, autoEnabled: bool)` | `apiResult<repoCreatedResult>` |
+| `generateRepo(&mut self, targetPath: &Path)` | `apiResult<repoCreatedResult>`（只创建仓库，不触发自动备份） |
 | `backUpRepo(&mut self, repoId: i64)` | `apiResult<versionBackedUpResult>` |
 | `restoreVersionTo(&mut self, versionId: i64, targetPath: &Path)` | `apiResult<versionRestoredResult>` |
 | `removeVersion(&mut self, versionId: i64)` | `apiResult<versionRemovedResult>` |
@@ -356,7 +351,7 @@ pub mod apiPresenter {
 }
 ```
 
-- 写用例输出简洁结果行；`repoCreated` 的 `autoBackupLines` 追加在创建结果行之后；
+- 写用例输出简洁结果行；`repoCreated` 只呈现 `repoId` 与 `targetPath`；
 - 查询用例复用 `queryService::queryFormatter`，自动备份命令复用 `autoCli` 的格式化结果，保持与各自模块一致的呈现口径；
 - 版本对比输出总账、chunk 总账、逐文件/逐目录变化与 notes；
 - `versionVerified` / `repoVerified` 直接调用 Core `formatVersionVerify` / `formatRepoVerify`，输出英文 `{}` 结构化检验报告：仓库维度包含 `repoId` / `status` / 版本总数 / 受损版本数 / `repoChunks` / `damagedChunks` 及受损版本与受损文件区块，版本维度包含 `versionId` / `repoId` / `status` / `versionChunks` / `damagedChunks` 及受损文件区块；所有 chunk 计数按 repo/version/file 去重，不显示 chunk hash、受损等级、孤儿块/未保护风险段，健康时对应区块为空 `{}`；`healthy=false` 同样走正常呈现；

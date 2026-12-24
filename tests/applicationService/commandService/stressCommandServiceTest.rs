@@ -53,8 +53,8 @@ fn createRepo(env: &stressEnvironment, prefix: &str) -> (PathBuf, PathBuf, i64) 
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("base.bin"), b"base-content").unwrap();
     let mut layer = env.newLayer();
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    (root, target, repo.getRepoId())
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+    (root, target, repoId)
 }
 
 fn backupWithContent(

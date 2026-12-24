@@ -40,7 +40,6 @@ use super::chunkUsageVO;
 use super::commandParser;
 use super::damagedFileSummary;
 use super::damagedVersionSummary;
-use super::pathStatus;
 use super::repoCreatedResult;
 use super::repoLockManager;
 use super::repoVerifyReport;
@@ -352,8 +351,6 @@ fn cliAndShellParseToSameRequest() {
         cli,
         apiRequest::generateRepo {
             targetPath: PathBuf::from("/tmp/a"),
-            intervalSecs: None,
-            autoEnabled: true,
         }
     );
 
@@ -362,8 +359,6 @@ fn cliAndShellParseToSameRequest() {
         shell,
         apiRequest::generateRepo {
             targetPath: PathBuf::from("/tmp/my data"),
-            intervalSecs: None,
-            autoEnabled: true,
         }
     );
 
@@ -426,12 +421,10 @@ fn cliAndShellParseToSameRequest() {
         apiRequest::verifyVersion { versionId: 9 }
     );
     assert_eq!(
-        commandParser::parseShellLine("repo generate /tmp/a --interval 30 --no-auto").unwrap(),
-        apiRequest::generateRepo {
-            targetPath: PathBuf::from("/tmp/a"),
-            intervalSecs: Some(1800),
-            autoEnabled: false,
-        }
+        commandParser::parseShellLine("repo generate /tmp/a --interval 30 --no-auto")
+            .unwrap_err()
+            .code,
+        apiErrorCode::parseError
     );
     assert_eq!(
         commandParser::parseShellLine("auto status 3").unwrap(),
@@ -477,6 +470,8 @@ fn parserRejectsInvalidCommandsWithParseError() {
     let badGenerate =
         commandParser::parseShellLine("repo generate /tmp/a --interval 19").unwrap_err();
     assert_eq!(badGenerate.code, apiErrorCode::parseError);
+    let badNoAuto = commandParser::parseShellLine("repo generate /tmp/a --no-auto").unwrap_err();
+    assert_eq!(badNoAuto.code, apiErrorCode::parseError);
 
     for bad in [
         "repo verify",
@@ -519,15 +514,10 @@ fn presenterRendersResponsesAndErrors() {
 
     let created = repoCreatedResult {
         repoId: 5,
-        targetPath: Some(PathBuf::from("/tmp/repo")),
-        pathStatus: pathStatus::reachable,
-        generateTime: epoch(),
-        autoBackupLines: vec!["自动备份基线: 成功 (版本 1)".to_string()],
+        targetPath: PathBuf::from("/tmp/repo"),
     };
     let lines = apiPresenter::render(&apiResponse::repoCreated(created));
-    assert!(lines[0].contains("repoId=5"));
-    assert!(lines[0].contains("targetPath=/tmp/repo"));
-    assert_eq!(lines[1], "自动备份基线: 成功 (版本 1)");
+    assert_eq!(lines, vec!["仓库已创建 : repoId=5, targetPath=/tmp/repo".to_string()]);
     let autoLines = apiPresenter::render(&apiResponse::autoCommandResult(vec![
         "自动备份已启用".to_string()
     ]));
@@ -973,34 +963,36 @@ fn autoBackupRuntimeIntegratesGenerateAndAutoCommands() {
 
     let target = root.join("target");
     let response = service
-        .executeCliArgs(&args(&[
-            "repo",
-            "generate",
-            target.to_str().unwrap(),
-            "--interval",
-            "30",
-            "--no-auto",
-        ]))
+        .executeCliArgs(&args(&["repo", "generate", target.to_str().unwrap()]))
         .unwrap();
     let created = match &response {
         apiResponse::repoCreated(created) => created,
         other => panic!("unexpected response: {other:?}"),
     };
     assert_eq!(created.repoId, 1);
-    assert!(created
-        .autoBackupLines
-        .iter()
-        .any(|line| line.contains("自动备份基线: 成功")));
-    assert!(created
-        .autoBackupLines
-        .iter()
-        .any(|line| line.contains("开关=停用")));
+    assert_eq!(created.targetPath, target);
+    assert_eq!(
+        apiPresenter::render(&response),
+        vec![format!(
+            "仓库已创建 : repoId=1, targetPath={}",
+            target.display()
+        )]
+    );
+    let conn = rusqlite::Connection::open(&paths.dbPath).unwrap();
+    let versionCount: i64 = conn
+        .query_row("SELECT COUNT(*) FROM versions", [], |row| row.get(0))
+        .unwrap();
+    let scheduleCount: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ab_schedule", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((versionCount, scheduleCount), (0, 0));
+    drop(conn);
 
     let statusLines = apiPresenter::render(&service.executeShellLine("auto status 1").unwrap());
     assert!(statusLines.iter().any(|line| line.contains("repoId=1")));
     assert!(statusLines
         .iter()
-        .any(|line| line.contains("单独间隔 30 分钟")));
+        .any(|line| line.contains("跟随全局默认 60 分钟")));
     assert!(statusLines.iter().any(|line| line.contains("开关: 停用")));
 
     let enabledLines = apiPresenter::render(&service.executeShellLine("auto enable 1").unwrap());
@@ -1074,7 +1066,6 @@ fn verifyIntegratesWithSqliteRuntimeAndDetectsTamperedChunks() {
             "repo",
             "generate",
             target.to_str().unwrap(),
-            "--no-auto",
         ]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
@@ -1354,7 +1345,6 @@ fn verifyRiskReportsAndMultiRepoIsolationAreReadOnly() {
                 "repo",
                 "generate",
                 target.to_str().unwrap(),
-                "--no-auto",
             ]))
             .unwrap();
         match response {
@@ -1789,7 +1779,6 @@ fn verifyRealSqliteMultiFileDamageAndSharedChunkDedup() {
             "repo",
             "generate",
             target.to_str().unwrap(),
-            "--no-auto",
         ]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
@@ -2048,7 +2037,6 @@ fn verifyEmptyAndNoFileVersionsThroughApi() {
             "repo",
             "generate",
             target.to_str().unwrap(),
-            "--no-auto",
         ]))
         .unwrap();
     assert!(matches!(created, apiResponse::repoCreated(ref c) if c.repoId == 1));
@@ -2267,7 +2255,6 @@ fn verifyMixedDamageKindsUnreadableDedupAndMultiRepoIsolation() {
                 "repo",
                 "generate",
                 target.to_str().unwrap(),
-                "--no-auto",
             ]))
             .unwrap();
         match response {

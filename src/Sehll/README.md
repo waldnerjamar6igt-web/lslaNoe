@@ -157,7 +157,7 @@ Sehll/
 | `exit [code]` | 请求结束当前会话；缺省使用 `lastStatus`；退出码按 `& 0xff` 归一化 |
 | `help` | 显示 Shell 内建说明 + 核心 API 指令帮助 |
 
-API 指令由核心 `commandParser` 解析并委托 `apiOperations::execute`：覆盖 `repo ...`、`version ...`、`auto ...`；其中 `repo generate` 支持 `--interval <minutes>` 与 `--no-auto`，`auto` 支持状态查询、启停、单仓库/全局间隔设置与 `auto help`；只读校验命令 `repo verify <repoId>` 与 `version verify <versionId>` 也在其中，`help` 会拼接 `commandParser::usageLines()` 展示这两条用法。
+API 指令由核心 `commandParser` 解析并委托 `apiOperations::execute`：覆盖 `repo ...`、`version ...`、`auto ...`；其中 `repo generate <targetPath>` 只创建仓库，`auto` 支持状态查询、启停、单仓库/全局间隔设置与 `auto help`；只读校验命令 `repo verify <repoId>` 与 `version verify <versionId>` 也在其中，`help` 会拼接 `commandParser::usageLines()` 展示这两条用法。
 
 ### 4.3 明确不支持
 
@@ -362,7 +362,7 @@ cargo fmt -- --check
 - 词法/语法、引号/转义、重定向解析与不支持语法拒绝；
 - API 委托、API 错误映射与解析错误不触发副作用；
 - API-backed `repo verify` / `version verify` 的路由、策略、呈现与退出码（`parseError` → `2`，`healthy=false` 报告仍退出 `0`，策略拒绝 `126`）；
-- 自动备份 `auto ...` 命令与 `repo generate --interval/--no-auto` 经 API 派发；
+- 自动备份 `auto ...` 命令经 API 派发，`repo generate <targetPath>` 仅创建仓库；
 - 变量/赋值/无引号字段拆分、`$?`、`$$`、临时环境与持久化赋值；
 - `;`、`&&`、`||`、`!`、管道与同进程 `read` 状态共享；
 - 重定向策略拒绝、文件写入/追加、输入重定向、`2>`、`2>&1`、顺序敏感复制、仅重定向命令、错误路径；

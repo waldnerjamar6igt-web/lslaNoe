@@ -189,8 +189,7 @@ mod tests {
         let (root, paths, store, mut gateway, lockPath) = testFixture();
         let target = root.join("target");
         fs::create_dir_all(&target).unwrap();
-        let repo = generateRepo(&mut gateway.command, &target).unwrap();
-        let repoId = repo.getRepoId();
+        let repoId = generateRepo(&mut gateway.command, &target).unwrap();
 
         let report = queryAutoBackupStatus(&store, &gateway, &lockPath, 1, 20).unwrap();
         assert_eq!(report.total, 1);

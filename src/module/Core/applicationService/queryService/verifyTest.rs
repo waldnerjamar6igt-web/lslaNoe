@@ -68,13 +68,13 @@ impl verifyFixture {
             repoLockManager::new(),
             paths.tempChunkRoot.clone(),
         );
-        let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+        let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
         Self {
             root,
             paths,
             runtime,
             target,
-            repoId: repo.getRepoId(),
+            repoId,
         }
     }
 
@@ -102,9 +102,7 @@ impl verifyFixture {
             repoLockManager::new(),
             self.paths.tempChunkRoot.clone(),
         );
-        commandService::generateRepo(&mut layer, target)
-            .unwrap()
-            .getRepoId()
+        commandService::generateRepo(&mut layer, target).unwrap()
     }
 
     fn backUpAt(&self, repoId: i64, target: &Path) -> i64 {

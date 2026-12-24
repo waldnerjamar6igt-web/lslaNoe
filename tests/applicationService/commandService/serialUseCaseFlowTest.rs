@@ -328,29 +328,34 @@ fn 串行跑完五个用例() {
 
     /* ---- 用例一：generateRepo ---- */
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    assert!(repo.getRepoId() > 0);
-    assert_eq!(repo.getTargetPath(), Some(target.as_path()));
-    assert_eq!(repo.getRepoType(), Some(repoType::directory));
-    assert!(testSupport::hasRepo(&mapper, repo.getRepoId()));
+    assert!(repo > 0);
+    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo)
+        .unwrap();
+    assert_eq!(detail.summary.targetPath.as_deref(), Some(target.as_path()));
+    assert_eq!(
+        detail.summary.repoType.as_deref(),
+        Some(repoType::directory.name())
+    );
+    assert!(testSupport::hasRepo(&mapper, repo));
 
     /* ---- 用例二：backUpRepo（第一版） ---- */
-    let v1 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repo).unwrap();
     assert!(testSupport::hasVersion(&mapper, v1));
     assert_eq!(testSupport::versionFiles(&mapper, v1).len(), 2);
-    assert_eq!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().len(), 2);
+    assert_eq!(chunks.bytesOfRepo(repo).unwrap().len(), 2);
     assert!(!testSupport::table1OfVersion(&mapper, v1).is_empty());
     assert!(!testSupport::table2Keys(&mapper).is_empty());
 
     /* ---- 用例二（第二版） ---- */
     fs::write(target.join("a.txt"), "hello again").unwrap();
-    let v2 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repo).unwrap();
     assert!(testSupport::hasVersion(&mapper, v2));
     let shared: HashSet<String> = testSupport::table1OfVersion(&mapper, v1)
         .intersection(&testSupport::table1OfVersion(&mapper, v2))
         .cloned()
         .collect();
     assert_eq!(shared.len(), 1);
-    assert_eq!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().len(), 3);
+    assert_eq!(chunks.bytesOfRepo(repo).unwrap().len(), 3);
 
     /* ---- 用例三：restoreVersionTo（还原第一版） ---- */
     let out = testSupport::tempDir("flow-restore");
@@ -371,14 +376,14 @@ fn 串行跑完五个用例() {
     commandService::removeVersion(&mut layer, v1).unwrap();
 
     assert!(!testSupport::hasVersion(&mapper, v1));
-    assert!(!testSupport::repoVersionIds(&mapper, repo.getRepoId())
+    assert!(!testSupport::repoVersionIds(&mapper, repo)
         .unwrap()
         .contains(&v1));
     assert!(testSupport::hasVersion(&mapper, v2));
     assert!(testSupport::table1OfVersion(&mapper, v1).is_empty());
     assert_eq!(testSupport::table1OfVersion(&mapper, v2), v2Hashes);
     let chunksAfter: HashSet<String> = chunks
-        .bytesOfRepo(repo.getRepoId())
+        .bytesOfRepo(repo)
         .unwrap()
         .keys()
         .cloned()
@@ -388,10 +393,10 @@ fn 串行跑完五个用例() {
     assert_eq!(table2After, v2Hashes);
 
     /* ---- 用例五：removeRepo（删整个仓库） ---- */
-    commandService::removeRepo(&mut layer, repo.getRepoId()).unwrap();
-    assert!(!testSupport::hasRepo(&mapper, repo.getRepoId()));
+    commandService::removeRepo(&mut layer, repo).unwrap();
+    assert!(!testSupport::hasRepo(&mapper, repo));
     assert_eq!(testSupport::countVersions(&mapper), 0);
-    assert!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().is_empty());
+    assert!(chunks.bytesOfRepo(repo).unwrap().is_empty());
     assert!(testSupport::table2Keys(&mapper).is_empty());
     assert!(testSupport::table1Keys(&mapper).is_empty());
     assert_eq!(testSupport::countRepos(&mapper), 0);
@@ -412,9 +417,11 @@ fn 单文件repo的串行流程() {
 
     let (chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &file).unwrap();
-    assert_eq!(repo.getRepoType(), Some(repoType::file));
+    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo)
+        .unwrap();
+    assert_eq!(detail.summary.repoType.as_deref(), Some(repoType::file.name()));
 
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
     let loaded = mapper.getVersionForRestore(v).unwrap();
     assert!(loaded.getFolderStructure().unwrap().is_none());
     let files = loaded.getFiles().unwrap();
@@ -444,7 +451,7 @@ fn 只读目录下的文件仍能还原() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
 
     let out = testSupport::tempDir("flow-ro-out");
     commandService::restoreVersionTo(&mut layer, v, &out).unwrap();
@@ -482,7 +489,7 @@ fn 还原恢复权限与修改时间() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
 
     let out = testSupport::tempDir("flow-meta-out");
     commandService::restoreVersionTo(&mut layer, v, &out).unwrap();
@@ -510,7 +517,7 @@ fn 目标消失后备份必须失败() {
     fs::remove_dir_all(&target).unwrap();
 
     assert!(matches!(
-        commandService::backUpRepo(&mut layer, repo.getRepoId()),
+        commandService::backUpRepo(&mut layer, repo),
         Err(error::io(_))
     ));
     assert_eq!(testSupport::countVersions(&mapper), 0);
@@ -525,16 +532,16 @@ fn init之后的状态维护可用() {
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
     assert_eq!(
-        commandService::maintainRepoPathStatus(&mut layer, repo.getRepoId()).unwrap(),
+        commandService::maintainRepoPathStatus(&mut layer, repo).unwrap(),
         pathStatusChange::unchanged
     );
     fs::remove_dir_all(&target).unwrap();
     assert_eq!(
-        commandService::maintainRepoPathStatus(&mut layer, repo.getRepoId()).unwrap(),
+        commandService::maintainRepoPathStatus(&mut layer, repo).unwrap(),
         pathStatusChange::becameUnreachable
     );
     assert_eq!(
-        testSupport::pathStatusOf(&mapper, repo.getRepoId()),
+        testSupport::pathStatusOf(&mapper, repo),
         Some(pathStatus::unreachable)
     );
 }
@@ -550,7 +557,7 @@ fn 大文件跨多块还原后逐字节一致() {
 
     let (chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
 
     let loaded = mapper.getVersionForRestore(v).unwrap();
     let chunks = loaded.getFiles().unwrap()[0].getChunkHashList().len();
@@ -574,9 +581,9 @@ fn 相同内容的两文件共用一块chunk() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
 
-    assert_eq!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().len(), 1);
+    assert_eq!(chunks.bytesOfRepo(repo).unwrap().len(), 1);
     assert_eq!(testSupport::table1OfVersion(&mapper, v).len(), 1);
     assert_eq!(testSupport::versionFiles(&mapper, v).len(), 2);
     fs::remove_dir_all(&target).unwrap();
@@ -592,12 +599,12 @@ fn 删版本留下的孤儿chunk在同事务被清理收回() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
-    assert_eq!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().len(), 1);
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
+    assert_eq!(chunks.bytesOfRepo(repo).unwrap().len(), 1);
 
     commandService::removeVersion(&mut layer, v).unwrap();
     assert!(!testSupport::hasVersion(&mapper, v));
-    assert!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().is_empty());
+    assert!(chunks.bytesOfRepo(repo).unwrap().is_empty());
     assert!(testSupport::table2Keys(&mapper).is_empty());
     fs::remove_dir_all(&target).unwrap();
 }
@@ -615,13 +622,13 @@ fn 删掉一个仓库不影响另一个仓库() {
     let (chunks, mapper, mut layer) = harness();
     let repoA = commandService::generateRepo(&mut layer, &a).unwrap();
     let repoB = commandService::generateRepo(&mut layer, &b).unwrap();
-    let va = commandService::backUpRepo(&mut layer, repoA.getRepoId()).unwrap();
-    let vb = commandService::backUpRepo(&mut layer, repoB.getRepoId()).unwrap();
+    let va = commandService::backUpRepo(&mut layer, repoA).unwrap();
+    let vb = commandService::backUpRepo(&mut layer, repoB).unwrap();
 
-    commandService::removeRepo(&mut layer, repoA.getRepoId()).unwrap();
+    commandService::removeRepo(&mut layer, repoA).unwrap();
 
-    assert!(!testSupport::hasRepo(&mapper, repoA.getRepoId()));
-    assert!(testSupport::hasRepo(&mapper, repoB.getRepoId()));
+    assert!(!testSupport::hasRepo(&mapper, repoA));
+    assert!(testSupport::hasRepo(&mapper, repoB));
     assert!(testSupport::hasVersion(&mapper, vb));
     assert!(!testSupport::hasVersion(&mapper, va));
 
@@ -643,8 +650,8 @@ fn 删掉一个版本后另一个版本仍可还原() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v1 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
-    let v2 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repo).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repo).unwrap();
 
     commandService::removeVersion(&mut layer, v1).unwrap();
 
@@ -654,7 +661,7 @@ fn 删掉一个版本后另一个版本仍可还原() {
         fs::read_to_string(out.join("keep.txt")).unwrap(),
         "shared content"
     );
-    assert_eq!(chunks.bytesOfRepo(repo.getRepoId()).unwrap().len(), 1);
+    assert_eq!(chunks.bytesOfRepo(repo).unwrap().len(), 1);
     fs::remove_dir_all(&target).unwrap();
     fs::remove_dir_all(&out).unwrap();
 }
@@ -669,7 +676,7 @@ fn 载入的repo带着目标与版本列表() {
 
     let (chunks, mapper, mut layer) = harness();
     let created = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v1 = commandService::backUpRepo(&mut layer, created.getRepoId()).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, created).unwrap();
 
     let loaded = mapper.listRepos().unwrap();
     assert_eq!(loaded.len(), 1);
@@ -692,8 +699,8 @@ fn 删掉仓库后再载入必须失败() {
 
     let (chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
-    commandService::removeRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v = commandService::backUpRepo(&mut layer, repo).unwrap();
+    commandService::removeRepo(&mut layer, repo).unwrap();
 
     assert!(matches!(
         mapper.getVersionForRestore(v),
@@ -714,7 +721,7 @@ fn 首次备份的身份等于文件自身身份() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repo).unwrap();
 
     let files = testSupport::versionFiles(&mapper, versionId);
     let a = &files[0];
@@ -742,7 +749,7 @@ fn 内容演进的文件沿用上一版的内部身份() {
 
     let (chunks, mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let first = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let first = commandService::backUpRepo(&mut layer, repo).unwrap();
     let firstFile = testSupport::versionFiles(&mapper, first).remove(0);
 
     let modified = format!(
@@ -752,7 +759,7 @@ fn 内容演进的文件沿用上一版的内部身份() {
     );
     fs::write(&file, modified).unwrap();
 
-    let second = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let second = commandService::backUpRepo(&mut layer, repo).unwrap();
     let secondFile = testSupport::versionFiles(&mapper, second).remove(0);
 
     assert_ne!(firstFile.fileId, secondFile.fileId);
@@ -773,11 +780,11 @@ fn 生成版本装载repo已有chunk哈希并跳过重复落盘() {
 
     let (_chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v1 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repo).unwrap();
     let repoChunkHashes = testSupport::table1OfVersion(&mapper, v1);
     assert!(!repoChunkHashes.is_empty());
 
-    let mut v2 = mapper.generateVersion(repo.getRepoId()).unwrap();
+    let mut v2 = mapper.generateVersion(repo).unwrap();
     assert_eq!(v2.getChunkHashsOfRepo(), &repoChunkHashes);
     assert!(!v2.getIdentityVerification().is_empty());
 
@@ -801,7 +808,7 @@ fn 删除repo的chunk文件只归chunkManager负责() {
 
     let (chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let repoId = repo.getRepoId();
+    let repoId = repo;
     commandService::backUpRepo(&mut layer, repoId).unwrap();
     assert!(!chunks.bytesOfRepo(repoId).unwrap().is_empty());
 

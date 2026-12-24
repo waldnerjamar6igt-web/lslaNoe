@@ -12,28 +12,16 @@ use crate::module::Core::applicationService::queryService::{
     formatRepoDetail, formatRepoStats, formatRepoVerify, formatRepos, formatVersionDetail,
     formatVersionVerify, formatVersions,
 };
-use crate::module::Core::Infru::system::time::formatLocal;
 
 /* 把成功响应排成文本行。 */
 pub fn render(response: &apiResponse) -> Vec<String> {
     match response {
         apiResponse::help(lines) => lines.clone(),
-        apiResponse::repoCreated(created) => {
-            let targetPath = created
-                .targetPath
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "(未初始化)".to_string());
-            let mut lines = vec![format!(
-                "仓库已创建 : repoId={}, targetPath={}, pathStatus={}, generateTime={}",
-                created.repoId,
-                targetPath,
-                created.pathStatus.name(),
-                formatLocal(created.generateTime)
-            )];
-            lines.extend(created.autoBackupLines.iter().cloned());
-            lines
-        }
+        apiResponse::repoCreated(created) => vec![format!(
+            "仓库已创建 : repoId={}, targetPath={}",
+            created.repoId,
+            created.targetPath.display()
+        )],
         apiResponse::versionBackedUp(backedUp) => vec![format!(
             "备份完成 : repoId={}, versionId={}",
             backedUp.repoId, backedUp.versionId

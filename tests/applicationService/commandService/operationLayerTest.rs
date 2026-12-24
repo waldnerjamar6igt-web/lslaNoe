@@ -211,11 +211,16 @@ fn 创建repo的流程在事务内按序完成() {
         testSupport::tempDir("operation-chunks"),
     );
 
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
 
-    assert_eq!(repo.getTargetPath(), Some(target.as_path()));
-    assert_eq!(repo.getRepoType(), Some(repoType::directory));
-    assert!(repo.getRepoId() > 0);
+    assert!(repoId > 0);
+    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repoId)
+        .unwrap();
+    assert_eq!(detail.summary.targetPath.as_deref(), Some(target.as_path()));
+    assert_eq!(
+        detail.summary.repoType.as_deref(),
+        Some(repoType::directory.name())
+    );
     fs::remove_dir_all(&target).unwrap();
 }
 
@@ -235,8 +240,8 @@ fn 备份repo的流程在事务内按序完成() {
         testSupport::tempDir("operation-chunks"),
     );
 
-    let repo = commandService::generateRepo(&mut layer, &root).unwrap();
-    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &root).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repoId).unwrap();
 
     assert!(testSupport::hasVersion(&mapper, versionId));
     fs::remove_dir_all(&root).unwrap();
@@ -492,8 +497,7 @@ fn 备份失败时表1表2与chunk一并回滚复原() {
         repoLockManager::new(),
         testSupport::tempDir("operation-chunks"),
     );
-    let repo = commandService::generateRepo(&mut layer, &root).unwrap();
-    let repoId = repo.getRepoId();
+    let repoId = commandService::generateRepo(&mut layer, &root).unwrap();
 
     let outcome = commandService::backUpRepo(&mut layer, repoId);
     assert!(matches!(outcome, Err(error::illegalState(_))));

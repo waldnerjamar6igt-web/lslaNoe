@@ -38,7 +38,6 @@ use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
 use crate::module::Core::domain::mapper::queryMapper;
 use crate::module::Core::domain::repository::repo::pathStatusChange;
-use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::Infru::system::logging;
 
 /* 组件释意 :
@@ -108,7 +107,7 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandP
 pub fn generateRepo<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager>(
     ports: &mut commandPorts<m, q, c, l>,
     targetPath: &Path,
-) -> result<repo> {
+) -> result<i64> {
     let target = targetPath.to_path_buf();
     logging::withUseCase(
         "generateRepo",
@@ -124,7 +123,7 @@ pub fn generateRepo<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMa
 fn generateRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager>(
     ports: &mut commandPorts<m, q, c, l>,
     targetPath: &Path,
-) -> result<repo> {
+) -> result<i64> {
     let mut repo = logging::withFlow("mapper.generateRepo", "", || ports.mapper.generateRepo())?;
     logging::withFlow(
         "repo.init",
@@ -140,7 +139,7 @@ fn generateRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMa
         &format!("repoId={}", repo.getRepoId()),
         || ports.mapper.save(&repo),
     )?;
-    Ok(repo)
+    Ok(repo.getRepoId())
 }
 
 /* 职责实现 :

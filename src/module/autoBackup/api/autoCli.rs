@@ -6,8 +6,8 @@ use crate::error::{error, result};
 use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
 use crate::module::autoBackup::applicationService::{scheduleService, statusQuery};
 use crate::module::autoBackup::constants::{MAX_INTERVAL_SECS, MIN_INTERVAL_SECS};
-use crate::module::autoBackup::domain::model::{AutoBackupStatusReport, OutcomeKind, RunSummary};
-use crate::module::autoBackup::domain::rule::{resolveEffectiveInterval, validateIntervalSecs};
+use crate::module::autoBackup::domain::model::{AutoBackupStatusReport, OutcomeKind};
+use crate::module::autoBackup::domain::rule::validateIntervalSecs;
 use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::Infru::system::time;
@@ -186,58 +186,6 @@ pub fn parseAutoCommand(args: &[String]) -> result<AutoCommand> {
     }
 }
 
-pub fn parseGenerateOptions(args: &[String]) -> result<(Vec<String>, Option<i64>, bool)> {
-    if args.len() < 3 || args[0] != "repo" || args[1] != "generate" {
-        return Err(error::illegalArgumentOf(
-            "用法: repo generate <targetPath> [--interval <minutes>] [--no-auto]",
-        ));
-    }
-    let mut targetPath: Option<String> = None;
-    let mut intervalSecsOpt: Option<i64> = None;
-    let mut noAuto = false;
-    let mut index = 2;
-    while index < args.len() {
-        let token = args[index].as_str();
-        match token {
-            "--interval" => {
-                if intervalSecsOpt.is_some() {
-                    return Err(error::illegalArgumentOf("重复的 --interval 选项"));
-                }
-                index += 1;
-                let value = args
-                    .get(index)
-                    .ok_or_else(|| error::illegalArgumentOf("--interval 缺少分钟数"))?;
-                let minutes = parseIntervalMinutes(value)?;
-                intervalSecsOpt = Some(minutes * 60);
-            }
-            "--no-auto" => {
-                if noAuto {
-                    return Err(error::illegalArgumentOf("重复的 --no-auto 选项"));
-                }
-                noAuto = true;
-            }
-            _ if token.starts_with('-') => {
-                return Err(error::illegalArgumentOf(format!("未知选项: {token}")));
-            }
-            _ => {
-                if targetPath.is_some() {
-                    return Err(error::illegalArgumentOf("多余的位置参数"));
-                }
-                targetPath = Some(token.to_string());
-            }
-        }
-        index += 1;
-    }
-    let Some(targetPath) = targetPath else {
-        return Err(error::illegalArgumentOf("缺少 targetPath 参数"));
-    };
-    Ok((
-        vec!["repo".to_string(), "generate".to_string(), targetPath],
-        intervalSecsOpt,
-        !noAuto,
-    ))
-}
-
 fn formatMs(ms: Option<i64>, noneText: &str) -> String {
     match ms.and_then(DateTime::<Utc>::from_timestamp_millis) {
         Some(instant) => time::formatLocal(instant),
@@ -293,9 +241,6 @@ pub fn helpLines() -> Vec<String> {
         "  auto set-global-interval <minutes>                设置全局默认间隔（20..43200 分钟）"
             .to_string(),
         "  auto help                                         显示本帮助".to_string(),
-        "  repo generate <targetPath> [--interval <minutes>] [--no-auto]".to_string(),
-        "      --interval <minutes>  指定该仓库初始自动备份间隔（20..43200 分钟）".to_string(),
-        "      --no-auto             创建时不开启自动备份（仍执行首次基线备份）".to_string(),
     ]
 }
 
@@ -360,56 +305,6 @@ pub fn formatStatusReport(report: &AutoBackupStatusReport) -> Vec<String> {
         ));
     }
     lines
-}
-
-pub fn formatRunSummary(
-    summary: &RunSummary,
-    store: &AutoBackupStore,
-    repoId: i64,
-) -> result<Vec<String>> {
-    let baseline = match summary.outcome {
-        OutcomeKind::Success => format!(
-            "自动备份基线: 成功 (版本 {})",
-            summary
-                .versionId
-                .map(|versionId| versionId.to_string())
-                .unwrap_or_else(|| "未知".to_string())
-        ),
-        outcome => {
-            let mut line = format!("警告: 自动备份基线: {}", outcomeText(outcome));
-            if let Some(message) = summary.message.as_deref().filter(|m| !m.is_empty()) {
-                line.push_str(&format!("，{message}"));
-            }
-            line
-        }
-    };
-    let schedule = store.getSchedule(repoId)?;
-    let globalIntervalSecs = store.getGlobalIntervalSecs()?;
-    let effective = resolveEffectiveInterval(
-        schedule
-            .as_ref()
-            .and_then(|record| record.intervalOverrideSecs),
-        globalIntervalSecs,
-    );
-    let config = format!(
-        "自动备份配置: repoId={repoId}, 开关={}, 生效间隔={}, 下次触发={}, 延迟补备份={}",
-        switchText(
-            schedule.as_ref().is_some_and(|record| record.enabled),
-            schedule
-                .as_ref()
-                .is_some_and(|record| record.pausedBySystem)
-        ),
-        intervalText(effective.secs, effective.isOverride),
-        formatMs(
-            schedule.as_ref().and_then(|record| record.nextRunAtMs),
-            "未排期"
-        ),
-        formatMs(
-            schedule.as_ref().and_then(|record| record.delayRunAtMs),
-            "无"
-        )
-    );
-    Ok(vec![baseline, config])
 }
 
 pub fn runAutoCommand(
@@ -569,68 +464,6 @@ mod tests {
         ] {
             assert!(
                 parseAutoCommand(&argv(&tokens)).is_err(),
-                "{tokens:?} 应被拒绝"
-            );
-        }
-    }
-
-    #[test]
-    fn parseGenerateOptionsStripsOptionsInAnyOrder() {
-        assert_eq!(
-            parseGenerateOptions(&argv(&[
-                "repo",
-                "generate",
-                "/tmp/target",
-                "--interval",
-                "30",
-                "--no-auto"
-            ]))
-            .unwrap(),
-            (
-                argv(&["repo", "generate", "/tmp/target"]),
-                Some(1800),
-                false
-            )
-        );
-        assert_eq!(
-            parseGenerateOptions(&argv(&[
-                "repo",
-                "generate",
-                "--no-auto",
-                "--interval",
-                "20",
-                "/tmp/target"
-            ]))
-            .unwrap(),
-            (
-                argv(&["repo", "generate", "/tmp/target"]),
-                Some(1200),
-                false
-            )
-        );
-        assert_eq!(
-            parseGenerateOptions(&argv(&["repo", "generate", "/tmp/target"])).unwrap(),
-            (argv(&["repo", "generate", "/tmp/target"]), None, true)
-        );
-        for tokens in [
-            vec!["repo", "generate", "/tmp/target", "--interval", "19"],
-            vec![
-                "repo",
-                "generate",
-                "/tmp/target",
-                "--interval",
-                "30",
-                "--interval",
-                "40",
-            ],
-            vec!["repo", "generate", "/tmp/target", "--no-auto", "--no-auto"],
-            vec!["repo", "generate", "/tmp/target", "--interval"],
-            vec!["repo", "generate", "/tmp/target", "--other"],
-            vec!["repo", "generate", "/tmp/target", "/tmp/other"],
-            vec!["repo", "generate", "--no-auto"],
-        ] {
-            assert!(
-                parseGenerateOptions(&argv(&tokens)).is_err(),
                 "{tokens:?} 应被拒绝"
             );
         }

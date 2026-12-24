@@ -116,8 +116,8 @@ fn 应用路径装配把数据库与临时chunk隔离到XDG目录() {
             repoLockManager::new(),
             paths.tempChunkRoot.clone(),
         );
-        let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-        versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+        let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+        versionId = commandService::backUpRepo(&mut layer, repoId).unwrap();
     }
 
     assert!(paths.dbPath.is_file());

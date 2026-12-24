@@ -25,7 +25,7 @@ fn installStopSignalHandlers() -> bool {
 
 /* 职责实现 :
 应用启动入口：初始化日志，按 XDG / FHS 解析路径并装配 Core 与自动备份运行时，
-所有业务指令（含 auto 与 repo generate 选项）统一交给 API 层执行并呈现结果。
+所有业务指令（含 auto 与 repo generate）统一交给 API 层执行并呈现结果。
 `daemon` / `--daemon` 为 systemd 守护进程模式，由 start 脚本调用并保持进程存活至收到终止信号。
 返回进程退出码：0 表示成功，非 0 表示初始化失败或业务失败。 */
 pub fn run(args: &[String]) -> i32 {

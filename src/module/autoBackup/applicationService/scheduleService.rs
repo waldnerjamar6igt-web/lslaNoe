@@ -2,10 +2,7 @@ use std::collections::HashSet;
 
 use crate::error::{error, result};
 use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
-use crate::module::autoBackup::applicationService::executor;
-use crate::module::autoBackup::domain::model::{
-    OutcomeKind, RunSummary, ScheduleRecord, TriggerKind,
-};
+use crate::module::autoBackup::domain::model::ScheduleRecord;
 use crate::module::autoBackup::domain::rule::{resolveEffectiveInterval, validateIntervalSecs};
 use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::domain::repository::repo::{backupPathUnreachableException, pathStatus};
@@ -294,45 +291,4 @@ pub fn runPathStatusMaintenance(
         }
     }
     Ok(())
-}
-
-pub fn onRepoCreated(
-    store: &AutoBackupStore,
-    gateway: &mut CoreGateway,
-    repoId: i64,
-    intervalOverrideSecsOpt: Option<i64>,
-    autoEnabledOpt: Option<bool>,
-    nowMs: i64,
-) -> result<RunSummary> {
-    if let Some(secs) = intervalOverrideSecsOpt {
-        validateIntervalSecs(secs)?;
-    }
-    ensureRepoExists(gateway, repoId)?;
-    withImmediateTx(store, |store| {
-        let mut record = store
-            .getSchedule(repoId)?
-            .unwrap_or_else(|| defaultSchedule(repoId));
-        record.intervalOverrideSecs = intervalOverrideSecsOpt;
-        record.enabled = autoEnabledOpt.unwrap_or(true);
-        record.pausedBySystem = false;
-        record.resumeSnapshotEnabled = None;
-        record.nextRunAtMs = None;
-        record.delayRunAtMs = None;
-        record.delayScheduledAtMs = None;
-        record.runningSinceMs = None;
-        record.lastAttemptAtMs = None;
-        record.lastSuccessAtMs = None;
-        record.lastOutcome = None;
-        record.lastMessage = None;
-        store.upsertSchedule(&record)?;
-        Ok(())
-    })?;
-
-    let mut summary =
-        executor::runCaptureAttempt(store, gateway, repoId, TriggerKind::Initial, nowMs, None)?;
-    if summary.outcome == OutcomeKind::SkippedUnreachable {
-        summary.message =
-            Some("Repo 已创建，但目标路径不可达，未生成基线版本，自动备份已暂停".to_string());
-    }
-    Ok(summary)
 }

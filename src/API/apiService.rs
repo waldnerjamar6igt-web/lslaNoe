@@ -2,8 +2,8 @@
 //
 // 写操作委托给 commandService 用例函数（门锁、事务与业务规则全部保留在核心）；
 // 读操作与只读校验用例委托给 queryService（只读、无写权限）；
-// 自动备份命令委托给 module::autoBackup 的 autoCli / scheduleService / statusQuery；
-// repo generate 默认在创建仓库后触发首次自动备份基线并注册计划；本层不重新实现任何业务判定。
+// 自动备份命令委托给 module::autoBackup 的 autoCli / statusQuery；
+// repo generate 只创建仓库，不触发自动备份；本层不重新实现任何业务判定。
 //
 // 装配说明：
 //   一，mapper 与 queryMapper 必须指向同一份底层存储视图；
@@ -13,13 +13,11 @@
 //       如需替换锁实现，使用 new 传入自定义 lockManager。
 //   三，fromServices 接受已经装好的 commandPorts 与 queryMapper，适用于自定义装配场景；
 //   四，withAutoBackupRuntime 注入自动备份运行时（默认由 openDefaultApi 装配）；
-//       未注入时自动备份命令返回 illegalState，generateRepo 不附加自动备份摘要。
+//       未注入时自动备份命令返回 illegalState。
 
 use std::path::{Path, PathBuf};
 
 use crate::module::autoBackup::api::autoCli::{self, AutoCommand};
-use crate::module::autoBackup::applicationService::scheduleService;
-use crate::module::autoBackup::domain::rule;
 use crate::module::autoBackup::AutoBackupRuntime;
 use crate::module::Core::applicationService::commandService::{self, commandPorts};
 use crate::module::Core::applicationService::lock::lockManager;
@@ -33,7 +31,6 @@ use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::mapper::commandMapper;
 use crate::module::Core::domain::mapper::queryMapper;
 use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
-use crate::module::Core::Infru::system::time;
 
 use super::apiError;
 use super::apiErrorCode;
@@ -122,45 +119,11 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
     /* ------------------------------------------------------------------ */
 
     pub fn generateRepo(&mut self, targetPath: &Path) -> apiResult<repoCreatedResult> {
-        self.generateRepoWithOptions(targetPath, None, true)
-    }
-
-    pub fn generateRepoWithOptions(
-        &mut self,
-        targetPath: &Path,
-        intervalSecs: Option<i64>,
-        autoEnabled: bool,
-    ) -> apiResult<repoCreatedResult> {
-        if let Some(intervalSecs) = intervalSecs {
-            rule::validateIntervalSecs(intervalSecs).map_err(apiError::from)?;
-        }
-        let repo =
+        let repoId =
             commandService::generateRepo(&mut self.command, targetPath).map_err(apiError::from)?;
-        let repoId = repo.getRepoId();
-        let targetPathValue = repo.getTargetPath().map(|path| path.to_path_buf());
-        let pathStatus = repo.getPathStatus();
-        let generateTime = repo.getGenerateTime();
-        let mut autoBackupLines = Vec::new();
-        if let Some(runtime) = self.autoBackupRuntime.as_mut() {
-            let nowMs = time::now().timestamp_millis();
-            let summary = scheduleService::onRepoCreated(
-                &runtime.store,
-                &mut runtime.gateway,
-                repoId,
-                intervalSecs,
-                Some(autoEnabled),
-                nowMs,
-            )
-            .map_err(apiError::from)?;
-            autoBackupLines = autoCli::formatRunSummary(&summary, &runtime.store, repoId)
-                .map_err(apiError::from)?;
-        }
         Ok(repoCreatedResult {
             repoId,
-            targetPath: targetPathValue,
-            pathStatus,
-            generateTime,
-            autoBackupLines,
+            targetPath: targetPath.to_path_buf(),
         })
     }
 
@@ -274,15 +237,9 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> apiServi
     pub fn execute(&mut self, request: apiRequest) -> apiResult<apiResponse> {
         match request {
             apiRequest::help => Ok(apiResponse::help(commandParser::usageLines())),
-            apiRequest::generateRepo {
-                targetPath,
-                intervalSecs,
-                autoEnabled,
-            } => Ok(apiResponse::repoCreated(self.generateRepoWithOptions(
-                &targetPath,
-                intervalSecs,
-                autoEnabled,
-            )?)),
+            apiRequest::generateRepo { targetPath } => Ok(apiResponse::repoCreated(
+                self.generateRepo(&targetPath)?,
+            )),
             apiRequest::backUpRepo { repoId } => {
                 Ok(apiResponse::versionBackedUp(self.backUpRepo(repoId)?))
             }

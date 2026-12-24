@@ -14,19 +14,14 @@ use crate::module::Core::applicationService::queryService::repoVerifyReport;
 use crate::module::Core::applicationService::queryService::versionDetail;
 use crate::module::Core::applicationService::queryService::versionSummary;
 use crate::module::Core::applicationService::queryService::versionVerifyReport;
-use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::domain::repository::repo::pathStatusChange;
 use crate::module::Core::domain::versionDiffEngine::others::versionDiff;
-use crate::module::Core::Infru::system::time::instant;
 
 /* 创建仓库的响应快照。 */
 #[derive(Debug, Clone)]
 pub struct repoCreatedResult {
     pub repoId: i64,
-    pub targetPath: Option<PathBuf>,
-    pub pathStatus: pathStatus,
-    pub generateTime: instant,
-    pub autoBackupLines: Vec<String>,
+    pub targetPath: PathBuf,
 }
 
 /* 备份仓库的响应。 */

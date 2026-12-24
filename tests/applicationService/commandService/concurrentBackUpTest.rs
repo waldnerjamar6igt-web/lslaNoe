@@ -110,8 +110,8 @@ fn 多文件并发备份不丢引用也不丢块() {
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repoId).unwrap();
 
     let files = testSupport::versionFiles(&mapper, versionId);
     let mut perFileUnion: HashSet<String> = HashSet::new();
@@ -126,7 +126,7 @@ fn 多文件并发备份不丢引用也不丢块() {
         perFileUnion
     );
     assert_eq!(
-        chunks.listHashesFor(repo.getRepoId()).unwrap(),
+        chunks.listHashesFor(repoId).unwrap(),
         perFileUnion
     );
     fs::remove_dir_all(&dir).unwrap();
@@ -154,8 +154,8 @@ fn 相同内容被多线程重复切出时只登记一次() {
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let versionId = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+    let versionId = commandService::backUpRepo(&mut layer, repoId).unwrap();
 
     let files = testSupport::versionFiles(&mapper, versionId);
     assert_eq!(files.len(), 8);
@@ -167,7 +167,7 @@ fn 相同内容被多线程重复切出时只登记一次() {
     let expected: HashSet<String> = firstList.iter().cloned().collect();
     assert_eq!(testSupport::table1OfVersion(&mapper, versionId), expected);
     assert!(chunks
-        .listHashesFor(repo.getRepoId())
+        .listHashesFor(repoId)
         .unwrap()
         .contains(&firstChunk));
     fs::remove_dir_all(&dir).unwrap();
@@ -195,12 +195,12 @@ fn 两轮备份的台账互不污染() {
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    let v1 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+    let v1 = commandService::backUpRepo(&mut layer, repoId).unwrap();
     let v1Hashes = testSupport::table1OfVersion(&mapper, v1);
 
     fs::remove_file(&two).unwrap();
-    let v2 = commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let v2 = commandService::backUpRepo(&mut layer, repoId).unwrap();
     let v2Hashes = testSupport::table1OfVersion(&mapper, v2);
 
     assert_ne!(v1Hashes, v2Hashes);
@@ -234,8 +234,8 @@ fn 备份将insertChunk交给并行线程执行() {
         repoLockManager::new(),
         testSupport::tempDir("concurrent-chunks"),
     );
-    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
-    commandService::backUpRepo(&mut layer, repo.getRepoId()).unwrap();
+    let repoId = commandService::generateRepo(&mut layer, &target).unwrap();
+    commandService::backUpRepo(&mut layer, repoId).unwrap();
 
     let insertThreads = chunks.insertThreadIds.lock().unwrap().clone();
     let caseThread = format!("{:?}", std::thread::current().id());

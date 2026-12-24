@@ -12,7 +12,7 @@
   - 系统模式（`LSLA_PROFILE=system`）遵循 FHS：数据 `/var/lib/lslaNoe/lslaNoe.db`、配置 `/etc/lslaNoe/config.toml`、日志 `/var/log/lslaNoe/lslaNoe.log`、临时 chunk `/var/cache/lslaNoe/temp`、运行时 `/run/lslaNoe`。
   - 显式覆盖优先：`LSLA_DATA_DIR`、`LSLA_CONFIG_DIR`、`LSLA_STATE_DIR`、`LSLA_CACHE_DIR`、`LSLA_LOG_DIR`（均为应用级目录，必须绝对路径）；`LSLA_LOG_MODE` / `LSLA_LOG_FILE` / `LSLA_LOG_LEVEL` / `LSLA_LOG_SAMPLE` 保留；按 XDG 规范，相对路径的 XDG 变量被忽略并回退默认值。
   - `API::openDefaultApi()` 提供默认装配：解析 appPaths → 初始化日志 → 通过 `sqliteRuntime` 打开数据目录中的 SQLite → 装配 Core 服务与自动备份默认运行时（自有 `ab_*` 表与守护锁路径）→ 注入 `paths.tempChunkRoot` 构造服务。
-- **统一 API 层（`src/API/`）**：CLI 与 `Sehll` 共用 `apiRequest` / `apiResponse` / `apiPresenter`；覆盖 Core 备份/查询/只读校验用例（`repo verify <repoId>`、`version verify <versionId>`）与自动备份命令（`auto *`、`repo generate --interval/--no-auto`）。
+- **统一 API 层（`src/API/`）**：CLI 与 `Sehll` 共用 `apiRequest` / `apiResponse` / `apiPresenter`；覆盖 Core 备份/查询/只读校验用例（`repo verify <repoId>`、`version verify <versionId>`）与自动备份命令 `auto *`；`repo generate <targetPath>` 只创建仓库，不触发自动备份。
 - **内嵌 Shell（`src/Sehll/`）**：同进程解析与执行引擎，业务指令经 `apiOperations` 委托 API 层并统一经过 `shellPolicy::authorize`；支持 `repo` / `version` / `auto` 指令。
 - **自动备份模块（`module/autoBackup/`）**：独立 5 张 `ab_*` 表、flock 单实例守护、定时/补跑/冲突延迟/路径可达联动；`lslaNoe daemon` 驱动单循环守护。
 - **Mapper（commandMapper / queryMapper）**：

@@ -14,11 +14,9 @@ pub enum apiRequest {
     /* 元命令：返回指令帮助。 */
     help,
 
-    /* 写用例一：创建仓库并指向 targetPath；intervalSecs 为 None 时跟随全局默认间隔。 */
+    /* 写用例一：创建仓库并指向 targetPath。 */
     generateRepo {
         targetPath: PathBuf,
-        intervalSecs: Option<i64>,
-        autoEnabled: bool,
     },
 
     /* 写用例二：备份指定仓库，生成新版本。 */
