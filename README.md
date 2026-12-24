@@ -59,7 +59,7 @@
   - 生产环境（console 模式）：所有级别以 JSON Lines 单流输出到 stdout，由 systemd 的 journald 统一收集；不再按级别拆分 stdout/stderr，以避免同一 trace 的顺序被两个流打乱。
   - 文件模式遵循 XDG / FHS：普通用户默认 `$XDG_STATE_HOME/lslaNoe/logs/lslaNoe.log`，系统模式 `/var/log/lslaNoe/lslaNoe.log`；固定 10 MB 轮转并保留 5 份（`.1` ~ `.5`），无需额外配置。
   - 测试环境（自动识别测试可执行文件或设置 `LSLA_LOG_TEST`）：输出到系统临时目录下按进程隔离的目录，不写项目根目录。
-  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）、`LSLA_LOG_SAMPLE`（仅 debug/trace 的采样分母，默认 `1` 表示全量）。
+  - 支持环境变量覆盖：`LSLA_LOG_MODE`（`console` / `stderr` / `file`）、`LSLA_LOG_DIR`（绝对路径）、`LSLA_LOG_FILE`、`LSLA_LOG_LEVEL`（默认 `info`）、`LSLA_LOG_SAMPLE`（仅 debug/trace 的采样分母，默认 `1` 表示全量）。
   - 单行 JSON 结构：固定字段 `ts`（RFC3339 UTC）、`level`、`thread`、`traceId`、`spanId`、`parentSpanId`、`depth`、`useCase`、`flowPath`、`event`、`message`、`durationMs`、`fields`、`truncated`；`flowPath` 用 `用例 > 流程` 表达层级，`fields` 为结构化键值，敏感字段掩码、超长字段与消息截断。
   - 层级模型：一次用例调用为一个 trace；`commandService` 的 `generateRepo`、`backUpRepo`、`restoreVersionTo`、`removeVersion`、`removeRepo`、`maintainRepoPathStatus` 与 `queryService` 的 `listRepos`、`getRepo`、`listVersions`、`getVersion`、`getRepoStats`、`cmpVersionDiff`、`verifyVersion`、`verifyRepo` 为根 span；事务、门锁、装载、领域处理、落库、比对等内部调用为子 span；工作线程通过捕获上下文继承同一 traceId 与 parentSpanId。
   - 级别纪律：用例开始/成功 `INFO`，子流程完成 `INFO`、开始/失败 `DEBUG`；用例失败只在根出口以 `ERROR` 记录一次，并携带 `failedSpan` 与 `error`，子流程不重复记录错误；panic 由根出口补记 ERROR 后继续展开；高频文件/chunk 细节为 `DEBUG`/`TRACE`。
@@ -120,7 +120,7 @@ cargo fmt
 
 ```sh
 ./packaging/buildDeb.sh
-sudo apt install ./target/package/lsla-noe_0.2.1_amd64.deb
+sudo apt install ./target/package/lsla-noe_0.2.2_amd64.deb
 ```
 
 - 安装内容：

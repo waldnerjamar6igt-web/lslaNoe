@@ -1,6 +1,6 @@
 # lslaNoe API 抽象操作层文档
 
-版本：`0.2.1`
+版本：`0.2.2`
 位置：`src/API/`（core crate 内模块 `lslaNoe::API`）
 定位：**只做对外操作抽象与适配**，不修改核心 `domain` / `applicationService` 与 `autoBackup` 的业务逻辑，不重新实现业务规则。
 
