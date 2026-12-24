@@ -329,8 +329,8 @@ fn 串行跑完五个用例() {
     /* ---- 用例一：generateRepo ---- */
     let repo = commandService::generateRepo(&mut layer, &target).unwrap();
     assert!(repo > 0);
-    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo)
-        .unwrap();
+    let detail =
+        lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo).unwrap();
     assert_eq!(detail.summary.targetPath.as_deref(), Some(target.as_path()));
     assert_eq!(
         detail.summary.repoType.as_deref(),
@@ -382,12 +382,7 @@ fn 串行跑完五个用例() {
     assert!(testSupport::hasVersion(&mapper, v2));
     assert!(testSupport::table1OfVersion(&mapper, v1).is_empty());
     assert_eq!(testSupport::table1OfVersion(&mapper, v2), v2Hashes);
-    let chunksAfter: HashSet<String> = chunks
-        .bytesOfRepo(repo)
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
+    let chunksAfter: HashSet<String> = chunks.bytesOfRepo(repo).unwrap().keys().cloned().collect();
     assert_eq!(chunksAfter, v2Hashes);
     let table2After: HashSet<String> = testSupport::table2Keys(&mapper);
     assert_eq!(table2After, v2Hashes);
@@ -417,9 +412,12 @@ fn 单文件repo的串行流程() {
 
     let (chunks, mut mapper, mut layer) = harness();
     let repo = commandService::generateRepo(&mut layer, &file).unwrap();
-    let detail = lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo)
-        .unwrap();
-    assert_eq!(detail.summary.repoType.as_deref(), Some(repoType::file.name()));
+    let detail =
+        lslaNoe::module::Core::applicationService::queryService::getRepo(&mapper, repo).unwrap();
+    assert_eq!(
+        detail.summary.repoType.as_deref(),
+        Some(repoType::file.name())
+    );
 
     let v = commandService::backUpRepo(&mut layer, repo).unwrap();
     let loaded = mapper.getVersionForRestore(v).unwrap();
@@ -518,7 +516,7 @@ fn 目标消失后备份必须失败() {
 
     assert!(matches!(
         commandService::backUpRepo(&mut layer, repo),
-        Err(error::io(_))
+        Err(error::backupPathUnreachable(_))
     ));
     assert_eq!(testSupport::countVersions(&mapper), 0);
 }
@@ -818,4 +816,195 @@ fn 删除repo的chunk文件只归chunkManager负责() {
     chunks.removeRepoChunks(repoId).unwrap();
     assert!(chunks.bytesOfRepo(repoId).unwrap().is_empty());
     fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn 仓库不存在时备份返回repoNotFound() {
+    let (_chunks, mapper, mut layer) = harness();
+    let err = commandService::backUpRepo(&mut layer, 999_999_999).unwrap_err();
+    assert_eq!(err.code(), lslaNoe::error::errorCode::repoNotFound);
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+}
+
+#[test]
+fn 路径状态缓存不可达时备份返回backupPathUnreachable() {
+    let target = testSupport::tempDir("flow-unreachable");
+    let (_chunks, mapper, mut layer) = harness();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    fs::remove_dir_all(&target).unwrap();
+    assert_eq!(
+        commandService::maintainRepoPathStatus(&mut layer, repo).unwrap(),
+        pathStatusChange::becameUnreachable
+    );
+    let err = commandService::backUpRepo(&mut layer, repo).unwrap_err();
+    assert!(matches!(err, error::backupPathUnreachable(_)));
+    assert_eq!(err.code(), lslaNoe::error::errorCode::backupPathUnreachable);
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+}
+
+#[test]
+fn 扫描根被替换为特殊文件时返回backupPathUnreachable() {
+    let target = testSupport::tempDir("flow-fifo");
+    let (_chunks, mapper, mut layer) = harness();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+    fs::remove_dir_all(&target).unwrap();
+    let status = std::process::Command::new("mkfifo").arg(&target).status();
+    if !status.map(|s| s.success()).unwrap_or(false) {
+        println!("环境不支持 mkfifo，跳过该场景");
+        return;
+    }
+    let err = commandService::backUpRepo(&mut layer, repo).unwrap_err();
+    assert!(matches!(err, error::backupPathUnreachable(_)));
+    assert_eq!(err.code(), lslaNoe::error::errorCode::backupPathUnreachable);
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+    fs::remove_file(&target).unwrap();
+}
+
+#[test]
+fn 子目录无读权限时备份返回backupSourceUnreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target = testSupport::tempDir("flow-unreadable-sub");
+    let sub = target.join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("b.txt"), "world!").unwrap();
+    let (_chunks, mapper, mut layer) = harness();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = commandService::backUpRepo(&mut layer, repo);
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = result.unwrap_err();
+    assert_eq!(
+        err.code(),
+        lslaNoe::error::errorCode::backupSourceUnreadable
+    );
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    let failedPath = err.failedPath().unwrap().to_path_buf();
+    assert!(
+        failedPath == sub || failedPath.starts_with(&sub),
+        "failedPath={failedPath:?}"
+    );
+    assert!(err
+        .chain()
+        .any(|e| e.downcast_ref::<std::io::Error>().is_some()));
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn 临时chunk根目录不可写时返回backupStorageUnavailable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target = testSupport::tempDir("flow-storage-ro");
+    fs::write(target.join("a.txt"), "hello").unwrap();
+    let readonlyCache = testSupport::tempDir("flow-readonly-cache");
+    let (_chunks, mapper, mut layer) = harness();
+    layer.tempChunkRoot = readonlyCache.clone();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+
+    fs::set_permissions(&readonlyCache, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = commandService::backUpRepo(&mut layer, repo);
+    fs::set_permissions(&readonlyCache, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = result.unwrap_err();
+    assert_eq!(
+        err.code(),
+        lslaNoe::error::errorCode::backupStorageUnavailable
+    );
+    assert!(err.failedPath().is_some());
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    assert_eq!(fs::read_dir(&readonlyCache).unwrap().count(), 0);
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+    fs::remove_dir_all(&target).unwrap();
+    fs::remove_dir_all(&readonlyCache).unwrap();
+}
+
+#[test]
+fn 扫描根目录无读权限时备份返回backupSourceUnreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target = testSupport::tempDir("flow-unreadable-root");
+    fs::write(target.join("b.txt"), "world!").unwrap();
+    let (_chunks, mapper, mut layer) = harness();
+    let repo = commandService::generateRepo(&mut layer, &target).unwrap();
+
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = commandService::backUpRepo(&mut layer, repo);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = result.unwrap_err();
+    assert_eq!(
+        err.code(),
+        lslaNoe::error::errorCode::backupSourceUnreadable
+    );
+    assert_eq!(err.effect(), lslaNoe::error::failureEffect::noNewVersion);
+    let failedPath = err.failedPath().unwrap().to_path_buf();
+    assert!(
+        failedPath == target || failedPath.starts_with(&target),
+        "failedPath={failedPath:?}"
+    );
+    assert!(err
+        .chain()
+        .any(|e| e.downcast_ref::<std::io::Error>().is_some()));
+    assert_eq!(testSupport::countVersions(&mapper), 0);
+    fs::remove_dir_all(&target).unwrap();
+}
+
+#[test]
+fn 数据库父目录为普通文件时打开报backupStorageUnavailable() {
+    use lslaNoe::module::Core::Infru::mapper::sqliteStore;
+
+    let base = testSupport::tempDir("flow-db-parent-file");
+    let blocker = base.join("notDir");
+    fs::write(&blocker, b"file").unwrap();
+    let dbPath = blocker.join("sub").join("db.sqlite");
+    let result = sqliteStore::open(&dbPath);
+
+    let err = match result {
+        Ok(_) => panic!("预期打开失败"),
+        Err(err) => err,
+    };
+    assert_eq!(
+        err.code(),
+        lslaNoe::error::errorCode::backupStorageUnavailable
+    );
+    assert!(err.failedPath().is_some());
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn 自动备份数据库父目录为普通文件时打开报backupStorageUnavailable() {
+    use lslaNoe::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
+
+    let base = testSupport::tempDir("flow-auto-db-parent-file");
+    let blocker = base.join("notDir");
+    fs::write(&blocker, b"file").unwrap();
+    let dbPath = blocker.join("sub").join("auto.sqlite");
+    let result = AutoBackupStore::open(&dbPath);
+
+    let err = match result {
+        Ok(_) => panic!("预期打开自动备份数据库失败"),
+        Err(err) => err,
+    };
+    assert_eq!(
+        err.code(),
+        lslaNoe::error::errorCode::backupStorageUnavailable
+    );
+    assert_eq!(err.failedPath(), dbPath.parent());
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn 嵌套开启事务报internal且原事务可回滚() {
+    let (_chunks, mut mapper, _layer) = harness();
+    commandMapper::beginTransaction(&mut mapper).unwrap();
+    let err = commandMapper::beginTransaction(&mut mapper).unwrap_err();
+    assert_eq!(err.code(), lslaNoe::error::errorCode::internal);
+    commandMapper::rollbackTransaction(&mut mapper).unwrap();
+    assert_eq!(testSupport::countVersions(&mapper), 0);
 }

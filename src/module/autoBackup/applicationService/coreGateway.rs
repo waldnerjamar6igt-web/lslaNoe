@@ -8,6 +8,7 @@ use crate::module::Core::applicationService::lock::repoLockManager;
 use crate::module::Core::applicationService::queryService;
 use crate::module::Core::domain::repository::repo::{pathStatus, pathStatusChange};
 use crate::module::Core::Infru::mapper::{sqliteChunkManager, sqliteMapper, sqliteRuntime};
+use crate::module::Core::Infru::system::logging;
 
 pub struct CoreGateway {
     pub command: commandPorts<sqliteMapper, sqliteMapper, sqliteChunkManager, repoLockManager>,
@@ -29,11 +30,11 @@ impl CoreGateway {
     }
 
     pub fn backUpRepo(&mut self, repoId: i64) -> result<i64> {
-        backUpRepo(&mut self.command, repoId)
+        logging::withExpectedDeferral(|| backUpRepo(&mut self.command, repoId))
     }
 
     pub fn maintainPathStatus(&mut self, repoId: i64) -> result<pathStatusChange> {
-        maintainRepoPathStatus(&mut self.command, repoId)
+        logging::withExpectedDeferral(|| maintainRepoPathStatus(&mut self.command, repoId))
     }
 
     pub fn listRepoIdsAndStatus(&self) -> result<Vec<(i64, pathStatus)>> {

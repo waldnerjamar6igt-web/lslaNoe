@@ -15,12 +15,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::error;
+use crate::error::errorCode;
 use crate::error::result;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::repository::others::metainfo::chunkBoundaryDetector;
 use crate::module::Core::domain::repository::others::metainfo::rollingHashBoundaryDetector;
 use crate::module::Core::domain::repository::others::metainfo::voteCounter;
 use crate::module::Core::Infru::hash::chunkHashes;
+use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::pathUtil::javaParent;
 use crate::module::Core::Infru::system::pathUtil::pathText;
 use crate::module::Core::Infru::system::pathUtil::resolvePath;
@@ -221,7 +223,11 @@ impl file {
         let mut eof = false;
 
         use std::io::Read;
-        let mut input = std::fs::File::open(filePath)?;
+        let mut input = std::fs::File::open(filePath).map_err(|e| {
+            error::from(e)
+                .withCode(errorCode::backupSourceUnreadable)
+                .withFailedPath(filePath)
+        })?;
         loop {
             /* 尽量把窗口填满（或填到文件结束）。 */
             while !eof && held < window.len() {
@@ -229,7 +235,11 @@ impl file {
                     Ok(0) => eof = true,
                     Ok(n) => held += n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        return Err(error::from(e)
+                            .withCode(errorCode::backupSourceUnreadable)
+                            .withFailedPath(filePath));
+                    }
                 }
             }
             if held == 0 {
@@ -345,9 +355,13 @@ impl file {
             self.repoId,
             self.versionId,
             self.fileId,
-            sourceFilePath.display()
+            logging::safeFieldText(&sourceFilePath.display().to_string())
         );
-        std::fs::create_dir_all(tempChunkFolderPath)?;
+        std::fs::create_dir_all(tempChunkFolderPath).map_err(|e| {
+            error::from(e)
+                .withCode(errorCode::backupStorageUnavailable)
+                .withFailedPath(tempChunkFolderPath)
+        })?;
 
         let mut hitIdentities: Vec<i64> = Vec::new();
         let detector = rollingHashBoundaryDetector::new(defaultTargetChunkSize as i32)?;
@@ -360,9 +374,17 @@ impl file {
                     .create_new(true)
                     .open(&chunkPath)
                 {
-                    Ok(mut out) => out.write_all(content)?,
+                    Ok(mut out) => out.write_all(content).map_err(|e| {
+                        error::from(e)
+                            .withCode(errorCode::backupStorageUnavailable)
+                            .withFailedPath(&chunkPath)
+                    })?,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        return Err(error::from(e)
+                            .withCode(errorCode::backupStorageUnavailable)
+                            .withFailedPath(&chunkPath));
+                    }
                 }
             }
             /* 这一块历史上属于哪些内部文件身份 —— 每块各自贡献一组票。 */
@@ -404,7 +426,7 @@ impl file {
             "file 还原写出: repoId={}, versionId={}, path={}, chunks={}, bytes={}",
             self.repoId,
             self.versionId,
-            path.display(),
+            logging::safeFieldText(&path.display().to_string()),
             self.chunkHashList.len(),
             bytes.len()
         );
@@ -467,7 +489,13 @@ impl file {
             filetime::FileTime::from_system_time(toSystemTime(self.lastModifiedTime)),
         )?;
         if !self.permissions.is_empty() {
-            let _ = posix::setPermissions(target, &self.permissions);
+            if let Err(e) = posix::setPermissions(target, &self.permissions) {
+                log::debug!(
+                    "POSIX 权限恢复跳过: path={}, reason={}",
+                    logging::safeFieldText(&target.display().to_string()),
+                    logging::safeFieldText(&e.to_string())
+                );
+            }
         }
         Ok(())
     }

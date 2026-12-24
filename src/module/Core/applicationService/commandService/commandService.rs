@@ -88,7 +88,7 @@ impl<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager> commandP
         crate::module::Core::Infru::system::logging::initialize();
         log::debug!(
             "commandPorts 装配完成: tempChunkRoot={}",
-            tempChunkRoot.display()
+            logging::safeFieldText(&tempChunkRoot.display().to_string())
         );
         Self {
             mapper,
@@ -111,7 +111,10 @@ pub fn generateRepo<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMa
     let target = targetPath.to_path_buf();
     logging::withUseCase(
         "generateRepo",
-        &format!("targetPath={}", target.display()),
+        &format!(
+            "targetPath={}",
+            logging::safeFieldText(&target.display().to_string())
+        ),
         || {
             runTransaction(ports, "generateRepo", |ports| {
                 generateRepoBody(ports, &target)
@@ -130,7 +133,7 @@ fn generateRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMa
         &format!(
             "repoId={}, targetPath={}",
             repo.getRepoId(),
-            targetPath.display()
+            logging::safeFieldText(&targetPath.display().to_string())
         ),
         || repo.init(targetPath),
     )?;
@@ -163,6 +166,31 @@ pub fn backUpRepo<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
     })
 }
 
+struct tempChunkCleanupGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl tempChunkCleanupGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for tempChunkCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed && self.path.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&self.path) {
+                log::warn!(
+                    "临时 chunk 目录清理失败: path={}, reason={}",
+                    logging::safeFieldText(&self.path.display().to_string()),
+                    logging::safeFieldText(&e.to_string())
+                );
+            }
+        }
+    }
+}
+
 fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager>(
     ports: &mut commandPorts<m, q, c, l>,
     repoId: i64,
@@ -181,6 +209,14 @@ fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
         ports.mapper.generateVersion(repoId)
     })?;
     let versionId = version.getVersionId();
+    let tempChunkFolderPath = crate::module::Core::Infru::system::pathUtil::tempChunkFolderPath(
+        &ports.tempChunkRoot,
+        versionId,
+    );
+    let mut tempGuard = tempChunkCleanupGuard {
+        path: tempChunkFolderPath.clone(),
+        armed: true,
+    };
 
     /* 三，填内容：扫描，逐文件切分，未入库的 chunk 丢入 tempChunkRoot/versionId，投票定身份。 */
     logging::withFlow(
@@ -188,7 +224,6 @@ fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
         &format!("versionId={versionId}"),
         || version.initBackUp(&ports.tempChunkRoot),
     )?;
-    let tempChunkFolderPath = version.getTempChunkFolderPath();
 
     /* 四，并行落库：mapper 写元信息 + 表1 + 表2；
     chunkManager 将临时目录中的新 chunk 写入 SQLite，二者共享当前事务。 */
@@ -200,8 +235,8 @@ fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
             let chunkManager = &ports.chunkManager;
             let insertContext = logging::captureContext();
             let tempChunkFolderRef = tempChunkFolderPath.as_path();
-            std::thread::scope(|scope| {
-                let insert = std::thread::Builder::new()
+            std::thread::scope(|scope| -> result<()> {
+                let insertHandle = std::thread::Builder::new()
                     .name("chunkInsert".to_string())
                     .spawn_scoped(scope, move || {
                         logging::withCapturedContext(insertContext, || {
@@ -212,16 +247,39 @@ fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
                             )
                         })
                     })
-                    .expect("insertChunk 线程创建失败");
+                    .map_err(|ioErr| {
+                        crate::error::error::from(ioErr).withCode(crate::error::errorCode::internal)
+                    })?;
                 let finish = logging::withFlow(
                     "mapper.finishGenerateVersion",
                     &format!("repoId={repoId}, versionId={versionId}"),
                     || mapper.finishGenerateVersion(&version),
                 );
-                let insert = insert.join().expect("insertChunk 线程异常");
+                let insert = match insertHandle.join() {
+                    Ok(r) => r,
+                    Err(payload) => {
+                        let raw = payload
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                            .unwrap_or_else(|| "unknown panic".to_string());
+                        let reason = logging::safeFieldText(&raw);
+                        log::warn!("chunkInsert 线程异常: worker=chunkInsert, reason={reason}");
+                        Err(crate::error::error::otherOf(format!(
+                            "内部 chunk 写入线程异常: {reason}"
+                        )))
+                    }
+                };
                 match (finish, insert) {
-                    (Err(e), _) => Err(e),
-                    (_, Err(e)) => Err(e),
+                    (Err(primary), Err(extra)) => {
+                        log::warn!(
+                            "并行落库同时失败: reason={}",
+                            logging::safeFieldText(&extra.to_string())
+                        );
+                        Err(primary)
+                    }
+                    (Err(primary), Ok(())) => Err(primary),
+                    (Ok(()), Err(extra)) => Err(extra),
                     (Ok(()), Ok(())) => Ok(()),
                 }
             })
@@ -231,7 +289,18 @@ fn backUpRepoBody<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
         "cleanupTemp",
         &format!("versionId={versionId}"),
         || -> result<()> {
-            let _ = std::fs::remove_dir_all(&tempChunkFolderPath);
+            tempGuard.disarm();
+            match std::fs::remove_dir_all(&tempChunkFolderPath) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    log::warn!(
+                        "临时 chunk 目录清理失败: path={}, reason={}",
+                        logging::safeFieldText(&tempChunkFolderPath.display().to_string()),
+                        logging::safeFieldText(&e.to_string())
+                    );
+                }
+            }
             Ok(())
         },
     )?;
@@ -253,7 +322,10 @@ pub fn restoreVersionTo<m: commandMapper, q: queryMapper, c: chunkManager, l: lo
 ) -> result<()> {
     logging::withUseCase(
         "restoreVersionTo",
-        &format!("versionId={versionId}, targetPath={}", targetPath.display()),
+        &format!(
+            "versionId={versionId}, targetPath={}",
+            logging::safeFieldText(&targetPath.display().to_string())
+        ),
         || {
             let repoId =
                 logging::withFlow("resolveRepoId", &format!("versionId={versionId}"), || {
@@ -271,7 +343,10 @@ pub fn restoreVersionTo<m: commandMapper, q: queryMapper, c: chunkManager, l: lo
                     )?;
                     logging::withFlow(
                         "version.restoreTo",
-                        &format!("versionId={versionId}, targetPath={}", targetPath.display()),
+                        &format!(
+                            "versionId={versionId}, targetPath={}",
+                            logging::safeFieldText(&targetPath.display().to_string())
+                        ),
                         || version.restoreTo(targetPath, &ports.chunkManager),
                     )
                 },
@@ -435,8 +510,19 @@ fn runTransaction<m: commandMapper, q: queryMapper, c: chunkManager, l: lockMana
     logging::withFlow("transaction", &format!("action={action}"), || {
         ports.mapper.beginTransaction()?;
         log::debug!("{action} 事务已开启");
-        let outcome = body(ports);
-        finishTransaction(ports, outcome)
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(ports)));
+        match outcome {
+            Ok(bodyResult) => finishTransaction(ports, bodyResult),
+            Err(panic) => {
+                if let Err(rbErr) = ports.mapper.rollbackTransaction() {
+                    log::warn!(
+                        "{action} 事务 panic 后回滚失败: reason={}",
+                        logging::safeFieldText(&rbErr.to_string())
+                    );
+                }
+                std::panic::resume_unwind(panic)
+            }
+        }
     })
 }
 
@@ -460,11 +546,20 @@ fn runLocked<m: commandMapper, q: queryMapper, c: chunkManager, l: lockManager, 
             let waitStartedAt = std::time::Instant::now();
             let guard = ports.lockManager.acquire(request);
             let waitMs = waitStartedAt.elapsed().as_millis();
-            log::debug!(
-                "{action} 已取得门锁: repoId={}, kind={:?}, waitMs={waitMs}",
-                request.repoId,
-                request.kind
-            );
+            if waitMs >= 5000 {
+                log::warn!(
+                    "门锁等待较长: action={}, repoId={}, kind={:?}, waitMs={waitMs}, reason=等待超过5秒",
+                    action,
+                    request.repoId,
+                    request.kind
+                );
+            } else {
+                log::debug!(
+                    "{action} 已取得门锁: repoId={}, kind={:?}, waitMs={waitMs}",
+                    request.repoId,
+                    request.kind
+                );
+            }
             let outcome = body(ports);
             ports.lockManager.release(guard);
             log::debug!(
@@ -503,18 +598,20 @@ fn finishTransaction<m: commandMapper, q: queryMapper, c: chunkManager, l: lockM
                 log::debug!("事务提交成功");
                 Ok(value)
             }
-            Err(error) => {
-                if let Err(rollbackError) = ports.mapper.rollbackTransaction() {
-                    log::debug!("事务提交失败后的回滚失败: error={rollbackError}");
-                }
-                Err(error)
-            }
+            Err(commitError) => match ports.mapper.rollbackTransaction() {
+                Ok(()) => Err(commitError),
+                Err(rollbackError) => Err(crate::error::error::rollbackFailure(
+                    commitError,
+                    rollbackError,
+                )),
+            },
         },
-        Err(error) => {
-            if let Err(rollbackError) = ports.mapper.rollbackTransaction() {
-                log::debug!("事务回滚失败: error={rollbackError}");
-            }
-            Err(error)
-        }
+        Err(bodyError) => match ports.mapper.rollbackTransaction() {
+            Ok(()) => Err(bodyError),
+            Err(rollbackError) => Err(crate::error::error::rollbackFailure(
+                bodyError,
+                rollbackError,
+            )),
+        },
     }
 }

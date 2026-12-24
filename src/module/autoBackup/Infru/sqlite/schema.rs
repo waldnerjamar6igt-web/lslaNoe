@@ -3,6 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{error, result};
 use crate::module::autoBackup::constants::DEFAULT_GLOBAL_INTERVAL_SECS;
+use crate::module::Core::Infru::mapper::mapSqliteError;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS ab_meta (
@@ -57,7 +58,7 @@ CREATE TABLE IF NOT EXISTS ab_daemon_heartbeat (
 
 pub fn initialize(conn: &Connection) -> result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(|e| error::dbOf(format!("启动自动备份存储初始化事务失败: {e}")))?;
+        .map_err(|e| mapSqliteError("启动自动备份存储初始化事务失败", e))?;
     let initialized = (|| -> result<()> {
         let hasMeta: bool = conn
             .query_row(
@@ -65,7 +66,7 @@ pub fn initialize(conn: &Connection) -> result<()> {
                 [],
                 |row| row.get(0),
             )
-            .map_err(|e| error::dbOf(format!("检查自动备份存储元数据表失败: {e}")))?;
+            .map_err(|e| mapSqliteError("检查自动备份存储元数据表失败", e))?;
         let schemaVersion: Option<String> = if hasMeta {
             conn.query_row(
                 "SELECT value FROM ab_meta WHERE key = 'schema_version'",
@@ -73,7 +74,7 @@ pub fn initialize(conn: &Connection) -> result<()> {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取自动备份存储版本失败: {e}")))?
+            .map_err(|e| mapSqliteError("读取自动备份存储版本失败", e))?
         } else {
             None
         };
@@ -83,27 +84,30 @@ pub fn initialize(conn: &Connection) -> result<()> {
             }
         }
         conn.execute_batch(SCHEMA_SQL)
-            .map_err(|e| error::dbOf(format!("初始化自动备份存储表失败: {e}")))?;
+            .map_err(|e| mapSqliteError("初始化自动备份存储表失败", e))?;
         let nowMs = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT OR IGNORE INTO ab_config (id, global_interval_secs, updated_at_ms) VALUES (1, ?1, ?2)",
             params![DEFAULT_GLOBAL_INTERVAL_SECS, nowMs],
         )
-        .map_err(|e| error::dbOf(format!("初始化自动备份全局配置失败: {e}")))?;
+        .map_err(|e| mapSqliteError("初始化自动备份全局配置失败", e))?;
         conn.execute(
             "INSERT OR REPLACE INTO ab_meta (key, value) VALUES ('schema_version', '1')",
             [],
         )
-        .map_err(|e| error::dbOf(format!("写入自动备份存储版本失败: {e}")))?;
+        .map_err(|e| mapSqliteError("写入自动备份存储版本失败", e))?;
         Ok(())
     })();
     match initialized {
         Ok(()) => conn
             .execute_batch("COMMIT")
-            .map_err(|e| error::dbOf(format!("提交自动备份存储初始化失败: {e}"))),
-        Err(err) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(err)
-        }
+            .map_err(|e| mapSqliteError("提交自动备份存储初始化失败", e)),
+        Err(err) => match conn.execute_batch("ROLLBACK") {
+            Ok(()) => Err(err),
+            Err(rbErr) => Err(error::rollbackFailure(
+                err,
+                mapSqliteError("回滚自动备份存储初始化事务失败", rbErr),
+            )),
+        },
     }
 }

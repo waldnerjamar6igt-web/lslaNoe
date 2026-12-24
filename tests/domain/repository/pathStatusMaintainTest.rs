@@ -140,10 +140,9 @@ fn 备份前置校验由Repo自己判定() {
     assert!(ok.requirePathStatusNormal().is_ok());
 
     let bad = newRepo(Some(tmp.clone()), pathStatus::unreachable);
-    assert!(matches!(
-        bad.requirePathStatusNormal(),
-        Err(error::illegalState(_))
-    ));
+    let err = bad.requirePathStatusNormal().unwrap_err();
+    assert!(matches!(err, error::backupPathUnreachable(_)));
+    assert_eq!(err.code(), lslaNoe::error::errorCode::backupPathUnreachable);
 
     let bare = newRepo(None, pathStatus::reachable);
     assert!(matches!(

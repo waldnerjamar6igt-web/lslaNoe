@@ -6,6 +6,8 @@ use rusqlite::Connection;
 
 use crate::error::{error, result};
 
+use super::sqliteStoreModule::mapSqliteError;
+
 pub(super) const CURRENT_SCHEMA_VERSION: i64 = 1;
 pub(super) const APPLICATION_ID: i64 = 0x4C534C41;
 
@@ -99,7 +101,7 @@ CREATE INDEX idx_version_chunk_refs_hash ON version_chunk_refs(chunk_hash);
 fn readPragmaInteger(conn: &Connection, name: &str) -> result<i64> {
     let sql = format!("PRAGMA {name}");
     conn.query_row(&sql, [], |row| row.get(0))
-        .map_err(|e| error::dbOf(format!("读取 SQLite PRAGMA {name} 失败: {e}")))
+        .map_err(|e| mapSqliteError(&format!("读取 SQLite PRAGMA {name} 失败"), e))
 }
 
 pub(super) fn initialize(conn: &Connection) -> result<()> {
@@ -108,24 +110,27 @@ pub(super) fn initialize(conn: &Connection) -> result<()> {
 
     if userVersion == 0 && applicationId == 0 {
         conn.execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| error::dbOf(format!("启动 schema 初始化事务失败: {e}")))?;
+            .map_err(|e| mapSqliteError("启动 schema 初始化事务失败", e))?;
         let initialized = (|| -> result<()> {
             conn.execute_batch(SCHEMA_V1)
-                .map_err(|e| error::dbOf(format!("初始化 SQLite schema 失败: {e}")))?;
+                .map_err(|e| mapSqliteError("初始化 SQLite schema 失败", e))?;
             conn.execute_batch(&format!(
                 "PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"
             ))
-            .map_err(|e| error::dbOf(format!("写入 SQLite schema 版本失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入 SQLite schema 版本失败", e))?;
             Ok(())
         })();
         match initialized {
             Ok(()) => conn
                 .execute_batch("COMMIT")
-                .map_err(|e| error::dbOf(format!("提交 schema 初始化失败: {e}"))),
-            Err(err) => {
-                let _ = conn.execute_batch("ROLLBACK");
-                Err(err)
-            }
+                .map_err(|e| mapSqliteError("提交 schema 初始化失败", e)),
+            Err(err) => match conn.execute_batch("ROLLBACK") {
+                Ok(()) => Err(err),
+                Err(rbErr) => Err(error::rollbackFailure(
+                    err,
+                    mapSqliteError("回滚 schema 初始化事务失败", rbErr),
+                )),
+            },
         }
     } else if applicationId != APPLICATION_ID {
         Err(error::dbOf(format!(

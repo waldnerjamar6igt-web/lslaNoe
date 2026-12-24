@@ -1,4 +1,4 @@
-use crate::error::{error, result};
+use crate::error::{errorCode, result};
 use crate::module::autoBackup::applicationService::coreGateway::CoreGateway;
 use crate::module::autoBackup::applicationService::scheduleService::{
     applyPathStatusToSchedule, withImmediateTx,
@@ -10,6 +10,8 @@ use crate::module::autoBackup::domain::rule::{
 };
 use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::domain::repository::repo::pathStatus;
+use crate::module::Core::Infru::mapper::isConflictError;
+use crate::module::Core::Infru::system::logging;
 
 const UNREACHABLE_MESSAGE: &str = "目标路径不可达";
 const CONFLICT_MESSAGE: &str = "存在其他写操作冲突，本次让路";
@@ -51,8 +53,7 @@ fn claimDue(store: &AutoBackupStore, nowMs: i64) -> result<Option<ClaimedRun>> {
             (None, Some(_)) => false,
             (None, None) => return Ok(None),
         };
-        if takeRegular {
-            let origNextRunAtMs = regularDue.unwrap();
+        if let Some(origNextRunAtMs) = regularDue.filter(|_| takeRegular) {
             let kind = computeCatchUpTriggerKind(origNextRunAtMs, nowMs);
             let placeholderNextRunAtMs =
                 (origNextRunAtMs + intervalSecs * 1000).max(nowMs + intervalSecs * 1000);
@@ -74,11 +75,6 @@ fn claimDue(store: &AutoBackupStore, nowMs: i64) -> result<Option<ClaimedRun>> {
             }))
         }
     })
-}
-
-fn isConflictError(err: &error) -> bool {
-    let lower = err.to_string().to_lowercase();
-    lower.contains("locked") || lower.contains("busy")
 }
 
 fn truncateMessage(message: &str) -> String {
@@ -258,12 +254,27 @@ fn runCaptureAttemptWithContext(
     delayScheduledAtMsOpt: Option<i64>,
     origNextRunAtMsOpt: Option<i64>,
 ) -> result<RunSummary> {
+    let logSkipSummary = |summary: &RunSummary| {
+        if summary.outcome == OutcomeKind::SkippedUnreachable
+            || summary.outcome == OutcomeKind::SkippedConflict
+        {
+            let reasonText = summary.message.as_deref().unwrap_or("业务跳过");
+            log::info!(
+                "自动备份跳过本次执行 repoId={repoId} outcome={} reason={}",
+                summary.outcome.asStr(),
+                logging::safeFieldText(reasonText)
+            );
+        }
+    };
     if kind == TriggerKind::Delay {
         if let Some(delayScheduledAtMs) = delayScheduledAtMsOpt {
             if shouldSkipDelayForManualBackup(
                 gateway.latestVersionTimeMs(repoId)?,
                 delayScheduledAtMs,
             ) {
+                log::info!(
+                    "延迟自动备份已被手动备份合并 repoId={repoId} delayScheduledAtMs={delayScheduledAtMs}"
+                );
                 return writebackDelayMerged(store, repoId, startedAtMs);
             }
         }
@@ -273,13 +284,18 @@ fn runCaptureAttemptWithContext(
         Ok(_) => match gateway.getRepoPathStatus(repoId) {
             Ok(status) => status,
             Err(err) => {
-                let _ = clearRunningSince(store, repoId);
+                if let Err(clearErr) = clearRunningSince(store, repoId) {
+                    log::warn!(
+                        "清理运行中标记失败: repoId={repoId}, reason={}",
+                        logging::safeFieldText(&clearErr.to_string())
+                    );
+                }
                 return Err(err);
             }
         },
-        Err(error::backupPathUnreachable(_)) => Some(pathStatus::unreachable),
+        Err(err) if err.code() == errorCode::backupPathUnreachable => Some(pathStatus::unreachable),
         Err(err) if isConflictError(&err) => {
-            return writeback(
+            let summary = writeback(
                 store,
                 repoId,
                 kind,
@@ -288,10 +304,17 @@ fn runCaptureAttemptWithContext(
                     finishedAtMs: finishTimeMs(startedAtMs),
                 },
                 origNextRunAtMsOpt,
-            );
+            )?;
+            logSkipSummary(&summary);
+            return Ok(summary);
         }
         Err(err) => {
-            let _ = clearRunningSince(store, repoId);
+            if let Err(clearErr) = clearRunningSince(store, repoId) {
+                log::warn!(
+                    "清理运行中标记失败: repoId={repoId}, reason={}",
+                    logging::safeFieldText(&clearErr.to_string())
+                );
+            }
             return Err(err);
         }
     };
@@ -310,8 +333,16 @@ fn runCaptureAttemptWithContext(
                 versionId,
                 finishedAtMs: finishTimeMs(startedAtMs),
             },
-            Err(error::backupPathUnreachable(_)) => {
-                let _ = gateway.maintainPathStatus(repoId);
+            Err(err) if err.code() == errorCode::backupPathUnreachable => {
+                if let Err(refreshErr) = gateway.maintainPathStatus(repoId) {
+                    if !isConflictError(&refreshErr) {
+                        log::warn!(
+                            "路径状态刷新失败: repoId={}, reason={}",
+                            repoId,
+                            logging::safeFieldText(&refreshErr.to_string())
+                        );
+                    }
+                }
                 CaptureDecision::Unreachable {
                     finishedAtMs: finishTimeMs(startedAtMs),
                 }
@@ -337,6 +368,7 @@ fn runCaptureAttemptWithContext(
     if summary.outcome == OutcomeKind::SkippedUnreachable {
         applyPathStatusToSchedule(store, repoId, pathStatus::unreachable, summary.finishedAtMs)?;
     }
+    logSkipSummary(&summary);
     Ok(summary)
 }
 
@@ -376,19 +408,34 @@ pub fn executeDueOnce(
         Err(err) if isConflictError(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
-    let current = store.getSchedule(claimed.repoId)?;
-    if !current.as_ref().is_some_and(|record| record.enabled) {
-        clearRunningSince(store, claimed.repoId)?;
-        return Ok(None);
+    let outcome: result<Option<RunSummary>> = (|| {
+        let current = store.getSchedule(claimed.repoId)?;
+        if !current.as_ref().is_some_and(|record| record.enabled) {
+            clearRunningSince(store, claimed.repoId)?;
+            return Ok(None);
+        }
+        let summary = runCaptureAttemptWithContext(
+            store,
+            &mut *gateway,
+            claimed.repoId,
+            claimed.kind,
+            nowMs,
+            claimed.origDelayScheduledAtMs,
+            Some(claimed.origNextRunAtMs),
+        )?;
+        Ok(Some(summary))
+    })();
+    match outcome {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            if let Err(clearErr) = clearRunningSince(store, claimed.repoId) {
+                log::warn!(
+                    "清理运行中标记失败: repoId={}, reason={}",
+                    claimed.repoId,
+                    logging::safeFieldText(&clearErr.to_string())
+                );
+            }
+            Err(err)
+        }
     }
-    let summary = runCaptureAttemptWithContext(
-        store,
-        gateway,
-        claimed.repoId,
-        claimed.kind,
-        nowMs,
-        claimed.origDelayScheduledAtMs,
-        Some(claimed.origNextRunAtMs),
-    )?;
-    Ok(Some(summary))
 }

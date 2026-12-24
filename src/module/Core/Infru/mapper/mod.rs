@@ -16,6 +16,7 @@ mod sqliteCodecModule;
 #[path = "sqliteStore.rs"]
 mod sqliteStoreModule;
 pub use sqliteStoreModule::sqliteStore;
+pub(crate) use sqliteStoreModule::{isConflictError, mapSqliteError};
 
 #[path = "sqliteChunkManager.rs"]
 mod sqliteChunkManagerModule;

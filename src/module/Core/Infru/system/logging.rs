@@ -8,7 +8,7 @@
 //   - 测试环境（可执行文件位于 target/<profile>/deps/）：默认写入系统临时目录下的
 //     进程隔离目录（不写项目根目录）；
 //   - 可用环境变量覆盖：
-//       LSLA_LOG_MODE   : console / file（默认按运行环境自动判定）
+//       LSLA_LOG_MODE   : console / stderr / file（默认按运行环境自动判定）
 //       LSLA_LOG_DIR    : 文件模式日志目录（必须为绝对路径）
 //       LSLA_LOG_FILE   : 日志文件名或绝对路径
 //       LSLA_LOG_LEVEL  : trace / debug / info / warn / error（默认 info）
@@ -37,7 +37,7 @@ use chrono::{SecondsFormat, Utc};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use super::appPaths::appPaths;
-use crate::error::result;
+use crate::error::{errorCode, errorTag, result};
 
 #[allow(non_upper_case_globals)]
 static loggingInit: OnceLock<()> = OnceLock::new();
@@ -50,11 +50,29 @@ static logRecordSequence: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static logContextCell: RefCell<Option<logThreadContext>> = const { RefCell::new(None) };
+    static deferYieldDepth: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct deferYieldGuard;
+
+impl Drop for deferYieldGuard {
+    fn drop(&mut self) {
+        deferYieldDepth.with(|depth| {
+            depth.set(depth.get().saturating_sub(1));
+        });
+    }
+}
+
+pub fn withExpectedDeferral<t>(body: impl FnOnce() -> result<t>) -> result<t> {
+    deferYieldDepth.with(|depth| depth.set(depth.get() + 1));
+    let _guard = deferYieldGuard;
+    body()
 }
 
 /* 组件释意：输出目标。 */
 enum logOutput {
     console,
+    stderr,
     file(PathBuf),
 }
 
@@ -70,6 +88,7 @@ struct rotatingFile {
 /* 组件释意：全局 logger 的输出端。 */
 enum logDestination {
     console,
+    stderr,
     file(Mutex<rotatingFile>),
 }
 
@@ -101,33 +120,43 @@ struct logSpanSnapshot {
 
 /* 组件释意：一次用例调用共享的失败位置记录。 */
 struct logTraceState {
-    failedSpan: Mutex<Option<(usize, String)>>,
+    failedSpans: Mutex<Vec<(usize, String)>>,
 }
 
 impl logTraceState {
     fn new() -> Self {
         Self {
-            failedSpan: Mutex::new(None),
+            failedSpans: Mutex::new(Vec::new()),
         }
     }
 
     fn recordFailure(&self, depth: usize, path: &str) {
-        if let Ok(mut slot) = self.failedSpan.lock() {
-            let shouldReplace = match slot.as_ref() {
-                Some((currentDepth, _)) => depth > *currentDepth,
-                None => true,
-            };
-            if shouldReplace {
-                *slot = Some((depth, path.to_string()));
+        if let Ok(mut spans) = self.failedSpans.lock() {
+            if let Some(existing) = spans.iter_mut().find(|(_, p)| p == path) {
+                existing.0 = depth;
+            } else {
+                spans.push((depth, path.to_string()));
             }
         }
     }
 
+    fn clearFailureSubtree(&self, path: &str) {
+        if let Ok(mut spans) = self.failedSpans.lock() {
+            let prefix = format!("{path} >");
+            spans.retain(|(_, p)| p != path && !p.starts_with(&prefix));
+        }
+    }
+
     fn failedSpanPath(&self) -> Option<String> {
-        self.failedSpan
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|(_, path)| path.clone()))
+        self.failedSpans.lock().ok().and_then(|spans| {
+            let mut best: Option<&(usize, String)> = None;
+            for entry in spans.iter() {
+                if best.map_or(true, |b| entry.0 > b.0) {
+                    best = Some(entry);
+                }
+            }
+            best.map(|(_, path)| path.clone())
+        })
     }
 }
 
@@ -208,6 +237,7 @@ fn installLogger() -> std::result::Result<(), String> {
     let sampleEvery = sampleEveryFromEnv();
     let destination = match resolveOutput()? {
         logOutput::console => logDestination::console,
+        logOutput::stderr => logDestination::stderr,
         logOutput::file(path) => {
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
@@ -246,6 +276,10 @@ impl Log for hierarchicalLogger {
                 let mut writer = std::io::stdout().lock();
                 let _ = writeLine(&mut writer, &line);
             }
+            logDestination::stderr => {
+                let mut writer = std::io::stderr().lock();
+                let _ = writeLine(&mut writer, &line);
+            }
             logDestination::file(file) => {
                 if let Ok(mut writer) = file.lock() {
                     let _ = writer.writeLine(&line);
@@ -258,6 +292,9 @@ impl Log for hierarchicalLogger {
         match &self.destination {
             logDestination::console => {
                 let _ = std::io::stdout().flush();
+            }
+            logDestination::stderr => {
+                let _ = std::io::stderr().flush();
             }
             logDestination::file(file) => {
                 if let Ok(mut writer) = file.lock() {
@@ -376,7 +413,8 @@ fn fieldValueLimit() -> usize {
 fn resolveOutput() -> std::result::Result<logOutput, String> {
     if let Ok(mode) = std::env::var("LSLA_LOG_MODE") {
         match mode.to_ascii_lowercase().as_str() {
-            "console" | "stdout" | "stderr" | "journald" => return Ok(logOutput::console),
+            "stderr" => return Ok(logOutput::stderr),
+            "console" | "stdout" | "journald" => return Ok(logOutput::console),
             "file" => return Ok(logOutput::file(resolveFilePath()?)),
             _ => {}
         }
@@ -481,6 +519,32 @@ fn nextSpanId() -> u64 {
     nextSpanIdSequence.fetch_add(1, Ordering::Relaxed)
 }
 
+pub fn safeFieldText(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pendingSpace = false;
+    let mut count: usize = 0;
+    for ch in raw.chars() {
+        if ch.is_control() || ch == ',' || ch.is_whitespace() {
+            if !out.is_empty() {
+                pendingSpace = true;
+            }
+            continue;
+        }
+        let needed = if pendingSpace { 2 } else { 1 };
+        if count + needed > 380 {
+            break;
+        }
+        if pendingSpace {
+            out.push(' ');
+            count += 1;
+            pendingSpace = false;
+        }
+        out.push(if ch == '=' { ':' } else { ch });
+        count += 1;
+    }
+    out
+}
+
 fn appendFields(message: &str, fields: &str) -> String {
     if fields.is_empty() {
         message.to_string()
@@ -504,6 +568,7 @@ pub fn withUseCase<t>(useCase: &str, fields: &str, body: impl FnOnce() -> result
     let traceState = frame.traceState.clone();
     let rootPath = frame.snapshot.path.clone();
     let startedAt = frame.startedAt;
+    let isOutermostRoot = !hasActiveContext();
     let context = logThreadContext {
         traceId: nextTraceId(),
         stack: vec![frame],
@@ -512,23 +577,41 @@ pub fn withUseCase<t>(useCase: &str, fields: &str, body: impl FnOnce() -> result
     emitMessage(Level::Info, appendFields("开始", fields));
     match std::panic::catch_unwind(AssertUnwindSafe(body)) {
         Ok(outcome) => {
-            let durationMs = startedAt.elapsed().as_millis();
             match &outcome {
-                Ok(_) => emitMessage(
-                    Level::Info,
-                    appendFields(&format!("成功 durationMs={durationMs}"), fields),
-                ),
-                Err(error) => {
-                    let failedSpan = traceState.failedSpanPath().unwrap_or(rootPath);
+                Ok(_) => {
+                    let durationMs = startedAt.elapsed().as_millis();
                     emitMessage(
-                        Level::Error,
-                        appendFields(
-                            &format!(
-                                "失败 error={error} failedSpan={failedSpan} durationMs={durationMs}"
-                            ),
-                            fields,
-                        ),
+                        Level::Info,
+                        appendFields(&format!("成功 durationMs={durationMs}"), fields),
                     );
+                }
+                Err(error) => {
+                    let isDeferral = (deferYieldDepth.with(|depth| depth.get() > 0)
+                        || matches!(useCase, "autoBackupTick" | "autoBackupDaemonInit"))
+                        && (error.hasTag(errorTag::databaseBusy)
+                            || error.hasTag(errorTag::lockContention)
+                            || error.code() == errorCode::backupPathUnreachable);
+                    if isDeferral {
+                        let reasonText = safeFieldText(&error.to_string());
+                        emitMessage(
+                            Level::Warn,
+                            appendFields(&format!("让路 reason={reasonText}"), fields),
+                        );
+                    } else {
+                        let durationMs = startedAt.elapsed().as_millis();
+                        let errorText = safeFieldText(&error.to_string());
+                        let cleanSpan =
+                            safeFieldText(&traceState.failedSpanPath().unwrap_or(rootPath));
+                        emitMessage(
+                            Level::Error,
+                            appendFields(
+                                &format!(
+                                    "失败 error={errorText} failedSpan={cleanSpan} durationMs={durationMs}"
+                                ),
+                                fields,
+                            ),
+                        );
+                    }
                 }
             }
             outcome
@@ -545,15 +628,19 @@ pub fn withUseCase<t>(useCase: &str, fields: &str, body: impl FnOnce() -> result
                         .map(|message| (*message).to_string())
                 })
                 .unwrap_or_else(|| "unknown panic".to_string());
-            emitMessage(
-                Level::Error,
-                appendFields(
-                    &format!(
-                        "失败 error=panic: {panicMessage} failedSpan={failedSpan} durationMs={durationMs}"
+            if isOutermostRoot {
+                let cleanPanic = safeFieldText(&panicMessage);
+                let cleanSpan = safeFieldText(&failedSpan);
+                emitMessage(
+                    Level::Error,
+                    appendFields(
+                        &format!(
+                            "失败 error=panic: {cleanPanic} failedSpan={cleanSpan} durationMs={durationMs}"
+                        ),
+                        fields,
                     ),
-                    fields,
-                ),
-            );
+                );
+            }
             std::panic::resume_unwind(payload);
         }
     }
@@ -582,10 +669,13 @@ pub fn withFlow<t>(name: &str, fields: &str, body: impl FnOnce() -> result<t>) -
     let outcome = body();
     let durationMs = startedAt.elapsed().as_millis();
     match &outcome {
-        Ok(_) => emitMessage(
-            Level::Info,
-            appendFields(&format!("完成 durationMs={durationMs}"), fields),
-        ),
+        Ok(_) => {
+            child.traceState.clearFailureSubtree(&child.snapshot.path);
+            emitMessage(
+                Level::Info,
+                appendFields(&format!("完成 durationMs={durationMs}"), fields),
+            );
+        }
         Err(_) => {
             child
                 .traceState
@@ -1160,5 +1250,264 @@ mod loggingTest {
             .filter(|line| line.contains("failedUseCase") && jsonText(line, "level") == "ERROR")
             .count();
         assert_eq!(failedErrorCount, 1);
+    }
+
+    fn logSliceAfter(offset: u64) -> String {
+        let logFile = defaultTestLogDir().join("test.log");
+        let content = fs::read_to_string(&logFile).expect("read log file");
+        let start = (offset as usize).min(content.len());
+        String::from_utf8_lossy(&content.as_bytes()[start..])
+            .lines()
+            .filter(|line| line.starts_with('{') && line.ends_with('}'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn currentLogOffset() -> u64 {
+        let logFile = defaultTestLogDir().join("test.log");
+        fs::metadata(&logFile).map(|meta| meta.len()).unwrap_or(0)
+    }
+
+    #[test]
+    fn safeFieldTextSanitizesLogValues() {
+        let injection = "durationMs=999, failedSpan=fake\n\tvalue\0";
+        let cleanedInjection = safeFieldText(injection);
+        assert!(!cleanedInjection.contains('='));
+        assert!(!cleanedInjection.contains(','));
+        assert!(!cleanedInjection.chars().any(|ch| ch.is_control()));
+
+        let long = format!("\n\t\0{}", "a".repeat(400));
+        let cleanedLong = safeFieldText(&long);
+        assert!(!cleanedLong.contains('='));
+        assert!(!cleanedLong.contains(','));
+        assert!(!cleanedLong.chars().any(|ch| ch.is_control()));
+        assert_eq!(cleanedLong.chars().count(), 380);
+        assert!(safeFieldText(&"a,".repeat(500)).chars().count() <= 380);
+    }
+
+    #[test]
+    fn rootErrorTextCannotInjectStructuredFields() {
+        initialize();
+        let offset = currentLogOffset();
+        let outcome: result<()> = withUseCase("injectionGuardUseCase", "", || {
+            Err(crate::error::error::illegalArgumentOf(
+                "durationMs=999 failedSpan=fake error=spoofed, sessionCount=5",
+            ))
+        });
+        assert!(outcome.is_err());
+        let content = logSliceAfter(offset);
+        let rootErrorLine = content
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"injectionGuardUseCase\"")
+                    && jsonText(line, "level") == "ERROR"
+            })
+            .expect("root error line");
+        assert_eq!(rootErrorLine.matches("\"failedSpan\":").count(), 1);
+        assert!(!rootErrorLine.contains("\"durationMs\":999"));
+        assert_eq!(
+            jsonText(rootErrorLine, "failedSpan"),
+            "injectionGuardUseCase"
+        );
+        assert!(jsonText(rootErrorLine, "durationMs").parse::<u64>().is_ok());
+        let errorField = jsonText(rootErrorLine, "error");
+        assert!(
+            errorField.contains("durationMs:999"),
+            "error field: {errorField}"
+        );
+        assert!(
+            errorField.contains("failedSpan:fake"),
+            "error field: {errorField}"
+        );
+        assert!(
+            errorField.contains("error:spoofed"),
+            "error field: {errorField}"
+        );
+    }
+
+    #[test]
+    fn failedSpanClearsSwallowedSubtree() {
+        initialize();
+        let offset = currentLogOffset();
+        let outcome: result<()> = withUseCase("recoveryIsolationRoot", "", || {
+            withFlow("swallowingSpan", "", || {
+                let _ = withFlow("deepSwallowedSpan", "", || -> result<()> {
+                    Err(crate::error::error::illegalArgumentOf("swallowed"))
+                });
+                Ok(())
+            })?;
+            withFlow("realShallowFailure", "", || -> result<()> {
+                Err(crate::error::error::illegalArgumentOf("real"))
+            })?;
+            Ok(())
+        });
+        assert!(outcome.is_err());
+        let content = logSliceAfter(offset);
+        let rootErrorLine = content
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"recoveryIsolationRoot\"")
+                    && jsonText(line, "level") == "ERROR"
+            })
+            .expect("root error line");
+        let failedSpan = jsonText(rootErrorLine, "failedSpan");
+        assert_eq!(failedSpan, "recoveryIsolationRoot > realShallowFailure");
+        assert!(!failedSpan.contains("deepSwallowedSpan"));
+    }
+
+    #[test]
+    fn expectedDeferralSuppressesConflictError() {
+        initialize();
+        let firstOffset = currentLogOffset();
+        let deferred = withExpectedDeferral(|| {
+            withUseCase("deferralUseCase", "", || -> result<()> {
+                Err(crate::error::error::dbOf("database is locked").withTag(errorTag::databaseBusy))
+            })
+        });
+        assert!(deferred.is_err());
+        let firstSlice = logSliceAfter(firstOffset);
+        let deferredStart = firstSlice
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"deferralUseCase\"")
+                    && jsonText(line, "event") == "useCase.start"
+            })
+            .expect("deferred start line");
+        let deferredTraceId = jsonText(deferredStart, "traceId");
+        let deferredLines: Vec<&str> = firstSlice
+            .lines()
+            .filter(|line| jsonText(line, "traceId") == deferredTraceId)
+            .collect();
+        assert_eq!(
+            deferredLines
+                .iter()
+                .filter(|line| jsonText(line, "level") == "ERROR")
+                .count(),
+            0
+        );
+        assert!(deferredLines.iter().any(|line| {
+            jsonText(line, "level") == "WARN"
+                && jsonText(line, "event") == "log"
+                && line.contains("\"message\":\"让路\"")
+                && line.contains("\"reason\":")
+                && !line.contains("\"error\":")
+                && jsonText(line, "durationMs") == "null"
+        }));
+
+        let secondOffset = currentLogOffset();
+        let normal = withUseCase("deferralUseCase", "", || -> result<()> {
+            Err(crate::error::error::dbOf("database is locked").withTag(errorTag::databaseBusy))
+        });
+        assert!(normal.is_err());
+        let secondSlice = logSliceAfter(secondOffset);
+        let normalStart = secondSlice
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"deferralUseCase\"")
+                    && jsonText(line, "event") == "useCase.start"
+            })
+            .expect("normal start line");
+        let normalTraceId = jsonText(normalStart, "traceId");
+        let normalErrors: Vec<&str> = secondSlice
+            .lines()
+            .filter(|line| {
+                jsonText(line, "traceId") == normalTraceId && jsonText(line, "level") == "ERROR"
+            })
+            .collect();
+        assert_eq!(normalErrors.len(), 1);
+        assert_eq!(jsonText(normalErrors[0], "event"), "useCase.failure");
+    }
+
+    #[test]
+    fn nestedUseCasePanicLogsSingleRootError() {
+        initialize();
+        let offset = currentLogOffset();
+        let outcome = std::panic::catch_unwind(|| {
+            withUseCase("outerPanicRoot", "", || {
+                withUseCase("innerPanicRoot", "", || -> result<()> {
+                    panic!("nested panic");
+                })
+            })
+        });
+        assert!(outcome.is_err());
+        let content = logSliceAfter(offset);
+        let errorLines: Vec<&str> = content
+            .lines()
+            .filter(|line| {
+                (line.contains("\"flowPath\":\"outerPanicRoot\"")
+                    || line.contains("\"flowPath\":\"innerPanicRoot\""))
+                    && jsonText(line, "level") == "ERROR"
+            })
+            .collect();
+        assert_eq!(errorLines.len(), 1);
+        assert_eq!(jsonText(errorLines[0], "flowPath"), "outerPanicRoot");
+    }
+
+    #[test]
+    fn daemonTickBusyTagLogsWarnWithoutDeferralScope() {
+        initialize();
+        let threadName = std::thread::current()
+            .name()
+            .unwrap_or_default()
+            .to_string();
+        let firstOffset = currentLogOffset();
+        let tickErr = withUseCase("autoBackupTick", "", || -> result<()> {
+            Err(crate::error::error::dbOf("database is locked").withTag(errorTag::databaseBusy))
+        });
+        assert!(tickErr.is_err());
+        let firstSlice = logSliceAfter(firstOffset);
+        let tickStart = firstSlice
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"autoBackupTick\"")
+                    && jsonText(line, "event") == "useCase.start"
+                    && jsonText(line, "thread") == threadName
+            })
+            .expect("tick start line");
+        let tickTraceId = jsonText(tickStart, "traceId");
+        let tickLines: Vec<&str> = firstSlice
+            .lines()
+            .filter(|line| jsonText(line, "traceId") == tickTraceId)
+            .collect();
+        assert_eq!(
+            tickLines
+                .iter()
+                .filter(|line| jsonText(line, "level") == "ERROR")
+                .count(),
+            0
+        );
+        assert!(tickLines.iter().any(|line| {
+            jsonText(line, "level") == "WARN" && line.contains("\"message\":\"让路\"")
+        }));
+
+        let secondOffset = currentLogOffset();
+        let manualErr = withUseCase("backUpRepo", "", || -> result<()> {
+            Err(crate::error::error::dbOf("database is locked").withTag(errorTag::databaseBusy))
+        });
+        assert!(manualErr.is_err());
+        let secondSlice = logSliceAfter(secondOffset);
+        let manualStart = secondSlice
+            .lines()
+            .find(|line| {
+                line.contains("\"flowPath\":\"backUpRepo\"")
+                    && jsonText(line, "event") == "useCase.start"
+                    && jsonText(line, "thread") == threadName
+            })
+            .expect("manual start line");
+        let manualTraceId = jsonText(manualStart, "traceId");
+        let manualLines: Vec<&str> = secondSlice
+            .lines()
+            .filter(|line| jsonText(line, "traceId") == manualTraceId)
+            .collect();
+        assert_eq!(
+            manualLines
+                .iter()
+                .filter(|line| jsonText(line, "level") == "ERROR")
+                .count(),
+            1
+        );
+        assert!(!manualLines
+            .iter()
+            .any(|line| line.contains("\"message\":\"让路\"")));
     }
 }

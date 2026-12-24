@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::error;
+use crate::error::errorCode;
 use crate::error::result;
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::repository::others::metainfo::file;
@@ -265,7 +266,7 @@ impl version {
             "version 备份内容准备开始: repoId={}, versionId={}, targetPath={}",
             self.repoId,
             self.versionId,
-            targetRoot.display()
+            logging::safeFieldText(&targetRoot.display().to_string())
         );
 
         let scanned = Self::scanTargetTree(&targetRoot, self.versionId, self.repoId)?;
@@ -283,13 +284,25 @@ impl version {
         );
         self.tempChunkFolderPath = Some(tempChunkFolderPath.clone());
         if tempChunkFolderPath.exists() {
-            std::fs::remove_dir_all(&tempChunkFolderPath)?;
+            std::fs::remove_dir_all(&tempChunkFolderPath).map_err(|e| {
+                error::from(e)
+                    .withCode(errorCode::backupStorageUnavailable)
+                    .withFailedPath(&tempChunkFolderPath)
+            })?;
         }
-        std::fs::create_dir_all(&tempChunkFolderPath)?;
+        std::fs::create_dir_all(&tempChunkFolderPath).map_err(|e| {
+            error::from(e)
+                .withCode(errorCode::backupStorageUnavailable)
+                .withFailedPath(&tempChunkFolderPath)
+        })?;
+        let mut initGuard = initTempGuard {
+            path: tempChunkFolderPath.clone(),
+            cleanupOnDrop: true,
+        };
         log::debug!(
             "version 临时 chunk 目录已准备: versionId={}, tempPath={}",
             self.versionId,
-            tempChunkFolderPath.display()
+            logging::safeFieldText(&tempChunkFolderPath.display().to_string())
         );
 
         if !self.files.is_empty() {
@@ -302,8 +315,11 @@ impl version {
             );
             let queue: std::sync::Mutex<Vec<(usize, file)>> =
                 std::sync::Mutex::new(files.into_iter().enumerate().collect());
-            let results: std::sync::Mutex<Vec<Option<file>>> =
-                std::sync::Mutex::new((0..queue.lock().unwrap().len()).map(|_| None).collect());
+            let results: std::sync::Mutex<Vec<Option<file>>> = std::sync::Mutex::new(
+                (0..queue.lock().unwrap_or_else(|p| p.into_inner()).len())
+                    .map(|_| None)
+                    .collect(),
+            );
             let error: std::sync::Mutex<Option<error>> = std::sync::Mutex::new(None);
             let targetRootRef: &Path = &targetRoot;
             let chunkHashsRef: &HashSet<String> = &self.chunkHashsOfRepo;
@@ -311,21 +327,22 @@ impl version {
             let tempChunkFolderRef: &Path = &tempChunkFolderPath;
 
             let workerContext = logging::captureContext();
-            std::thread::scope(|scope| {
+            let scopeOutcome: result<()> = std::thread::scope(|scope| -> result<()> {
+                let mut handles = Vec::with_capacity(parallelism);
                 for workerIndex in 0..parallelism {
                     let queue = &queue;
                     let results = &results;
                     let error = &error;
                     let context = workerContext.clone();
-                    std::thread::Builder::new()
+                    match std::thread::Builder::new()
                         .name(format!("versionWorker-{workerIndex}"))
                         .spawn_scoped(scope, move || {
                             logging::withCapturedContext(context, || loop {
-                                if error.lock().unwrap().is_some() {
+                                if error.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
                                     break;
                                 }
                                 let item = {
-                                    let mut q = queue.lock().unwrap();
+                                    let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
                                     q.pop()
                                 };
                                 let (index, mut file) = match item {
@@ -341,37 +358,75 @@ impl version {
                                 );
                                 match outcome {
                                     Ok(()) => {
-                                        results.lock().unwrap()[index] = Some(file);
+                                        results.lock().unwrap_or_else(|p| p.into_inner())[index] =
+                                            Some(file);
                                     }
                                     Err(e) => {
-                                        let mut err = error.lock().unwrap();
+                                        let mut err =
+                                            error.lock().unwrap_or_else(|p| p.into_inner());
                                         if err.is_none() {
                                             *err = Some(e);
+                                        } else {
+                                            log::warn!(
+                                                "version worker 并发失败: reason={}",
+                                                logging::safeFieldText(&e.to_string())
+                                            );
                                         }
                                         break;
                                     }
                                 }
                             })
-                        })
-                        .expect("version worker 线程创建失败");
+                        }) {
+                        Ok(handle) => handles.push(handle),
+                        Err(ioErr) => {
+                            let spawnError = error::from(ioErr).withCode(errorCode::internal);
+                            let mut slot = error.lock().unwrap_or_else(|p| p.into_inner());
+                            if slot.is_none() {
+                                *slot = Some(spawnError);
+                            } else {
+                                log::warn!(
+                                    "version worker 线程创建失败: reason={}",
+                                    logging::safeFieldText(&spawnError.to_string())
+                                );
+                            }
+                            break;
+                        }
+                    }
                 }
+                for handle in handles {
+                    if let Err(payload) = handle.join() {
+                        let raw = payload
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                            .unwrap_or_else(|| "unknown panic".to_string());
+                        let reason = logging::safeFieldText(&raw);
+                        log::warn!("version worker 线程异常: reason={reason}");
+                        let mut slot = error.lock().unwrap_or_else(|p| p.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(error::otherOf(format!("version worker panic: {reason}")));
+                        }
+                    }
+                }
+                Ok(())
             });
 
-            if let Some(e) = error.into_inner().unwrap() {
+            if let Some(e) = error.into_inner().unwrap_or_else(|p| p.into_inner()) {
                 log::debug!(
-                    "version 备份内容准备失败，清理临时目录: repoId={}, versionId={}, error={e}",
+                    "version 备份内容准备失败，清理临时目录: repoId={}, versionId={}, reason={}",
                     self.repoId,
-                    self.versionId
+                    self.versionId,
+                    logging::safeFieldText(&e.to_string())
                 );
-                let _ = std::fs::remove_dir_all(&tempChunkFolderPath);
                 return Err(e);
             }
+            scopeOutcome?;
             self.files = results
                 .into_inner()
-                .unwrap()
+                .unwrap_or_else(|p| p.into_inner())
                 .into_iter()
-                .map(|f| f.expect("每个文件都成功备份"))
-                .collect();
+                .map(|f| f.ok_or_else(|| error::otherOf("version worker 未产出备份结果")))
+                .collect::<result<Vec<file>>>()?;
         }
 
         /* 本实例自此装满了内容：chunk 顺序表与内部身份都已在各 File 身上。 */
@@ -382,6 +437,7 @@ impl version {
             self.versionId,
             self.files.len()
         );
+        initGuard.cleanupOnDrop = false;
         Ok(())
     }
 
@@ -437,7 +493,7 @@ impl version {
             "version 还原开始: repoId={}, versionId={}, targetPath={}, singleFile={}",
             self.repoId,
             self.versionId,
-            targetPath.display(),
+            logging::safeFieldText(&targetPath.display().to_string()),
             self.folderStructure.is_none()
         );
         self.requireScope(loadScope::content, "restoreTo")?;
@@ -454,7 +510,7 @@ impl version {
                 "version 还原完成(单文件): repoId={}, versionId={}, targetPath={}",
                 self.repoId,
                 self.versionId,
-                targetPath.display()
+                logging::safeFieldText(&targetPath.display().to_string())
             );
             return Ok(());
         }
@@ -469,9 +525,28 @@ impl version {
             "version 还原完成(目录): repoId={}, versionId={}, targetPath={}, files={}",
             self.repoId,
             self.versionId,
-            targetPath.display(),
+            logging::safeFieldText(&targetPath.display().to_string()),
             self.files.len()
         );
         Ok(())
+    }
+}
+
+struct initTempGuard {
+    path: PathBuf,
+    cleanupOnDrop: bool,
+}
+
+impl Drop for initTempGuard {
+    fn drop(&mut self) {
+        if self.cleanupOnDrop && self.path.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&self.path) {
+                log::warn!(
+                    "临时 chunk 目录清理失败: path={}, reason={}",
+                    logging::safeFieldText(&self.path.display().to_string()),
+                    logging::safeFieldText(&e.to_string())
+                );
+            }
+        }
     }
 }

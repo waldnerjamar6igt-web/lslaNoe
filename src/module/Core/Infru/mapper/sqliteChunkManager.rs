@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::error::{error, result};
+use crate::error::{error, errorCode, result};
 use crate::module::Core::domain::mapper::chunkManager;
 use crate::module::Core::domain::repository::repo::repo;
 use crate::module::Core::Infru::system::logging;
 
-use super::sqliteStoreModule::sqliteError;
+use super::sqliteStoreModule::mapSqliteError;
 use super::sqliteStoreModule::sqliteStore;
 
 #[derive(Clone)]
@@ -47,7 +47,7 @@ impl chunkManager for sqliteChunkManager {
                 "INSERT OR IGNORE INTO chunks (repo_id, chunk_hash, content, size) VALUES (?1, ?2, ?3, ?4)",
                 params![repoId, chunkHash, content, size],
             )
-            .map_err(|e| sqliteError("写 chunk 失败", e))?;
+            .map_err(|e| mapSqliteError("写 chunk 失败", e))?;
             Ok(())
         })
     }
@@ -61,7 +61,7 @@ impl chunkManager for sqliteChunkManager {
                     |row| row.get::<_, Vec<u8>>(0),
                 )
                 .optional()
-                .map_err(|e| sqliteError("读 chunk 失败", e))?;
+                .map_err(|e| mapSqliteError("读 chunk 失败", e))?;
             match content {
                 Some(bytes) => {
                     log::debug!(
@@ -84,13 +84,31 @@ impl chunkManager for sqliteChunkManager {
 
     fn insertChunk(&self, repoId: i64, tempChunkFolderPath: &Path) -> result<()> {
         let mut pending: Vec<(String, Vec<u8>)> = Vec::new();
-        for entry in std::fs::read_dir(tempChunkFolderPath)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
+        for entry in std::fs::read_dir(tempChunkFolderPath).map_err(|e| {
+            error::from(e)
+                .withCode(errorCode::backupStorageUnavailable)
+                .withFailedPath(tempChunkFolderPath)
+        })? {
+            let entry = entry.map_err(|e| {
+                error::from(e)
+                    .withCode(errorCode::backupStorageUnavailable)
+                    .withFailedPath(tempChunkFolderPath)
+            })?;
+            let entryPath = entry.path();
+            let fileType = entry.file_type().map_err(|e| {
+                error::from(e)
+                    .withCode(errorCode::backupStorageUnavailable)
+                    .withFailedPath(&entryPath)
+            })?;
+            if !fileType.is_file() {
                 continue;
             }
             let chunkHash = entry.file_name().to_string_lossy().into_owned();
-            let content = std::fs::read(entry.path())?;
+            let content = std::fs::read(&entryPath).map_err(|e| {
+                error::from(e)
+                    .withCode(errorCode::backupStorageUnavailable)
+                    .withFailedPath(&entryPath)
+            })?;
             pending.push((chunkHash, content));
         }
         let count = pending.len();
@@ -99,11 +117,11 @@ impl chunkManager for sqliteChunkManager {
                 .prepare(
                     "INSERT OR IGNORE INTO chunks (repo_id, chunk_hash, content, size) VALUES (?1, ?2, ?3, ?4)",
                 )
-                .map_err(|e| sqliteError("准备 chunk 入库语句失败", e))?;
+                .map_err(|e| mapSqliteError("准备 chunk 入库语句失败", e))?;
             for (chunkHash, content) in &pending {
                 let size = content.len() as i64;
                 stmt.execute(params![repoId, chunkHash, content, size])
-                    .map_err(|e| sqliteError("临时目录 chunk 入库失败", e))?;
+                    .map_err(|e| mapSqliteError("临时目录 chunk 入库失败", e))?;
             }
             Ok(())
         })?;
@@ -124,10 +142,10 @@ impl chunkManager for sqliteChunkManager {
         self.store.withAtomicConnection(|conn| {
             let mut stmt = conn
                 .prepare("DELETE FROM chunks WHERE repo_id = ?1 AND chunk_hash = ?2")
-                .map_err(|e| sqliteError("准备清理无头 chunk 语句失败", e))?;
+                .map_err(|e| mapSqliteError("准备清理无头 chunk 语句失败", e))?;
             for chunkHash in &waiting {
                 stmt.execute(params![repo.getRepoId(), chunkHash])
-                    .map_err(|e| sqliteError("清理无头 chunk 失败", e))?;
+                    .map_err(|e| mapSqliteError("清理无头 chunk 失败", e))?;
             }
             Ok(())
         })
@@ -137,7 +155,7 @@ impl chunkManager for sqliteChunkManager {
         log::debug!("sqliteChunkManager 清空仓库 chunk: repoId={repoId}");
         self.store.withConnection(|conn| {
             conn.execute("DELETE FROM chunks WHERE repo_id = ?1", params![repoId])
-                .map_err(|e| sqliteError("删除仓库 chunk 失败", e))?;
+                .map_err(|e| mapSqliteError("删除仓库 chunk 失败", e))?;
             Ok(())
         })
     }
@@ -146,13 +164,13 @@ impl chunkManager for sqliteChunkManager {
         self.store.withConnection(|conn| {
             let mut stmt = conn
                 .prepare("SELECT chunk_hash FROM chunks WHERE repo_id = ?1")
-                .map_err(|e| sqliteError("准备 chunk hash 列表查询失败", e))?;
+                .map_err(|e| mapSqliteError("准备 chunk hash 列表查询失败", e))?;
             let rows = stmt
                 .query_map(params![repoId], |row| row.get::<_, String>(0))
-                .map_err(|e| sqliteError("查询 chunk hash 列表失败", e))?;
+                .map_err(|e| mapSqliteError("查询 chunk hash 列表失败", e))?;
             let mut out = HashSet::new();
             for row in rows {
-                out.insert(row.map_err(|e| sqliteError("读取 chunk hash 行失败", e))?);
+                out.insert(row.map_err(|e| mapSqliteError("读取 chunk hash 行失败", e))?);
             }
             Ok(out)
         })
@@ -162,16 +180,16 @@ impl chunkManager for sqliteChunkManager {
         self.store.withConnection(|conn| {
             let mut stmt = conn
                 .prepare("SELECT chunk_hash, content FROM chunks WHERE repo_id = ?1")
-                .map_err(|e| sqliteError("准备仓库 chunk 字节查询失败", e))?;
+                .map_err(|e| mapSqliteError("准备仓库 chunk 字节查询失败", e))?;
             let rows = stmt
                 .query_map(params![repoId], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
                 })
-                .map_err(|e| sqliteError("查询仓库 chunk 字节失败", e))?;
+                .map_err(|e| mapSqliteError("查询仓库 chunk 字节失败", e))?;
             let mut out = HashMap::new();
             for row in rows {
                 let (hash, content) =
-                    row.map_err(|e| sqliteError("读取仓库 chunk 字节行失败", e))?;
+                    row.map_err(|e| mapSqliteError("读取仓库 chunk 字节行失败", e))?;
                 out.insert(hash, content);
             }
             Ok(out)

@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::error::error;
+use crate::error::{error, errorClass, errorCode};
 
 /* 稳定错误码。字符串形式见 name()，供协议输出与文档引用。 */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,43 @@ impl From<error> for apiError {
             error::db(message) => Self::of(apiErrorCode::db, message),
             error::unsupported(message) => Self::of(apiErrorCode::unsupported, message),
             error::other(message) => Self::of(apiErrorCode::other, message),
+            _ => {
+                let code = match value.code() {
+                    errorCode::illegalState | errorCode::repoNotFound => apiErrorCode::illegalState,
+                    errorCode::illegalArgument => apiErrorCode::illegalArgument,
+                    errorCode::backupPathUnreachable => apiErrorCode::backupPathUnreachable,
+                    errorCode::backupSourceUnreadable => apiErrorCode::io,
+                    errorCode::backupStorageUnavailable | errorCode::backupPersistFailed => {
+                        apiErrorCode::db
+                    }
+                    errorCode::unsupported => apiErrorCode::unsupported,
+                    errorCode::parseError => apiErrorCode::parseError,
+                    errorCode::internal => {
+                        if value
+                            .chain()
+                            .any(|node| node.downcast_ref::<rusqlite::Error>().is_some())
+                        {
+                            apiErrorCode::db
+                        } else {
+                            apiErrorCode::other
+                        }
+                    }
+                };
+                let message = match value.class() {
+                    errorClass::infrastructure | errorClass::bug => {
+                        value.code().userMessage().to_string()
+                    }
+                    errorClass::business | errorClass::boundary => value
+                        .to_string()
+                        .chars()
+                        .map(|ch| if ch.is_control() { ' ' } else { ch })
+                        .collect::<String>()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                };
+                Self::of(code, message)
+            }
         }
     }
 }
@@ -82,3 +119,45 @@ impl std::error::Error for apiError {}
 
 /* API 层统一结果别名。 */
 pub type apiResult<t> = std::result::Result<t, apiError>;
+
+#[cfg(test)]
+mod apiErrorFromTests {
+    use super::{apiError, apiErrorCode};
+    use crate::error::{error, errorCode, failureEffect};
+
+    #[test]
+    fn rollbackFailureMapsToDbWithoutLeakingInnerVariantOrSql() {
+        let combined = error::rollbackFailure(
+            error::illegalStateOf("模拟业务状态错误 detail"),
+            error::dbOf("SQLITE_BUSY database is locked /secret/db.sqlite"),
+        );
+        assert_eq!(combined.effect(), failureEffect::unconfirmed);
+        let apiErr = apiError::from(combined);
+        assert_eq!(apiErr.code, apiErrorCode::db);
+        assert_eq!(apiErr.message, errorCode::backupPersistFailed.userMessage());
+        assert!(!apiErr.message.contains("SQLITE_BUSY"));
+        assert!(!apiErr.message.contains("/secret/db.sqlite"));
+    }
+
+    #[test]
+    fn storageUnavailableUsesFixedUserMessageWhileBusinessKeepsDetail() {
+        let storageErr = error::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied /secret/cache",
+        ))
+        .withCode(errorCode::backupStorageUnavailable);
+        let storageApi = apiError::from(storageErr);
+        assert_eq!(storageApi.code, apiErrorCode::db);
+        assert_eq!(
+            storageApi.message,
+            errorCode::backupStorageUnavailable.userMessage()
+        );
+        assert!(!storageApi.message.contains("denied"));
+
+        let repoMissing =
+            error::illegalStateOf("库里没有这个 repo: 99").withCode(errorCode::repoNotFound);
+        let repoApi = apiError::from(repoMissing);
+        assert_eq!(repoApi.code, apiErrorCode::illegalState);
+        assert!(repoApi.message.contains("库里没有这个 repo: 99"));
+    }
+}

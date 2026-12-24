@@ -830,3 +830,437 @@ fn 多线程全场景压力下数据一致且无死锁() {
     fs::remove_dir_all(&root1).unwrap();
     fs::remove_dir_all(&root2).unwrap();
 }
+
+mod tx_error_boundary_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    use lslaNoe::error::{errorCode, failureEffect};
+    use lslaNoe::module::Core::applicationService::commandService::commandPorts;
+    use lslaNoe::module::Core::applicationService::lock::repoLockManager;
+    use lslaNoe::module::Core::applicationService::queryService::{chunkUsageVO, versionVO};
+    use lslaNoe::module::Core::domain::mapper::{commandMapper, queryMapper};
+    use lslaNoe::module::Core::domain::repository::version::version;
+    use lslaNoe::module::Core::Infru::system::logging;
+    use stressSupport::stressMapper;
+
+    struct TxFaultMapper<M> {
+        inner: M,
+        fail_commit: bool,
+        fail_rollback: bool,
+        fail_finish_version: bool,
+        panic_body: bool,
+    }
+
+    impl<M> TxFaultMapper<M> {
+        fn new(inner: M) -> Self {
+            Self {
+                inner,
+                fail_commit: false,
+                fail_rollback: false,
+                fail_finish_version: false,
+                panic_body: false,
+            }
+        }
+    }
+
+    impl<M: commandMapper + queryMapper> commandMapper for TxFaultMapper<M> {
+        fn generateRepo(&mut self) -> result<repo> {
+            self.inner.generateRepo()
+        }
+
+        fn getRepoForCleanChunk(&mut self, repoId: i64) -> result<repo> {
+            self.inner.getRepoForCleanChunk(repoId)
+        }
+
+        fn save(&mut self, repo: &repo) -> result<()> {
+            self.inner.save(repo)
+        }
+
+        fn generateVersion(&mut self, repoId: i64) -> result<version> {
+            if self.panic_body {
+                panic!("模拟事务内不变量 panic");
+            }
+            self.inner.generateVersion(repoId)
+        }
+
+        fn getVersionForRestore(&mut self, versionId: i64) -> result<version> {
+            self.inner.getVersionForRestore(versionId)
+        }
+
+        fn finishGenerateVersion(&mut self, version: &version) -> result<()> {
+            if self.fail_finish_version {
+                return Err(error::illegalStateOf("注入业务写失败"));
+            }
+            self.inner.finishGenerateVersion(version)
+        }
+
+        fn removeVersion(&mut self, versionId: i64) -> result<i64> {
+            self.inner.removeVersion(versionId)
+        }
+
+        fn removeRepo(&mut self, repoId: i64) -> result<()> {
+            self.inner.removeRepo(repoId)
+        }
+
+        fn saveForCleanHeadLessChunk(&mut self, repo: &mut repo) -> result<()> {
+            self.inner.saveForCleanHeadLessChunk(repo)
+        }
+
+        fn beginTransaction(&mut self) -> result<()> {
+            self.inner.beginTransaction()
+        }
+
+        fn commitTransaction(&mut self) -> result<()> {
+            if self.fail_commit {
+                return Err(error::dbOf("模拟提交失败"));
+            }
+            self.inner.commitTransaction()
+        }
+
+        fn rollbackTransaction(&mut self) -> result<()> {
+            let realRb = self.inner.rollbackTransaction();
+            if self.fail_rollback {
+                return Err(error::dbOf("模拟回滚失败"));
+            }
+            realRb
+        }
+
+        fn getRepoForMaintainPath(&mut self, repoId: i64) -> result<repo> {
+            self.inner.getRepoForMaintainPath(repoId)
+        }
+
+        fn getRepoForMaintainPathStatus(&mut self, repoId: i64) -> result<repo> {
+            self.inner.getRepoForMaintainPathStatus(repoId)
+        }
+
+        fn saveForMaintPthSts(&mut self, repo: &repo) -> result<()> {
+            self.inner.saveForMaintPthSts(repo)
+        }
+    }
+
+    impl<M: queryMapper> queryMapper for TxFaultMapper<M> {
+        fn listRepos(&self) -> result<Vec<repo>> {
+            self.inner.listRepos()
+        }
+
+        fn getRepo(&self, repoId: i64) -> result<Option<repo>> {
+            self.inner.getRepo(repoId)
+        }
+
+        fn listVersionIds(&self, repoId: i64) -> result<Vec<i64>> {
+            self.inner.listVersionIds(repoId)
+        }
+
+        fn getVersionIdentity(&self, versionId: i64) -> result<Option<version>> {
+            self.inner.getVersionIdentity(versionId)
+        }
+
+        fn getVersionMetaInfo(&self, versionId: i64) -> result<Option<version>> {
+            self.inner.getVersionMetaInfo(versionId)
+        }
+
+        fn requireFromSameRepo(&self, versionId1: i64, versionId2: i64) -> result<()> {
+            self.inner.requireFromSameRepo(versionId1, versionId2)
+        }
+
+        fn getVersionVoForDiff(&self, versionId: i64) -> result<versionVO> {
+            self.inner.getVersionVoForDiff(versionId)
+        }
+
+        fn getRepoIdForVersion(&self, versionId: i64) -> result<i64> {
+            self.inner.getRepoIdForVersion(versionId)
+        }
+
+        fn listReferencedChunkHashes(
+            &self,
+            repoId: i64,
+            versionId: Option<i64>,
+        ) -> result<HashSet<String>> {
+            self.inner.listReferencedChunkHashes(repoId, versionId)
+        }
+
+        fn listLedgerChunkHashes(&self, repoId: i64) -> result<HashSet<String>> {
+            self.inner.listLedgerChunkHashes(repoId)
+        }
+
+        fn listChunkUsages(
+            &self,
+            repoId: i64,
+            chunkHashes: &[String],
+        ) -> result<Vec<chunkUsageVO>> {
+            self.inner.listChunkUsages(repoId, chunkHashes)
+        }
+
+        fn countReferencedChunksByVersion(
+            &self,
+            repoId: i64,
+            versionIds: &[i64],
+        ) -> result<HashMap<i64, i64>> {
+            self.inner
+                .countReferencedChunksByVersion(repoId, versionIds)
+        }
+
+        fn countReferencedChunksByFile(
+            &self,
+            repoId: i64,
+            versionIds: &[i64],
+        ) -> result<HashMap<(i64, PathBuf), i64>> {
+            self.inner.countReferencedChunksByFile(repoId, versionIds)
+        }
+    }
+
+    struct FaultChunkManager<C> {
+        inner: C,
+        fail_insert: bool,
+        panic_insert: bool,
+    }
+
+    impl<C: chunkManager> chunkManager for FaultChunkManager<C> {
+        fn writeChunk(&self, repoId: i64, chunkHash: &str, content: &[u8]) -> result<()> {
+            self.inner.writeChunk(repoId, chunkHash, content)
+        }
+
+        fn readChunk(&self, repoId: i64, chunkHash: &str) -> result<Vec<u8>> {
+            self.inner.readChunk(repoId, chunkHash)
+        }
+
+        fn insertChunk(&self, repoId: i64, tempChunkFolderPath: &Path) -> result<()> {
+            if self.panic_insert {
+                panic!("注入 chunkInsert panic durationMs=999 failedSpan=fake");
+            }
+            if self.fail_insert {
+                return Err(error::dbOf("模拟 insertChunk 写库失败"));
+            }
+            self.inner.insertChunk(repoId, tempChunkFolderPath)
+        }
+
+        fn saveForCleanHeadLessChunk(&self, repo: &repo) -> result<()> {
+            self.inner.saveForCleanHeadLessChunk(repo)
+        }
+
+        fn removeRepoChunks(&self, repoId: i64) -> result<()> {
+            self.inner.removeRepoChunks(repoId)
+        }
+
+        fn listHashesFor(&self, repoId: i64) -> result<HashSet<String>> {
+            self.inner.listHashesFor(repoId)
+        }
+
+        fn bytesOfRepo(&self, repoId: i64) -> result<HashMap<String, Vec<u8>>> {
+            self.inner.bytesOfRepo(repoId)
+        }
+    }
+
+    fn faultLayer(
+        env: &stressEnvironment,
+        mapper: TxFaultMapper<stressMapper>,
+        chunks: FaultChunkManager<stressChunkManager>,
+    ) -> commandPorts<
+        TxFaultMapper<stressMapper>,
+        TxFaultMapper<stressMapper>,
+        FaultChunkManager<stressChunkManager>,
+        repoLockManager,
+    > {
+        let tempChunkRoot = env.newLayer().tempChunkRoot;
+        commandPorts::new(
+            mapper,
+            TxFaultMapper::new(env.mapper()),
+            chunks,
+            env.lock.clone(),
+            tempChunkRoot,
+        )
+    }
+
+    fn jsonText(line: &str, key: &str) -> String {
+        let prefix = format!("\"{key}\":");
+        let start = line
+            .find(&prefix)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            + prefix.len();
+        let rest = &line[start..];
+        if !rest.starts_with('"') {
+            return rest
+                .split([',', '}'])
+                .next()
+                .unwrap_or_default()
+                .to_string();
+        }
+        let mut output = String::new();
+        let mut chars = rest[1..].chars();
+        while let Some(character) = chars.next() {
+            if character == '"' {
+                break;
+            }
+            if character == '\\' {
+                if let Some(escaped) = chars.next() {
+                    output.push(match escaped {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        other => other,
+                    });
+                }
+            } else {
+                output.push(character);
+            }
+        }
+        output
+    }
+
+    fn testLogPath() -> PathBuf {
+        std::env::temp_dir()
+            .join("lslaNoe-test-logs")
+            .join(std::process::id().to_string())
+            .join("test.log")
+    }
+
+    fn currentLogOffset() -> u64 {
+        fs::metadata(testLogPath())
+            .map(|meta| meta.len())
+            .unwrap_or(0)
+    }
+
+    fn logSliceAfter(offset: u64) -> String {
+        let content = fs::read_to_string(testLogPath()).expect("read log file");
+        let start = (offset as usize).min(content.len());
+        String::from_utf8_lossy(&content.as_bytes()[start..])
+            .lines()
+            .filter(|line| line.starts_with('{') && line.ends_with('}'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn 回滚失败返回unconfirmed而非普通失败() {
+        let env = stressEnvironment::new();
+        let (root, _target, repoId) = createRepo(&env, "tx-boundary-rollback");
+        let mut mapper = TxFaultMapper::new(env.mapper());
+        mapper.fail_rollback = true;
+        mapper.fail_finish_version = true;
+        let mut layer = faultLayer(
+            &env,
+            mapper,
+            FaultChunkManager {
+                inner: env.chunks.clone(),
+                fail_insert: false,
+                panic_insert: false,
+            },
+        );
+
+        let err =
+            commandService::backUpRepo(&mut layer, repoId).expect_err("预期业务写失败叠加回滚失败");
+        assert_eq!(err.effect(), failureEffect::unconfirmed);
+        assert_eq!(err.code(), errorCode::backupPersistFailed);
+        assert!(matches!(err, error::rollback { .. }));
+        let text = err.to_string();
+        assert!(text.contains("注入业务写失败"));
+        assert!(text.contains("模拟回滚失败"));
+        assert!(env.versionIds().is_empty());
+        assert_eq!(fs::read_dir(&layer.tempChunkRoot).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn 提交失败但回滚成功保持noNewVersion且数据库无新版本() {
+        let env = stressEnvironment::new();
+        let (root, _target, repoId) = createRepo(&env, "tx-boundary-commit");
+        let mut mapper = TxFaultMapper::new(env.mapper());
+        mapper.fail_commit = true;
+        let mut layer = faultLayer(
+            &env,
+            mapper,
+            FaultChunkManager {
+                inner: env.chunks.clone(),
+                fail_insert: false,
+                panic_insert: false,
+            },
+        );
+        let tempChunkRoot = layer.tempChunkRoot.clone();
+
+        let err = commandService::backUpRepo(&mut layer, repoId).expect_err("预期提交失败");
+        assert_eq!(err.effect(), failureEffect::noNewVersion);
+        assert!(err.to_string().contains("模拟提交失败"));
+        assert!(env.versionIds().is_empty());
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+
+        let mut normalLayer = env.newLayer();
+        let versionId = commandService::backUpRepo(&mut normalLayer, repoId).unwrap();
+        assert_eq!(env.repoVersionIds(repoId).unwrap(), vec![versionId]);
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn insertChunk线程panic不传播且事务回滚目录清空() {
+        let env = stressEnvironment::new();
+        let (root, _target, repoId) = createRepo(&env, "tx-boundary-chunk-panic");
+        let mut layer = faultLayer(
+            &env,
+            TxFaultMapper::new(env.mapper()),
+            FaultChunkManager {
+                inner: env.chunks.clone(),
+                fail_insert: false,
+                panic_insert: true,
+            },
+        );
+        let tempChunkRoot = layer.tempChunkRoot.clone();
+
+        let err = commandService::backUpRepo(&mut layer, repoId)
+            .expect_err("预期 chunkInsert panic 被转换为 Err");
+        assert_eq!(err.effect(), failureEffect::noNewVersion);
+        assert_eq!(err.code(), errorCode::internal);
+        assert!(env.versionIds().is_empty());
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+
+        let mut normalLayer = env.newLayer();
+        let versionId = commandService::backUpRepo(&mut normalLayer, repoId).unwrap();
+        assert_eq!(env.repoVersionIds(repoId).unwrap(), vec![versionId]);
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn 事务内panic先回滚再unwind且根只记一条ERROR() {
+        logging::initialize();
+        let env = stressEnvironment::new();
+        let (root, _target, repoId) = createRepo(&env, "tx-boundary-body-panic");
+        let mut mapper = TxFaultMapper::new(env.mapper());
+        mapper.panic_body = true;
+        let mut layer = faultLayer(
+            &env,
+            mapper,
+            FaultChunkManager {
+                inner: env.chunks.clone(),
+                fail_insert: false,
+                panic_insert: false,
+            },
+        );
+        let tempChunkRoot = layer.tempChunkRoot.clone();
+        let offset = currentLogOffset();
+
+        let panicOutcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            commandService::backUpRepo(&mut layer, repoId)
+        }));
+        assert!(panicOutcome.is_err(), "预期事务内 panic 向上传播");
+
+        let slice = logSliceAfter(offset);
+        let errorLines: Vec<&str> = slice
+            .lines()
+            .filter(|line| {
+                line.contains("模拟事务内不变量 panic") && jsonText(line, "level") == "ERROR"
+            })
+            .collect();
+        assert_eq!(errorLines.len(), 1);
+        assert_eq!(jsonText(errorLines[0], "event"), "useCase.failure");
+        assert!(!errorLines[0].contains("\"durationMs\":999"));
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+        assert!(env.versionIds().is_empty());
+
+        let mut normalLayer = env.newLayer();
+        let versionId = commandService::backUpRepo(&mut normalLayer, repoId).unwrap();
+        assert_eq!(env.repoVersionIds(repoId).unwrap(), vec![versionId]);
+        assert_eq!(fs::read_dir(&tempChunkRoot).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

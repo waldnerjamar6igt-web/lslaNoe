@@ -4,11 +4,12 @@ use std::time::Duration;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, ErrorCode, OptionalExtension, Row};
 
-use crate::error::{error, result};
+use crate::error::{error, errorCode, result};
 use crate::module::autoBackup::constants::DEFAULT_GLOBAL_INTERVAL_SECS;
 use crate::module::autoBackup::domain::model::{
     OutcomeKind, RunSummary, ScheduleRecord, TriggerKind,
 };
+use crate::module::Core::Infru::mapper::mapSqliteError;
 
 pub struct AutoBackupStore {
     conn: Connection,
@@ -19,15 +20,19 @@ impl AutoBackupStore {
     pub fn open(path: &Path) -> result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    error::from(e)
+                        .withCode(errorCode::backupStorageUnavailable)
+                        .withFailedPath(parent)
+                })?;
             }
         }
         let conn = Connection::open(path)
-            .map_err(|e| error::dbOf(format!("打开自动备份数据库失败: {e}")))?;
+            .map_err(|e| mapSqliteError("打开自动备份数据库失败", e).withFailedPath(path))?;
         conn.busy_timeout(Duration::from_secs(5))
-            .map_err(|e| error::dbOf(format!("设置自动备份 busy_timeout 失败: {e}")))?;
+            .map_err(|e| mapSqliteError("设置自动备份 busy_timeout 失败", e))?;
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
-            .map_err(|e| error::dbOf(format!("设置自动备份连接参数失败: {e}")))?;
+            .map_err(|e| mapSqliteError("设置自动备份连接参数失败", e))?;
         Ok(Self {
             conn,
             dbPath: path.to_path_buf(),
@@ -40,15 +45,15 @@ impl AutoBackupStore {
 
     pub fn probeWriteConflict(&self) -> result<bool> {
         let probeConn = Connection::open(&self.dbPath)
-            .map_err(|e| error::dbOf(format!("打开自动备份冲突探测连接失败: {e}")))?;
+            .map_err(|e| mapSqliteError("打开自动备份冲突探测连接失败", e))?;
         probeConn
             .busy_timeout(Duration::from_millis(200))
-            .map_err(|e| error::dbOf(format!("设置自动备份冲突探测超时失败: {e}")))?;
+            .map_err(|e| mapSqliteError("设置自动备份冲突探测超时失败", e))?;
         match probeConn.execute_batch("BEGIN IMMEDIATE") {
             Ok(()) => {
                 probeConn
                     .execute_batch("ROLLBACK")
-                    .map_err(|e| error::dbOf(format!("释放自动备份冲突探测事务失败: {e}")))?;
+                    .map_err(|e| mapSqliteError("释放自动备份冲突探测事务失败", e))?;
                 Ok(false)
             }
             Err(rusqlite::Error::SqliteFailure(ffiErr, _))
@@ -57,26 +62,26 @@ impl AutoBackupStore {
             {
                 Ok(true)
             }
-            Err(e) => Err(error::dbOf(format!("自动备份冲突探测失败: {e}"))),
+            Err(e) => Err(mapSqliteError("自动备份冲突探测失败", e)),
         }
     }
 
     pub fn beginImmediate(&self) -> result<()> {
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| error::dbOf(format!("开启自动备份写事务失败: {e}")))
+            .map_err(|e| mapSqliteError("开启自动备份写事务失败", e))
     }
 
     pub fn commit(&self) -> result<()> {
         self.conn
             .execute_batch("COMMIT")
-            .map_err(|e| error::dbOf(format!("提交自动备份写事务失败: {e}")))
+            .map_err(|e| mapSqliteError("提交自动备份写事务失败", e))
     }
 
     pub fn rollback(&self) -> result<()> {
         self.conn
             .execute_batch("ROLLBACK")
-            .map_err(|e| error::dbOf(format!("回滚自动备份写事务失败: {e}")))
+            .map_err(|e| mapSqliteError("回滚自动备份写事务失败", e))
     }
 
     pub fn getMeta(&self, key: &str) -> result<Option<String>> {
@@ -87,7 +92,7 @@ impl AutoBackupStore {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取自动备份元数据失败: {e}")))
+            .map_err(|e| mapSqliteError("读取自动备份元数据失败", e))
     }
 
     pub fn setMeta(&self, key: &str, value: &str) -> result<()> {
@@ -96,7 +101,7 @@ impl AutoBackupStore {
                 "INSERT OR REPLACE INTO ab_meta (key, value) VALUES (?1, ?2)",
                 params![key, value],
             )
-            .map_err(|e| error::dbOf(format!("写入自动备份元数据失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入自动备份元数据失败", e))?;
         Ok(())
     }
 
@@ -109,7 +114,7 @@ impl AutoBackupStore {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取自动备份全局间隔失败: {e}")))?;
+            .map_err(|e| mapSqliteError("读取自动备份全局间隔失败", e))?;
         Ok(value.unwrap_or(DEFAULT_GLOBAL_INTERVAL_SECS))
     }
 
@@ -119,7 +124,7 @@ impl AutoBackupStore {
                 "INSERT OR REPLACE INTO ab_config (id, global_interval_secs, updated_at_ms) VALUES (1, ?1, ?2)",
                 params![secs, updatedAtMs],
             )
-            .map_err(|e| error::dbOf(format!("写入自动备份全局间隔失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入自动备份全局间隔失败", e))?;
         Ok(())
     }
 
@@ -129,7 +134,7 @@ impl AutoBackupStore {
                 "UPDATE ab_schedule SET next_run_at_ms = ?1 WHERE enabled = 1 AND interval_override_secs IS NULL",
                 params![nextRunAtMs],
             )
-            .map_err(|e| error::dbOf(format!("重排自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("重排自动备份计划失败", e))?;
         Ok(())
     }
 
@@ -141,18 +146,18 @@ impl AutoBackupStore {
                 rowToSchedule,
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取自动备份计划失败: {e}")))
+            .map_err(|e| mapSqliteError("读取自动备份计划失败", e))
     }
 
     pub fn listSchedules(&self) -> result<Vec<ScheduleRecord>> {
         let mut stmt = self
             .conn
             .prepare("SELECT * FROM ab_schedule ORDER BY repo_id ASC")
-            .map_err(|e| error::dbOf(format!("读取自动备份计划列表失败: {e}")))?;
+            .map_err(|e| mapSqliteError("读取自动备份计划列表失败", e))?;
         let rows = stmt
             .query_map([], rowToSchedule)
-            .map_err(|e| error::dbOf(format!("查询自动备份计划列表失败: {e}")))?;
-        rows.map(|row| row.map_err(|e| error::dbOf(format!("解析自动备份计划失败: {e}"))))
+            .map_err(|e| mapSqliteError("查询自动备份计划列表失败", e))?;
+        rows.map(|row| row.map_err(|e| mapSqliteError("解析自动备份计划失败", e)))
             .collect()
     }
 
@@ -173,11 +178,11 @@ impl AutoBackupStore {
                  END ASC,
                  repo_id ASC",
             )
-            .map_err(|e| error::dbOf(format!("准备查询到期自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("准备查询到期自动备份计划失败", e))?;
         let rows = stmt
             .query_map(params![nowMs], rowToSchedule)
-            .map_err(|e| error::dbOf(format!("查询到期自动备份计划失败: {e}")))?;
-        rows.map(|row| row.map_err(|e| error::dbOf(format!("解析到期自动备份计划失败: {e}"))))
+            .map_err(|e| mapSqliteError("查询到期自动备份计划失败", e))?;
+        rows.map(|row| row.map_err(|e| mapSqliteError("解析到期自动备份计划失败", e)))
             .collect()
     }
 
@@ -201,7 +206,7 @@ impl AutoBackupStore {
                 rowToSchedule,
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取最早到期自动备份计划失败: {e}")))
+            .map_err(|e| mapSqliteError("读取最早到期自动备份计划失败", e))
     }
 
     pub fn insertSchedule(&self, record: &ScheduleRecord) -> result<()> {
@@ -215,7 +220,7 @@ impl AutoBackupStore {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params_from_iter(scheduleParams(record)),
             )
-            .map_err(|e| error::dbOf(format!("插入自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("插入自动备份计划失败", e))?;
         Ok(())
     }
 
@@ -230,7 +235,7 @@ impl AutoBackupStore {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params_from_iter(scheduleParams(record)),
             )
-            .map_err(|e| error::dbOf(format!("写入自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入自动备份计划失败", e))?;
         Ok(())
     }
 
@@ -253,7 +258,7 @@ impl AutoBackupStore {
                  WHERE repo_id = ?1",
                 params_from_iter(scheduleParams(record)),
             )
-            .map_err(|e| error::dbOf(format!("更新自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("更新自动备份计划失败", e))?;
         Ok(())
     }
 
@@ -263,7 +268,7 @@ impl AutoBackupStore {
                 "DELETE FROM ab_schedule WHERE repo_id = ?1",
                 params![repoId],
             )
-            .map_err(|e| error::dbOf(format!("删除自动备份计划失败: {e}")))?;
+            .map_err(|e| mapSqliteError("删除自动备份计划失败", e))?;
         Ok(())
     }
 
@@ -273,14 +278,14 @@ impl AutoBackupStore {
                 "UPDATE ab_schedule SET running_since_ms = NULL WHERE repo_id = ?1",
                 params![repoId],
             )
-            .map_err(|e| error::dbOf(format!("清理自动备份运行占位失败: {e}")))?;
+            .map_err(|e| mapSqliteError("清理自动备份运行占位失败", e))?;
         Ok(())
     }
 
     pub fn clearAllRunningSince(&self) -> result<()> {
         self.conn
             .execute("UPDATE ab_schedule SET running_since_ms = NULL", [])
-            .map_err(|e| error::dbOf(format!("清理自动备份崩溃残留失败: {e}")))?;
+            .map_err(|e| mapSqliteError("清理自动备份崩溃残留失败", e))?;
         Ok(())
     }
 
@@ -296,7 +301,7 @@ impl AutoBackupStore {
                  WHERE repo_id = ?3 AND enabled = 1",
                 params![nowMs, placeholderNextRunAtMs, repoId],
             )
-            .map_err(|e| error::dbOf(format!("认领常规自动备份失败: {e}")))?;
+            .map_err(|e| mapSqliteError("认领常规自动备份失败", e))?;
         Ok(())
     }
 
@@ -307,7 +312,7 @@ impl AutoBackupStore {
                  WHERE repo_id = ?2 AND enabled = 1",
                 params![nowMs, repoId],
             )
-            .map_err(|e| error::dbOf(format!("认领延迟自动备份失败: {e}")))?;
+            .map_err(|e| mapSqliteError("认领延迟自动备份失败", e))?;
         Ok(())
     }
 
@@ -328,7 +333,7 @@ impl AutoBackupStore {
                     summary.message,
                 ],
             )
-            .map_err(|e| error::dbOf(format!("写入自动备份执行记录失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入自动备份执行记录失败", e))?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -340,11 +345,11 @@ impl AutoBackupStore {
                         outcome, version_id, message
                  FROM ab_run WHERE repo_id = ?1 ORDER BY run_id ASC",
             )
-            .map_err(|e| error::dbOf(format!("准备读取自动备份执行记录失败: {e}")))?;
+            .map_err(|e| mapSqliteError("准备读取自动备份执行记录失败", e))?;
         let rows = stmt
             .query_map(params![repoId], rowToRunSummary)
-            .map_err(|e| error::dbOf(format!("读取自动备份执行记录失败: {e}")))?;
-        rows.map(|row| row.map_err(|e| error::dbOf(format!("解析自动备份执行记录失败: {e}"))))
+            .map_err(|e| mapSqliteError("读取自动备份执行记录失败", e))?;
+        rows.map(|row| row.map_err(|e| mapSqliteError("解析自动备份执行记录失败", e)))
             .collect()
     }
 
@@ -356,7 +361,7 @@ impl AutoBackupStore {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
-            .map_err(|e| error::dbOf(format!("读取自动备份后台心跳失败: {e}")))
+            .map_err(|e| mapSqliteError("读取自动备份后台心跳失败", e))
     }
 
     pub fn upsertDaemonHeartbeat(&self, pid: i32, startedAtMs: i64, beatAtMs: i64) -> result<()> {
@@ -366,7 +371,7 @@ impl AutoBackupStore {
                  VALUES (1, ?1, ?2, ?3)",
                 params![pid, startedAtMs, beatAtMs],
             )
-            .map_err(|e| error::dbOf(format!("写入自动备份后台心跳失败: {e}")))?;
+            .map_err(|e| mapSqliteError("写入自动备份后台心跳失败", e))?;
         Ok(())
     }
 }

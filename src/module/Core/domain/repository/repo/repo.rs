@@ -21,6 +21,7 @@ use crate::error::result;
 use crate::module::Core::domain::repository::repo::backupPathUnreachableException;
 use crate::module::Core::domain::repository::repo::pathStatus;
 use crate::module::Core::domain::repository::repo::pathStatusChange;
+use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::pathUtil::pathText;
 use crate::module::Core::Infru::system::pathUtil::resolvePath;
 use crate::module::Core::Infru::system::posix;
@@ -131,7 +132,7 @@ impl repo {
         log::info!(
             "repo 初始化开始: repoId={}, targetPath={}",
             self.repoId,
-            targetPath.display()
+            logging::safeFieldText(&targetPath.display().to_string())
         );
         if let Some(existing) = &self.targetPath {
             return Err(error::illegalStateOf(format!(
@@ -156,7 +157,7 @@ impl repo {
         log::info!(
             "repo 初始化完成: repoId={}, targetPath={}, repoType={:?}",
             self.repoId,
-            targetPath.display(),
+            logging::safeFieldText(&targetPath.display().to_string()),
             self.repoType
         );
         Ok(())
@@ -220,11 +221,15 @@ impl repo {
     pub fn requirePathStatusNormal(&self) -> result<()> {
         let target = self.requireInitialized("备份")?;
         if self.pathStatus != pathStatus::reachable {
-            return Err(error::illegalStateOf(format!(
-                "repo {} 的备份目标路径不可达 , 无法备份: {}",
+            return Err(backupPathUnreachableException::new(
                 self.repoId,
-                pathText(target)
-            )));
+                format!(
+                    "repo {} 的备份目标路径不可达 , 无法备份: {}",
+                    self.repoId,
+                    pathText(target)
+                ),
+            )
+            .into());
         }
         Ok(())
     }

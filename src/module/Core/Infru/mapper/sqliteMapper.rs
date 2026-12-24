@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 
-use crate::error::{error, result};
+use crate::error::{error, errorCode, result};
 use crate::module::Core::applicationService::queryService::chunkUsageVO;
 use crate::module::Core::applicationService::queryService::fileVO;
 use crate::module::Core::applicationService::queryService::folderNodeVO;
@@ -29,7 +29,7 @@ use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::time;
 
 use super::sqliteCodecModule as codec;
-use super::sqliteStoreModule::sqliteError;
+use super::sqliteStoreModule::mapSqliteError;
 use super::sqliteStoreModule::sqliteStore;
 
 #[derive(Clone)]
@@ -100,13 +100,13 @@ fn queryRepoHeader(conn: &Connection, repoId: i64) -> result<Option<repoHeader>>
         },
     )
     .optional()
-    .map_err(|e| sqliteError("查询 repo 失败", e))
+    .map_err(|e| mapSqliteError("查询 repo 失败", e))
 }
 
 fn queryAllRepoHeaders(conn: &Connection) -> result<Vec<repoHeader>> {
     let mut stmt = conn
         .prepare("SELECT repo_id, target_path, generate_time, path_status FROM repos ORDER BY repo_id ASC")
-        .map_err(|e| sqliteError("准备 repo 列表查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 repo 列表查询失败", e))?;
     let rows = stmt
         .query_map([], |row| {
             Ok(repoHeader {
@@ -116,10 +116,10 @@ fn queryAllRepoHeaders(conn: &Connection) -> result<Vec<repoHeader>> {
                 pathStatus: row.get(3)?,
             })
         })
-        .map_err(|e| sqliteError("查询 repo 列表失败", e))?;
+        .map_err(|e| mapSqliteError("查询 repo 列表失败", e))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| sqliteError("读取 repo 列表行失败", e))?);
+        out.push(row.map_err(|e| mapSqliteError("读取 repo 列表行失败", e))?);
     }
     Ok(out)
 }
@@ -127,13 +127,13 @@ fn queryAllRepoHeaders(conn: &Connection) -> result<Vec<repoHeader>> {
 fn loadVersionIds(conn: &Connection, repoId: i64) -> result<Vec<i64>> {
     let mut stmt = conn
         .prepare("SELECT version_id FROM repo_version_refs WHERE repo_id = ?1 ORDER BY position ASC, version_id ASC")
-        .map_err(|e| sqliteError("准备 repo 版本引用查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 repo 版本引用查询失败", e))?;
     let rows = stmt
         .query_map(params![repoId], |row| row.get::<_, i64>(0))
-        .map_err(|e| sqliteError("查询 repo 版本引用失败", e))?;
+        .map_err(|e| mapSqliteError("查询 repo 版本引用失败", e))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| sqliteError("读取 repo 版本引用行失败", e))?);
+        out.push(row.map_err(|e| mapSqliteError("读取 repo 版本引用行失败", e))?);
     }
     Ok(out)
 }
@@ -166,7 +166,7 @@ fn queryVersionHeader(conn: &Connection, versionId: i64) -> result<Option<versio
         },
     )
     .optional()
-    .map_err(|e| sqliteError("查询 version 失败", e))
+    .map_err(|e| mapSqliteError("查询 version 失败", e))
 }
 
 fn loadFolderStructure(conn: &Connection, versionId: i64) -> result<Option<folderStructure>> {
@@ -174,7 +174,7 @@ fn loadFolderStructure(conn: &Connection, versionId: i64) -> result<Option<folde
         .prepare(
             "SELECT node_id, parent_node_id, child_index, relative_path, last_modified_time, permissions, owner, group_name FROM folder_nodes WHERE version_id = ?1 ORDER BY node_id ASC",
         )
-        .map_err(|e| sqliteError("准备 folder_nodes 查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 folder_nodes 查询失败", e))?;
     let rows = stmt
         .query_map(params![versionId], |row| {
             Ok(folderDbRow {
@@ -188,10 +188,10 @@ fn loadFolderStructure(conn: &Connection, versionId: i64) -> result<Option<folde
                 groupName: row.get(7)?,
             })
         })
-        .map_err(|e| sqliteError("查询 folder_nodes 失败", e))?;
+        .map_err(|e| mapSqliteError("查询 folder_nodes 失败", e))?;
     let mut nodeRows = Vec::new();
     for row in rows {
-        nodeRows.push(row.map_err(|e| sqliteError("读取 folder_nodes 行失败", e))?);
+        nodeRows.push(row.map_err(|e| mapSqliteError("读取 folder_nodes 行失败", e))?);
     }
     if nodeRows.is_empty() {
         return Ok(None);
@@ -270,7 +270,7 @@ fn saveFolderStructure(
         "DELETE FROM folder_nodes WHERE version_id = ?1",
         params![versionId],
     )
-    .map_err(|e| sqliteError("清理旧 folder_nodes 失败", e))?;
+    .map_err(|e| mapSqliteError("清理旧 folder_nodes 失败", e))?;
     let Some(root) = folder else {
         return Ok(());
     };
@@ -278,7 +278,7 @@ fn saveFolderStructure(
         .prepare(
             "INSERT INTO folder_nodes (version_id, node_id, parent_node_id, child_index, relative_path, last_modified_time, permissions, owner, group_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
-        .map_err(|e| sqliteError("准备 folder_nodes 写入失败", e))?;
+        .map_err(|e| mapSqliteError("准备 folder_nodes 写入失败", e))?;
     let mut nextNodeId = 0i64;
     insertFolderNode(&mut stmt, versionId, root, None, 0, &mut nextNodeId)
 }
@@ -304,7 +304,7 @@ fn insertFolderNode(
         node.getOwner(),
         node.getGroup(),
     ])
-    .map_err(|e| sqliteError("写 folder_nodes 失败", e))?;
+    .map_err(|e| mapSqliteError("写 folder_nodes 失败", e))?;
     for (index, child) in node.getChildren().iter().enumerate() {
         insertFolderNode(
             stmt,
@@ -323,7 +323,7 @@ fn loadFileRows(conn: &Connection, versionId: i64) -> result<Vec<fileDbRow>> {
         .prepare(
             "SELECT file_index, relative_path, size, last_modified_time, permissions, owner, group_name, file_id, intnl_file_id FROM version_files WHERE version_id = ?1 ORDER BY file_index ASC",
         )
-        .map_err(|e| sqliteError("准备 version_files 查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 version_files 查询失败", e))?;
     let rows = stmt
         .query_map(params![versionId], |row| {
             Ok(fileDbRow {
@@ -338,10 +338,10 @@ fn loadFileRows(conn: &Connection, versionId: i64) -> result<Vec<fileDbRow>> {
                 intnlFileId: row.get(8)?,
             })
         })
-        .map_err(|e| sqliteError("查询 version_files 失败", e))?;
+        .map_err(|e| mapSqliteError("查询 version_files 失败", e))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| sqliteError("读取 version_files 行失败", e))?);
+        out.push(row.map_err(|e| mapSqliteError("读取 version_files 行失败", e))?);
     }
     Ok(out)
 }
@@ -351,15 +351,16 @@ fn loadChunkLists(conn: &Connection, versionId: i64) -> result<HashMap<i64, Vec<
         .prepare(
             "SELECT file_index, chunk_hash FROM file_chunks WHERE version_id = ?1 ORDER BY file_index ASC, chunk_index ASC",
         )
-        .map_err(|e| sqliteError("准备 file_chunks 查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 file_chunks 查询失败", e))?;
     let rows = stmt
         .query_map(params![versionId], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })
-        .map_err(|e| sqliteError("查询 file_chunks 失败", e))?;
+        .map_err(|e| mapSqliteError("查询 file_chunks 失败", e))?;
     let mut out: HashMap<i64, Vec<String>> = HashMap::new();
     for row in rows {
-        let (fileIndex, chunkHash) = row.map_err(|e| sqliteError("读取 file_chunks 行失败", e))?;
+        let (fileIndex, chunkHash) =
+            row.map_err(|e| mapSqliteError("读取 file_chunks 行失败", e))?;
         out.entry(fileIndex).or_default().push(chunkHash);
     }
     Ok(out)
@@ -430,17 +431,17 @@ fn saveFiles(conn: &Connection, versionId: i64, files: &[file]) -> result<()> {
         "DELETE FROM version_files WHERE version_id = ?1",
         params![versionId],
     )
-    .map_err(|e| sqliteError("清理旧 version_files 失败", e))?;
+    .map_err(|e| mapSqliteError("清理旧 version_files 失败", e))?;
     let mut fileStmt = conn
         .prepare(
             "INSERT INTO version_files (version_id, file_index, relative_path, size, last_modified_time, permissions, owner, group_name, file_id, intnl_file_id, is_init_finished) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0)",
         )
-        .map_err(|e| sqliteError("准备 version_files 写入失败", e))?;
+        .map_err(|e| mapSqliteError("准备 version_files 写入失败", e))?;
     let mut chunkStmt = conn
         .prepare(
             "INSERT INTO file_chunks (version_id, file_index, chunk_index, chunk_hash) VALUES (?1, ?2, ?3, ?4)",
         )
-        .map_err(|e| sqliteError("准备 file_chunks 写入失败", e))?;
+        .map_err(|e| mapSqliteError("准备 file_chunks 写入失败", e))?;
     for (index, entry) in files.iter().enumerate() {
         let fileIndex = index as i64;
         fileStmt
@@ -456,11 +457,11 @@ fn saveFiles(conn: &Connection, versionId: i64, files: &[file]) -> result<()> {
                 entry.getFileId(),
                 entry.getIntnlFileId(),
             ])
-            .map_err(|e| sqliteError("写 version_files 失败", e))?;
+            .map_err(|e| mapSqliteError("写 version_files 失败", e))?;
         for (chunkIndex, chunkHash) in entry.getChunkHashList().iter().enumerate() {
             chunkStmt
                 .execute(params![versionId, fileIndex, chunkIndex as i64, chunkHash])
-                .map_err(|e| sqliteError("写 file_chunks 失败", e))?;
+                .map_err(|e| mapSqliteError("写 file_chunks 失败", e))?;
         }
     }
     Ok(())
@@ -469,16 +470,16 @@ fn saveFiles(conn: &Connection, versionId: i64, files: &[file]) -> result<()> {
 fn loadIdentityByChunk(conn: &Connection, repoId: i64) -> result<HashMap<String, HashSet<i64>>> {
     let mut stmt = conn
         .prepare("SELECT chunk_hash, intnl_file_id FROM chunk_identities WHERE repo_id = ?1")
-        .map_err(|e| sqliteError("准备 chunk_identities 查询失败", e))?;
+        .map_err(|e| mapSqliteError("准备 chunk_identities 查询失败", e))?;
     let rows = stmt
         .query_map(params![repoId], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })
-        .map_err(|e| sqliteError("查询 chunk_identities 失败", e))?;
+        .map_err(|e| mapSqliteError("查询 chunk_identities 失败", e))?;
     let mut out: HashMap<String, HashSet<i64>> = HashMap::new();
     for row in rows {
         let (chunkHash, identity) =
-            row.map_err(|e| sqliteError("读取 chunk_identities 行失败", e))?;
+            row.map_err(|e| mapSqliteError("读取 chunk_identities 行失败", e))?;
         out.entry(chunkHash).or_default().insert(identity);
     }
     Ok(out)
@@ -507,7 +508,7 @@ impl commandMapper for sqliteMapper {
                     codec::encodePathStatus(pathStatus::reachable)
                 ],
             )
-            .map_err(|e| sqliteError("写入 repo 失败", e))?;
+            .map_err(|e| mapSqliteError("写入 repo 失败", e))?;
             let repoId = conn.last_insert_rowid();
             log::debug!("sqliteMapper generateRepo: repoId={repoId}");
             Ok(repoFactory::newRepo(
@@ -531,26 +532,26 @@ impl commandMapper for sqliteMapper {
                     .prepare(
                         "SELECT DISTINCT vcr.chunk_hash FROM version_chunk_refs vcr JOIN versions v ON v.version_id = vcr.version_id WHERE v.repo_id = ?1",
                     )
-                    .map_err(|e| sqliteError("准备仓库 chunk 引用查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备仓库 chunk 引用查询失败", e))?;
                 let rows = stmt
                     .query_map(params![repoId], |row| row.get::<_, String>(0))
-                    .map_err(|e| sqliteError("查询仓库 chunk 引用失败", e))?;
+                    .map_err(|e| mapSqliteError("查询仓库 chunk 引用失败", e))?;
                 for row in rows {
                     chunkHashsOfRepo
-                        .insert(row.map_err(|e| sqliteError("读取仓库 chunk 引用行失败", e))?);
+                        .insert(row.map_err(|e| mapSqliteError("读取仓库 chunk 引用行失败", e))?);
                 }
             }
             let mut chunkHashOfRepoHistory: HashSet<String> = HashSet::new();
             {
                 let mut stmt = conn
                     .prepare("SELECT chunk_hash FROM chunk_identities WHERE repo_id = ?1")
-                    .map_err(|e| sqliteError("准备历史身份查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备历史身份查询失败", e))?;
                 let rows = stmt
                     .query_map(params![repoId], |row| row.get::<_, String>(0))
-                    .map_err(|e| sqliteError("查询历史身份失败", e))?;
+                    .map_err(|e| mapSqliteError("查询历史身份失败", e))?;
                 for row in rows {
                     chunkHashOfRepoHistory
-                        .insert(row.map_err(|e| sqliteError("读取历史身份行失败", e))?);
+                        .insert(row.map_err(|e| mapSqliteError("读取历史身份行失败", e))?);
                 }
             }
             let versionIds = loadVersionIds(conn, repoId)?;
@@ -585,20 +586,20 @@ impl commandMapper for sqliteMapper {
                     codec::encodePathStatus(repo.getPathStatus())
                 ],
             )
-            .map_err(|e| sqliteError("保存 repo 失败", e))?;
+            .map_err(|e| mapSqliteError("保存 repo 失败", e))?;
             conn.execute(
                 "DELETE FROM repo_version_refs WHERE repo_id = ?1",
                 params![repo.getRepoId()],
             )
-            .map_err(|e| sqliteError("清理 repo 版本引用失败", e))?;
+            .map_err(|e| mapSqliteError("清理 repo 版本引用失败", e))?;
             let mut stmt = conn
                 .prepare(
                     "INSERT INTO repo_version_refs (repo_id, version_id, position) VALUES (?1, ?2, ?3)",
                 )
-                .map_err(|e| sqliteError("准备 repo 版本引用写入失败", e))?;
+                .map_err(|e| mapSqliteError("准备 repo 版本引用写入失败", e))?;
             for (position, versionId) in repo.getVersionIds().iter().enumerate() {
                 stmt.execute(params![repo.getRepoId(), versionId, position as i64])
-                    .map_err(|e| sqliteError("写 repo 版本引用失败", e))?;
+                    .map_err(|e| mapSqliteError("写 repo 版本引用失败", e))?;
             }
             Ok(())
         })
@@ -618,13 +619,13 @@ impl commandMapper for sqliteMapper {
             for versionId in &versionIds {
                 let mut stmt = conn
                     .prepare("SELECT chunk_hash FROM version_chunk_refs WHERE version_id = ?1")
-                    .map_err(|e| sqliteError("准备版本 chunk 引用查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备版本 chunk 引用查询失败", e))?;
                 let rows = stmt
                     .query_map(params![versionId], |row| row.get::<_, String>(0))
-                    .map_err(|e| sqliteError("查询版本 chunk 引用失败", e))?;
+                    .map_err(|e| mapSqliteError("查询版本 chunk 引用失败", e))?;
                 for row in rows {
                     chunkHashsOfRepo
-                        .insert(row.map_err(|e| sqliteError("读取版本 chunk 引用行失败", e))?);
+                        .insert(row.map_err(|e| mapSqliteError("读取版本 chunk 引用行失败", e))?);
                 }
             }
             let identityMap = loadIdentityByChunk(conn, repoId)?;
@@ -637,7 +638,7 @@ impl commandMapper for sqliteMapper {
                     codec::encodePath(&targetPath)
                 ],
             )
-            .map_err(|e| sqliteError("写入 version 失败", e))?;
+            .map_err(|e| mapSqliteError("写入 version 失败", e))?;
             let versionId = conn.last_insert_rowid();
             let nextPosition: i64 = conn
                 .query_row(
@@ -645,12 +646,12 @@ impl commandMapper for sqliteMapper {
                     params![repoId],
                     |row| row.get(0),
                 )
-                .map_err(|e| sqliteError("计算 repo 版本引用位置失败", e))?;
+                .map_err(|e| mapSqliteError("计算 repo 版本引用位置失败", e))?;
             conn.execute(
                 "INSERT INTO repo_version_refs (repo_id, version_id, position) VALUES (?1, ?2, ?3)",
                 params![repoId, versionId, nextPosition],
             )
-            .map_err(|e| sqliteError("写入 repo 版本引用失败", e))?;
+            .map_err(|e| mapSqliteError("写入 repo 版本引用失败", e))?;
             log::debug!(
                 "sqliteMapper generateVersion: repoId={repoId}, versionId={versionId}"
             );
@@ -697,7 +698,7 @@ impl commandMapper for sqliteMapper {
                     |row| row.get(0),
                 )
                 .optional()
-                .map_err(|e| sqliteError("查询 version 所属 repo 失败", e))?
+                .map_err(|e| mapSqliteError("查询 version 所属 repo 失败", e))?
                 .ok_or_else(|| {
                     error::illegalStateOf(format!("库里没有这个版本: {versionId}"))
                 })?;
@@ -707,7 +708,7 @@ impl commandMapper for sqliteMapper {
                 "DELETE FROM version_chunk_refs WHERE version_id = ?1",
                 params![versionId],
             )
-            .map_err(|e| sqliteError("清理旧表1失败", e))?;
+            .map_err(|e| mapSqliteError("清理旧表1失败", e))?;
             let mut refs: HashSet<String> = HashSet::new();
             for entry in &files {
                 refs.extend(entry.getChunkHashList().iter().cloned());
@@ -716,23 +717,23 @@ impl commandMapper for sqliteMapper {
                 .prepare(
                     "INSERT OR IGNORE INTO version_chunk_refs (version_id, chunk_hash) VALUES (?1, ?2)",
                 )
-                .map_err(|e| sqliteError("准备表1写入失败", e))?;
+                .map_err(|e| mapSqliteError("准备表1写入失败", e))?;
             for chunkHash in &refs {
                 refStmt
                     .execute(params![versionId, chunkHash])
-                    .map_err(|e| sqliteError("写表1失败", e))?;
+                    .map_err(|e| mapSqliteError("写表1失败", e))?;
             }
             let mut identityStmt = conn
                 .prepare(
                     "INSERT OR IGNORE INTO chunk_identities (chunk_hash, repo_id, intnl_file_id) VALUES (?1, ?2, ?3)",
                 )
-                .map_err(|e| sqliteError("准备表2写入失败", e))?;
+                .map_err(|e| mapSqliteError("准备表2写入失败", e))?;
             for entry in &files {
                 let identity = entry.getIntnlFileId().unwrap_or(entry.getFileId());
                 for chunkHash in entry.getChunkHashList() {
                     identityStmt
                         .execute(params![chunkHash, repoId, identity])
-                        .map_err(|e| sqliteError("写表2失败", e))?;
+                        .map_err(|e| mapSqliteError("写表2失败", e))?;
                 }
             }
             log::debug!(
@@ -753,23 +754,23 @@ impl commandMapper for sqliteMapper {
                     |row| row.get(0),
                 )
                 .optional()
-                .map_err(|e| sqliteError("查询待删除 version 失败", e))?
+                .map_err(|e| mapSqliteError("查询待删除 version 失败", e))?
                 .ok_or_else(|| error::illegalStateOf(format!("库里没有这个版本: {versionId}")))?;
             conn.execute(
                 "DELETE FROM versions WHERE version_id = ?1",
                 params![versionId],
             )
-            .map_err(|e| sqliteError("删除 version 失败", e))?;
+            .map_err(|e| mapSqliteError("删除 version 失败", e))?;
             conn.execute(
                 "DELETE FROM version_chunk_refs WHERE version_id = ?1",
                 params![versionId],
             )
-            .map_err(|e| sqliteError("删除版本表1失败", e))?;
+            .map_err(|e| mapSqliteError("删除版本表1失败", e))?;
             conn.execute(
                 "DELETE FROM repo_version_refs WHERE version_id = ?1",
                 params![versionId],
             )
-            .map_err(|e| sqliteError("删除 repo 版本引用失败", e))?;
+            .map_err(|e| mapSqliteError("删除 repo 版本引用失败", e))?;
             log::debug!("sqliteMapper removeVersion: repoId={repoId}, versionId={versionId}");
             Ok(repoId)
         })
@@ -778,24 +779,24 @@ impl commandMapper for sqliteMapper {
     fn removeRepo(&mut self, repoId: i64) -> result<()> {
         self.store.withAtomicConnection(|conn| {
             conn.execute("DELETE FROM versions WHERE repo_id = ?1", params![repoId])
-                .map_err(|e| sqliteError("删除 repo 的 version 失败", e))?;
+                .map_err(|e| mapSqliteError("删除 repo 的 version 失败", e))?;
             conn.execute(
                 "DELETE FROM version_chunk_refs WHERE version_id NOT IN (SELECT version_id FROM versions)",
                 [],
             )
-            .map_err(|e| sqliteError("清理无主表1失败", e))?;
+            .map_err(|e| mapSqliteError("清理无主表1失败", e))?;
             conn.execute(
                 "DELETE FROM chunk_identities WHERE chunk_hash NOT IN (SELECT DISTINCT chunk_hash FROM file_chunks)",
                 [],
             )
-            .map_err(|e| sqliteError("清理无引用表2失败", e))?;
+            .map_err(|e| mapSqliteError("清理无引用表2失败", e))?;
             conn.execute(
                 "DELETE FROM repo_version_refs WHERE repo_id = ?1",
                 params![repoId],
             )
-            .map_err(|e| sqliteError("删除 repo 版本引用失败", e))?;
+            .map_err(|e| mapSqliteError("删除 repo 版本引用失败", e))?;
             conn.execute("DELETE FROM repos WHERE repo_id = ?1", params![repoId])
-                .map_err(|e| sqliteError("删除 repo 失败", e))?;
+                .map_err(|e| mapSqliteError("删除 repo 失败", e))?;
             log::debug!("sqliteMapper removeRepo: repoId={repoId}");
             Ok(())
         })
@@ -811,10 +812,10 @@ impl commandMapper for sqliteMapper {
         self.store.withAtomicConnection(|conn| {
             let mut stmt = conn
                 .prepare("DELETE FROM chunk_identities WHERE chunk_hash = ?1")
-                .map_err(|e| sqliteError("准备清理表2语句失败", e))?;
+                .map_err(|e| mapSqliteError("准备清理表2语句失败", e))?;
             for chunkHash in &waiting {
                 stmt.execute(params![chunkHash])
-                    .map_err(|e| sqliteError("清理表2失败", e))?;
+                    .map_err(|e| mapSqliteError("清理表2失败", e))?;
             }
             Ok(())
         })
@@ -840,8 +841,10 @@ impl commandMapper for sqliteMapper {
 
     fn getRepoForMaintainPath(&mut self, repoId: i64) -> result<repo> {
         self.store.withConnection(|conn| {
-            let header = queryRepoHeader(conn, repoId)?
-                .ok_or_else(|| error::illegalStateOf(format!("库里没有这个 repo: {repoId}")))?;
+            let header = queryRepoHeader(conn, repoId)?.ok_or_else(|| {
+                error::illegalStateOf(format!("库里没有这个 repo: {repoId}"))
+                    .withCode(errorCode::repoNotFound)
+            })?;
             let targetPath = codec::decodeOptionalPath(header.targetPath.clone());
             let generateTime = codec::decodeInstant(&header.generateTime)?;
             let status = codec::decodePathStatus(&header.pathStatus)?;
@@ -857,8 +860,10 @@ impl commandMapper for sqliteMapper {
 
     fn getRepoForMaintainPathStatus(&mut self, repoId: i64) -> result<repo> {
         self.store.withConnection(|conn| {
-            let header = queryRepoHeader(conn, repoId)?
-                .ok_or_else(|| error::illegalStateOf(format!("库里没有这个 repo: {repoId}")))?;
+            let header = queryRepoHeader(conn, repoId)?.ok_or_else(|| {
+                error::illegalStateOf(format!("库里没有这个 repo: {repoId}"))
+                    .withCode(errorCode::repoNotFound)
+            })?;
             let targetPath = codec::decodeOptionalPath(header.targetPath.clone());
             let generateTime = codec::decodeInstant(&header.generateTime)?;
             let status = codec::decodePathStatus(&header.pathStatus)?;
@@ -886,7 +891,7 @@ impl commandMapper for sqliteMapper {
                     repo.getRepoId()
                 ],
             )
-            .map_err(|e| sqliteError("更新 pathStatus 失败", e))?;
+            .map_err(|e| mapSqliteError("更新 pathStatus 失败", e))?;
             Ok(())
         })
     }
@@ -1005,13 +1010,13 @@ impl queryMapper for sqliteMapper {
         self.store.withConnection(|conn| {
             let mut stmt = conn
                 .prepare("SELECT DISTINCT fc.chunk_hash FROM file_chunks fc JOIN versions v ON v.version_id = fc.version_id WHERE v.repo_id = ?1 AND (?2 IS NULL OR v.version_id = ?2)")
-                .map_err(|e| sqliteError("准备引用块哈希查询失败", e))?;
+                .map_err(|e| mapSqliteError("准备引用块哈希查询失败", e))?;
             let rows = stmt
                 .query_map(params![repoId, versionId], |row| row.get::<_, String>(0))
-                .map_err(|e| sqliteError("查询引用块哈希失败", e))?;
+                .map_err(|e| mapSqliteError("查询引用块哈希失败", e))?;
             let mut out = HashSet::new();
             for row in rows {
-                out.insert(row.map_err(|e| sqliteError("读取引用块哈希行失败", e))?);
+                out.insert(row.map_err(|e| mapSqliteError("读取引用块哈希行失败", e))?);
             }
             Ok(out)
         })
@@ -1021,13 +1026,13 @@ impl queryMapper for sqliteMapper {
         self.store.withConnection(|conn| {
             let mut stmt = conn
                 .prepare("SELECT DISTINCT vcr.chunk_hash FROM version_chunk_refs vcr JOIN versions v ON v.version_id = vcr.version_id WHERE v.repo_id = ?1")
-                .map_err(|e| sqliteError("准备清理账本块哈希查询失败", e))?;
+                .map_err(|e| mapSqliteError("准备清理账本块哈希查询失败", e))?;
             let rows = stmt
                 .query_map(params![repoId], |row| row.get::<_, String>(0))
-                .map_err(|e| sqliteError("查询清理账本块哈希失败", e))?;
+                .map_err(|e| mapSqliteError("查询清理账本块哈希失败", e))?;
             let mut out = HashSet::new();
             for row in rows {
-                out.insert(row.map_err(|e| sqliteError("读取清理账本块哈希行失败", e))?);
+                out.insert(row.map_err(|e| mapSqliteError("读取清理账本块哈希行失败", e))?);
             }
             Ok(out)
         })
@@ -1049,7 +1054,7 @@ impl queryMapper for sqliteMapper {
                 }
                 let mut stmt = conn
                     .prepare(&sql)
-                    .map_err(|e| sqliteError("准备块引用位置查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备块引用位置查询失败", e))?;
                 let rows = stmt
                     .query_map(params_from_iter(values), |row| {
                         Ok(chunkUsageVO {
@@ -1058,9 +1063,9 @@ impl queryMapper for sqliteMapper {
                             relativePath: PathBuf::from(row.get::<_, String>(2)?),
                         })
                     })
-                    .map_err(|e| sqliteError("查询块引用位置失败", e))?;
+                    .map_err(|e| mapSqliteError("查询块引用位置失败", e))?;
                 for row in rows {
-                    out.push(row.map_err(|e| sqliteError("读取块引用位置行失败", e))?);
+                    out.push(row.map_err(|e| mapSqliteError("读取块引用位置行失败", e))?);
                 }
             }
             out.sort_by(|a, b| {
@@ -1092,15 +1097,15 @@ impl queryMapper for sqliteMapper {
                 }
                 let mut stmt = conn
                     .prepare(&sql)
-                    .map_err(|e| sqliteError("准备版本引用块统计查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备版本引用块统计查询失败", e))?;
                 let rows = stmt
                     .query_map(params_from_iter(values), |row| {
                         Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
                     })
-                    .map_err(|e| sqliteError("查询版本引用块统计失败", e))?;
+                    .map_err(|e| mapSqliteError("查询版本引用块统计失败", e))?;
                 for row in rows {
                     let (versionId, count) =
-                        row.map_err(|e| sqliteError("读取版本引用块统计行失败", e))?;
+                        row.map_err(|e| mapSqliteError("读取版本引用块统计行失败", e))?;
                     out.insert(versionId, count);
                 }
             }
@@ -1128,7 +1133,7 @@ impl queryMapper for sqliteMapper {
                 }
                 let mut stmt = conn
                     .prepare(&sql)
-                    .map_err(|e| sqliteError("准备文件引用块统计查询失败", e))?;
+                    .map_err(|e| mapSqliteError("准备文件引用块统计查询失败", e))?;
                 let rows = stmt
                     .query_map(params_from_iter(values), |row| {
                         Ok((
@@ -1137,10 +1142,10 @@ impl queryMapper for sqliteMapper {
                             row.get::<_, i64>(2)?,
                         ))
                     })
-                    .map_err(|e| sqliteError("查询文件引用块统计失败", e))?;
+                    .map_err(|e| mapSqliteError("查询文件引用块统计失败", e))?;
                 for row in rows {
                     let (versionId, relativePath, count) =
-                        row.map_err(|e| sqliteError("读取文件引用块统计行失败", e))?;
+                        row.map_err(|e| mapSqliteError("读取文件引用块统计行失败", e))?;
                     out.insert((versionId, relativePath), count);
                 }
             }

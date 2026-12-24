@@ -151,6 +151,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::result;
+use crate::module::Core::Infru::system::logging;
 use crate::module::Core::Infru::system::pathUtil::pathText;
 use crate::module::Core::Infru::system::pathUtil::resolvePath;
 use crate::module::Core::Infru::system::posix;
@@ -269,7 +270,13 @@ impl folderStructure {
         }
         if !self.permissions.is_empty() {
             /* 权限恢复失败不影响还原的其余部分。 */
-            let _ = posix::setPermissions(&dir, &self.permissions);
+            if let Err(e) = posix::setPermissions(&dir, &self.permissions) {
+                log::debug!(
+                    "POSIX 权限恢复跳过: path={}, reason={}",
+                    logging::safeFieldText(&dir.display().to_string()),
+                    logging::safeFieldText(&e.to_string())
+                );
+            }
         }
         Ok(())
     }

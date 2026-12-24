@@ -64,16 +64,31 @@ fn runDaemon() -> i32 {
     stopRequested.store(false, Ordering::SeqCst);
     crate::module::Core::Infru::system::logging::initialize();
     log::info!("lslaNoe daemon 启动");
-    let mut runtime = match openDefaultAutoBackupRuntime() {
+    let mut runtime = match crate::module::Core::Infru::system::logging::withUseCase(
+        "openAutoBackupRuntime",
+        "",
+        || openDefaultAutoBackupRuntime(),
+    ) {
         Ok(runtime) => runtime,
         Err(error) => {
-            log::error!("打开自动备份运行时失败: {error}");
             eprintln!("[错误] {error}");
             return 1;
         }
     };
-    if !installStopSignalHandlers() {
-        log::error!("安装终止信号处理器失败");
+    if crate::module::Core::Infru::system::logging::withUseCase(
+        "installStopSignalHandlers",
+        "",
+        || -> crate::error::result<()> {
+            if installStopSignalHandlers() {
+                Ok(())
+            } else {
+                Err(crate::error::error::otherOf("安装终止信号处理器失败"))
+            }
+        },
+    )
+    .is_err()
+    {
+        eprintln!("[错误] 安装终止信号处理器失败");
         return 1;
     }
     let result = daemonRunner::runDaemonLoop(
@@ -88,7 +103,6 @@ fn runDaemon() -> i32 {
             0
         }
         Err(error) => {
-            log::error!("lslaNoe daemon 退出: {error}");
             eprintln!("[错误] {error}");
             1
         }

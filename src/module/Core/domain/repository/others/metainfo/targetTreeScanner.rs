@@ -162,14 +162,15 @@
 //           它只是数据的搬运 .
 //
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::error::error;
+use crate::error::errorCode;
 use crate::error::result;
 use crate::module::Core::domain::repository::others::metainfo::file;
 use crate::module::Core::domain::repository::others::metainfo::fileIdGenerator;
 use crate::module::Core::domain::repository::others::metainfo::folderStructure;
+use crate::module::Core::domain::repository::repo::backupPathUnreachableException;
 use crate::module::Core::Infru::system::pathUtil::pathText;
 use crate::module::Core::Infru::system::pathUtil::resolvePath;
 use crate::module::Core::Infru::system::posix;
@@ -203,10 +204,11 @@ pub struct scanResult {
 */
 pub fn scan(targetRootPath: &Path, versionId: i64, repoId: i64) -> result<scanResult> {
     if !targetRootPath.exists() {
-        return Err(error::io(std::io::Error::new(
-            ErrorKind::NotFound,
+        return Err(backupPathUnreachableException::new(
+            repoId,
             format!("备份目标不存在: {}", pathText(targetRootPath)),
-        )));
+        )
+        .into());
     }
 
     /* 单文件型：目标树退化成只有根，而根就是那个文件 —— 相对路径为空。 */
@@ -220,10 +222,11 @@ pub fn scan(targetRootPath: &Path, versionId: i64, repoId: i64) -> result<scanRe
 
     /* 目录型：根节点的相对路径为空（它代表目标根本身），其下逐层展开。 */
     if !targetRootPath.is_dir() {
-        return Err(error::io(std::io::Error::new(
-            ErrorKind::InvalidInput,
+        return Err(backupPathUnreachableException::new(
+            repoId,
             format!("备份目标既不是文件也不是目录: {}", pathText(targetRootPath)),
-        )));
+        )
+        .into());
     }
     let mut files: Vec<file> = Vec::new();
     let root = folderOf(
@@ -258,7 +261,11 @@ fn folderOf(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let childRelative = resolvePath(relativePath, Path::new(&name));
-        let meta = std::fs::symlink_metadata(&entry)?;
+        let meta = std::fs::symlink_metadata(&entry).map_err(|e| {
+            error::from(e)
+                .withCode(errorCode::backupSourceUnreadable)
+                .withFailedPath(&entry)
+        })?;
         let ft = meta.file_type();
         if ft.is_dir() {
             children.push(folderOf(&entry, &childRelative, versionId, repoId, files)?);
@@ -282,7 +289,11 @@ fn folderOf(
     文件此时只持有原文件属性与身份，尚未切分：chunk 顺序表为空，内部身份为 None。
 */
 fn fileOf(file: &Path, relativePath: PathBuf, versionId: i64, repoId: i64) -> result<file> {
-    let meta = std::fs::metadata(file)?;
+    let meta = std::fs::metadata(file).map_err(|e| {
+        error::from(e)
+            .withCode(errorCode::backupSourceUnreadable)
+            .withFailedPath(file)
+    })?;
     let size = meta.len() as i64;
     Ok(file::new(
         relativePath.clone(),
@@ -303,8 +314,20 @@ fn fileOf(file: &Path, relativePath: PathBuf, versionId: i64, repoId: i64) -> re
 */
 fn sortedEntries(dir: &Path) -> result<Vec<PathBuf>> {
     let mut entries: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        entries.push(entry?.path());
+    for entry in std::fs::read_dir(dir).map_err(|e| {
+        error::from(e)
+            .withCode(errorCode::backupSourceUnreadable)
+            .withFailedPath(dir)
+    })? {
+        entries.push(
+            entry
+                .map_err(|e| {
+                    error::from(e)
+                        .withCode(errorCode::backupSourceUnreadable)
+                        .withFailedPath(dir)
+                })?
+                .path(),
+        );
     }
     entries.sort_by_key(|p| {
         p.file_name()
@@ -315,6 +338,15 @@ fn sortedEntries(dir: &Path) -> result<Vec<PathBuf>> {
 }
 
 fn lastModifiedOf(path: &Path) -> result<instant> {
-    let time = std::fs::metadata(path)?.modified()?;
+    let meta = std::fs::metadata(path).map_err(|e| {
+        error::from(e)
+            .withCode(errorCode::backupSourceUnreadable)
+            .withFailedPath(path)
+    })?;
+    let time = meta.modified().map_err(|e| {
+        error::from(e)
+            .withCode(errorCode::backupSourceUnreadable)
+            .withFailedPath(path)
+    })?;
     Ok(fromSystemTime(time))
 }

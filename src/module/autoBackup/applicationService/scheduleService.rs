@@ -6,23 +6,33 @@ use crate::module::autoBackup::domain::model::ScheduleRecord;
 use crate::module::autoBackup::domain::rule::{resolveEffectiveInterval, validateIntervalSecs};
 use crate::module::autoBackup::Infru::sqlite::store::AutoBackupStore;
 use crate::module::Core::domain::repository::repo::{backupPathUnreachableException, pathStatus};
+use crate::module::Core::Infru::system::logging;
 
 pub(super) fn withImmediateTx<T>(
     store: &AutoBackupStore,
     body: impl FnOnce(&AutoBackupStore) -> result<T>,
 ) -> result<T> {
     store.beginImmediate()?;
-    match body(store) {
-        Ok(value) => match store.commit() {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(store))) {
+        Ok(Ok(value)) => match store.commit() {
             Ok(()) => Ok(value),
-            Err(err) => {
-                let _ = store.rollback();
-                Err(err)
-            }
+            Err(commitErr) => match store.rollback() {
+                Ok(()) => Err(commitErr),
+                Err(rbErr) => Err(error::rollbackFailure(commitErr, rbErr)),
+            },
         },
-        Err(err) => {
-            let _ = store.rollback();
-            Err(err)
+        Ok(Err(bodyErr)) => match store.rollback() {
+            Ok(()) => Err(bodyErr),
+            Err(rbErr) => Err(error::rollbackFailure(bodyErr, rbErr)),
+        },
+        Err(panic) => {
+            if let Err(rbErr) = store.rollback() {
+                log::warn!(
+                    "事务 panic 后回滚失败: reason={}",
+                    logging::safeFieldText(&rbErr.to_string())
+                );
+            }
+            std::panic::resume_unwind(panic)
         }
     }
 }

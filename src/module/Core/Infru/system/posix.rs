@@ -9,6 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use crate::module::Core::Infru::system::logging;
+
 /* 组件释意 :
     POSIX 权限位的九种取值。枚举次序与 Java PosixFilePermission 一致，
     因此 BTreeSet 的迭代顺序与 Java TreeSet<PosixFilePermission> 相同，
@@ -94,7 +96,14 @@ pub fn permissionsToMode(perms: &permissionSet) -> u32 {
 pub fn permissionsOfNoFollow(path: &Path) -> permissionSet {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => permissionsFromMode(meta.permissions().mode()),
-        Err(_) => permissionSet::new(),
+        Err(e) => {
+            log::debug!(
+                "POSIX 权限读取降级: path={}, field=permissions, reason={}",
+                logging::safeFieldText(&path.display().to_string()),
+                logging::safeFieldText(&e.to_string())
+            );
+            permissionSet::new()
+        }
     }
 }
 
@@ -108,7 +117,14 @@ pub fn setPermissions(path: &Path, perms: &permissionSet) -> io::Result<()> {
 pub fn isReadable(path: &Path) -> bool {
     let c = match CString::new(path.as_os_str().as_bytes()) {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(e) => {
+            log::debug!(
+                "POSIX 可读判定降级: path={}, field=readable, reason={}",
+                logging::safeFieldText(&path.display().to_string()),
+                logging::safeFieldText(&e.to_string())
+            );
+            return false;
+        }
     };
     unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
 }
@@ -169,13 +185,33 @@ pub fn toString(perms: &permissionSet) -> String {
 
 /* 读取文件属性里的属主用户名；不支持时返回 None。 */
 pub fn ownerOf(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            log::debug!(
+                "POSIX 属主读取降级: path={}, field=owner, reason={}",
+                logging::safeFieldText(&path.display().to_string()),
+                logging::safeFieldText(&e.to_string())
+            );
+            return None;
+        }
+    };
     nameOfUid(meta.uid())
 }
 
 /* 读取文件属性里的属组组名；不跟随符号链接（与 Java 读取 POSIX 属性一致）。 */
 pub fn groupOf(path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            log::debug!(
+                "POSIX 属组读取降级: path={}, field=group, reason={}",
+                logging::safeFieldText(&path.display().to_string()),
+                logging::safeFieldText(&e.to_string())
+            );
+            return None;
+        }
+    };
     nameOfGid(meta.gid())
 }
 
@@ -183,10 +219,12 @@ fn nameOfUid(uid: u32) -> Option<String> {
     unsafe {
         let pw = libc::getpwuid(uid);
         if pw.is_null() {
+            log::debug!("POSIX 用户名解析降级: field=owner, uid={uid}");
             return None;
         }
         let name = (*pw).pw_name;
         if name.is_null() {
+            log::debug!("POSIX 用户名解析降级: field=owner, uid={uid}");
             return None;
         }
         Some(
@@ -201,10 +239,12 @@ fn nameOfGid(gid: u32) -> Option<String> {
     unsafe {
         let gr = libc::getgrgid(gid);
         if gr.is_null() {
+            log::debug!("POSIX 组名解析降级: field=group, gid={gid}");
             return None;
         }
         let name = (*gr).gr_name;
         if name.is_null() {
+            log::debug!("POSIX 组名解析降级: field=group, gid={gid}");
             return None;
         }
         Some(
